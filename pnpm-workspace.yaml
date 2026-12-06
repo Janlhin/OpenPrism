@@ -1,2 +1,4 @@
 allowBuilds:
   esbuild: true
+  # sass 的原生监听依赖（2026-12-06 CSS→SCSS 改造引入）；构建期只需它装好，不在 CI 里跑 watcher
+  "@parcel/watcher": true

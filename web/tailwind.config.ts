@@ -1,6 +1,7 @@
+import type { Config } from "tailwindcss";
+
 /** 与 prototype/index.html 的 CDN 配置一致：颜色全部映射 CSS 变量 token */
-/** @type {import('tailwindcss').Config} */
-export default {
+const config: Config = {
   content: ["./index.html", "./src/**/*.{ts,tsx}"],
   theme: {
     extend: {
@@ -25,3 +26,5 @@ export default {
   },
   plugins: [],
 };
+
+export default config;

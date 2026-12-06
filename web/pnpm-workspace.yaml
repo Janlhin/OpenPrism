@@ -1,2 +1,6 @@
+# web 子包独立安装（未纳入根 workspace 的 packages 列表）：构建脚本白名单就近声明，
+# 否则 pnpm 12 会以 ERR_PNPM_IGNORED_BUILDS 拒绝安装。
+# @parcel/watcher 仅作 sass 的可选监听依赖；允许其构建（有 prebuild，失败也只影响 --watch）。
 allowBuilds:
   esbuild: true
+  "@parcel/watcher": true
