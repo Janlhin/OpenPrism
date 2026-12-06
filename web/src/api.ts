@@ -477,6 +477,9 @@ export interface TaskTriggerLoose {
   startTs?: number;
   endTs?: number; // 结束日当天末尾（含当天）
 }
+/** 通知渠道（2026-12-06 与后端对齐）：站内 / 微信 / QQ / Telegram / Discord / WhatsApp */
+export type NotifyChannel = "inapp" | "wechat" | "qq" | "telegram" | "discord" | "whatsapp";
+
 export interface TaskLoose {
   id: string;
   title: string;
@@ -485,7 +488,7 @@ export interface TaskLoose {
   enabled: boolean;
   agentId?: string;
   /** 通知渠道（2026-09-27）：inapp 站内（默认）| wechat 站内记录+微信机器人推送 */
-  notifyChannel?: "inapp" | "wechat";
+  notifyChannel?: NotifyChannel;
   /** 内置任务标记（2026-09-29）：daily-brief | daily-report | weekly-review——UI 带「内置」徽标 */
   builtin?: string;
   /** 内置任务指令已被用户改过（2026-09-30 任务编辑）：启动同步跳过；「恢复默认文案」可清除 */
@@ -543,7 +546,7 @@ export interface NotificationLoose {
 
 export const api3 = {
   listTasks: () => request<TaskLoose[]>("/api/tasks"),
-  createTask: (input: { title: string; instruction: string; trigger: TaskTriggerLoose; tzOffsetMinutes?: number; agentId?: string; notifyChannel?: "inapp" | "wechat" }) =>    request<TaskLoose>("/api/tasks", { method: "POST", body: JSON.stringify({ tzOffsetMinutes: -new Date().getTimezoneOffset(), ...input }) }),
+  createTask: (input: { title: string; instruction: string; trigger: TaskTriggerLoose; tzOffsetMinutes?: number; agentId?: string; notifyChannel?: NotifyChannel }) =>    request<TaskLoose>("/api/tasks", { method: "POST", body: JSON.stringify({ tzOffsetMinutes: -new Date().getTimezoneOffset(), ...input }) }),
   updateTask: (id: string, patch: Partial<Pick<TaskLoose, "enabled" | "instruction" | "title" | "notifyChannel">> & { trigger?: TaskTriggerLoose; resetInstruction?: boolean }) =>
     request<TaskLoose>(`/api/tasks/${id}`, { method: "PUT", body: JSON.stringify(patch) }),
   deleteTask: (id: string) => request<{ ok: boolean }>(`/api/tasks/${id}`, { method: "DELETE" }),

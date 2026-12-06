@@ -1,8 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api2, api3, apiIm, type AgentLoose, type NotificationLoose, type TaskLoose, type TaskRunLoose, type TaskTriggerLoose } from "../api";
+import { api2, api3, apiIm, type AgentLoose, type NotificationLoose, type NotifyChannel, type TaskLoose, type TaskRunLoose, type TaskTriggerLoose } from "../api";
 import { Toggle } from "../ui";
 
 const WEEKDAY = ["", "一", "二", "三", "四", "五", "六", "日"];
+
+/** 通知渠道选项（2026-12-06）：与后端 notifyChannel 枚举一一对应；站内始终先落，外推只是加推 */
+const NOTIFY_OPTIONS: Array<{ value: NotifyChannel; label: string }> = [
+  { value: "inapp", label: "站内（提醒页）" },
+  { value: "wechat", label: "微信机器人" },
+  { value: "qq", label: "QQ 机器人" },
+  { value: "telegram", label: "Telegram" },
+  { value: "discord", label: "Discord" },
+  { value: "whatsapp", label: "WhatsApp" },
+];
 const WORKDAYS = [1, 2, 3, 4, 5];
 const UNIT_CHAR: Record<"minute" | "hour" | "day" | "week" | "month" | "year", string> = {
   minute: "分钟",
@@ -446,7 +456,7 @@ function TaskEditPanel({
 }) {
   const [title, setTitle] = useState(task.title);
   const [instruction, setInstruction] = useState(task.instruction);
-  const [notifyChannel, setNotifyChannel] = useState<"inapp" | "wechat">(task.notifyChannel ?? "inapp");
+  const [notifyChannel, setNotifyChannel] = useState<NotifyChannel>(task.notifyChannel ?? "inapp");
   const [trigger, setTrigger] = useState<TaskTriggerLoose | null>(task.trigger);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
@@ -464,7 +474,7 @@ function TaskEditPanel({
         title: title.trim(),
         instruction: instruction.trim(),
         trigger: trigger ?? task.trigger, // 调度没动过（或中间态无效）就保持原触发器
-        ...(notifyChannel === "wechat" ? { notifyChannel: "wechat" as const } : { notifyChannel: "inapp" as const }),
+        notifyChannel,
       });
       onSaved();
     } catch (e) {
@@ -504,9 +514,10 @@ function TaskEditPanel({
         aria-label="指令"
       />
       <div className="mt-2">
-        <select className={inputCls} value={notifyChannel} onChange={(e) => setNotifyChannel(e.target.value === "wechat" ? "wechat" : "inapp")}>
-          <option value="inapp">通知渠道：站内（提醒页）</option>
-          <option value="wechat">通知渠道：微信机器人（站内 + 微信推送）</option>
+        <select className={inputCls} value={notifyChannel} onChange={(e) => setNotifyChannel(e.target.value as NotifyChannel)}>
+          {NOTIFY_OPTIONS.map((option) => (
+            <option key={option.value} value={option.value}>{`通知渠道：${option.label}`}</option>
+          ))}
         </select>
       </div>
       <div className="mt-2">
@@ -563,8 +574,8 @@ export function Tasks({ unread, onUnreadChange }: { unread: number; onUnreadChan
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [agentId, setAgentId] = useState("");
   // 通知渠道（2026-09-27）：站内（默认）| 微信机器人（站内记录 + 微信推送；未绑定时到点只发站内）
-  const [notifyChannel, setNotifyChannel] = useState<"inapp" | "wechat">("inapp");
-  const [wechatBound, setWechatBound] = useState(false);
+  const [notifyChannel, setNotifyChannel] = useState<NotifyChannel>("inapp");
+  const [channelBound, setChannelBound] = useState<Record<string, boolean>>({});
 
   const reload = useCallback(async () => {
     setTasks(await api3.listTasks());
@@ -573,8 +584,8 @@ export function Tasks({ unread, onUnreadChange }: { unread: number; onUnreadChan
     void reload().catch(() => undefined);
     void api2.listAgents().then(setAgents).catch(() => undefined);
     void apiIm
-      .bindState()
-      .then((state) => setWechatBound(state.bound && state.state === "active"))
+      .channels()
+      .then((res) => setChannelBound(Object.fromEntries(res.channels.filter((c) => c.channel !== "inapp").map((c) => [c.channel, c.bound]))))
       .catch(() => undefined);
   }, [reload]);
 
@@ -599,7 +610,7 @@ export function Tasks({ unread, onUnreadChange }: { unread: number; onUnreadChan
         trigger: draftTrigger,
         tzOffsetMinutes: TZ_OFFSET_MINUTES,
         ...(agentId !== "" ? { agentId } : {}),
-        ...(notifyChannel === "wechat" ? { notifyChannel } : {}),
+        ...(notifyChannel !== "inapp" ? { notifyChannel } : {}),
       });
       setTitle("");
       setInstruction("");
@@ -780,12 +791,13 @@ export function Tasks({ unread, onUnreadChange }: { unread: number; onUnreadChan
             </select>
           </div>
           <div className="mt-2">
-            <select className={inputCls} value={notifyChannel} onChange={(e) => setNotifyChannel(e.target.value === "wechat" ? "wechat" : "inapp")}>
-              <option value="inapp">通知渠道：站内（提醒页）</option>
-              <option value="wechat">通知渠道：微信机器人（站内 + 微信推送）</option>
+            <select className={inputCls} value={notifyChannel} onChange={(e) => setNotifyChannel(e.target.value as NotifyChannel)}>
+              {NOTIFY_OPTIONS.map((option) => (
+                <option key={option.value} value={option.value}>{`通知渠道：${option.label}`}</option>
+              ))}
             </select>
-            {notifyChannel === "wechat" && !wechatBound && (
-              <p className="mt-1 text-xs text-warm">还没绑定微信机器人——到菜单「IM 通道」扫码绑定前，到点只发站内。</p>
+            {notifyChannel !== "inapp" && channelBound[notifyChannel] === false && (
+              <p className="mt-1 text-xs text-warm">该通道还没绑定——到菜单「IM 通道」绑定前，到点只发站内。</p>
             )}
           </div>
           {/* 调度选择器（创建/编辑共用组件，2026-09-30 任务编辑）：模板套用后 schedKey 重挂回显模板时刻 */}
