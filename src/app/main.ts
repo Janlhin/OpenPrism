@@ -26,6 +26,11 @@ import { createMemoryVector } from "./memory-vector";
 import { Scheduler, TaskStore, taskTriggerMessage, type TaskDef, type TaskRunTrigger } from "./tasks";
 import { NotificationStore } from "./notify";
 import { WechatBridge, withContextNudge } from "./wechat-bridge";
+import { QQChannel } from "./im/qq";
+import { TelegramChannel } from "./im/telegram";
+import { DiscordChannel } from "./im/discord";
+import { WhatsAppChannel } from "./im/whatsapp";
+import { createImRegistry } from "./im/registry";
 import { WidgetStore } from "./widgets";
 import { createAppServer } from "./server";
 import { createOpenAICompatAdapter, type LlmAdapter } from "../harness/index";
@@ -178,8 +183,18 @@ async function main(): Promise<void> {
       memoryVector,
       tasks,
       widgets,
-      // 微信绑定真相（A4 2026-10-06）：create_task/update_task 设 wechat 渠道时结果回报；桥在下方构建，回调惰性求值无 TDZ 问题
-      wechatStatus: (uid: string): { bound: boolean; state: "active" | "expired"; lastMsgTs?: number } => wechat.status(uid),
+      // 外接通道绑定真相（A4 2026-10-06；2026-12-06 泛化到多通道）：create_task/update_task 设外推渠道时结果回报；
+      // 桥与通道注册表在下方构建，回调惰性求值无 TDZ 问题
+      channelStatus: (uid: string, channel: "wechat" | "qq") => {
+        const adapter = im.get(channel);
+        if (!adapter) return { bound: false, state: "expired" as const };
+        const status = adapter.status(uid);
+        return {
+          bound: status.bound,
+          state: status.state ?? ("active" as const),
+          ...(status.lastMsgTs !== undefined ? { lastMsgTs: status.lastMsgTs } : {}),
+        };
+      },
       onTurnDone: (uidTurn) => memoryExtractor.notify(uidTurn),
       turnDeadlineMs: () => turnDeadlineMs,
     },
@@ -191,6 +206,23 @@ async function main(): Promise<void> {
   const wechat = new WechatBridge({ env: nodeEnv, db, masterKey, conversations, notifications });
   wechat.startAll();
 
+  // QQ 通道（2026-12-06）：官方开放平台 WebSocket 出站连接。凭证（AppID/AppSecret）在「IM 通道」页填、密文落库；
+  // 未配置时 start() 直接返回，通道状态显示 unconfigured，不影响进程启动。
+  const qq = new QQChannel({ env: nodeEnv, db, masterKey, conversations, notifications });
+  void qq.start().catch((error) => process.stdout.write(`[openprism] QQ 通道启动失败：${error instanceof Error ? error.message : String(error)}\n`));
+
+  // 海外三通道（2026-12-06）：Telegram / Discord 为出站连接，WhatsApp 为 webhook（路由常驻，无需 start）。
+  // 都遵循同一条原则：未配置凭证就静默跳过，绝不因为外接通道拖垮主进程。
+  const telegram = new TelegramChannel({ env: nodeEnv, db, masterKey, conversations, notifications });
+  const discord = new DiscordChannel({ env: nodeEnv, db, masterKey, conversations, notifications });
+  const whatsapp = new WhatsAppChannel({ env: nodeEnv, db, masterKey, conversations, notifications });
+  void telegram.start().catch((error) => process.stdout.write(`[openprism] Telegram 通道启动失败：${String(error)}\n`));
+  void discord.start().catch((error) => process.stdout.write(`[openprism] Discord 通道启动失败：${String(error)}\n`));
+  void whatsapp.start().catch((error) => process.stdout.write(`[openprism] WhatsApp 通道启动失败：${String(error)}\n`));
+
+  // 通道注册表：任务通知与 /api/im/* 按 id 派发；五个通道走同一契约
+  const im = createImRegistry({ wechat, qq, extras: [telegram, discord, whatsapp] });
+
   // 任务执行体（调度/手动共用）：跑进该伙伴的固定提醒会话（不存在即创建、置顶显示），
   // 助手回复直接落在会话里；同时落一条站内通知兜底（提醒页徽标）。
   // 投给模型的是触发上下文（自动触发说明 + 任务内容 + 重复规则 + 计划/触发时刻），不是光秃秃一句指令——
@@ -198,7 +230,39 @@ async function main(): Promise<void> {
   // 任务级通知渠道（2026-09-27）：选微信机器人 = 站内记录之上加推；未绑定静默退站内，任务不失败。
   // 失败可见化（2026-10-06）：绑定过但推送失败 → 12h 去重的站内提醒（进程内 Map，重启丢一次可接受），
   // 文案按原因给可操作指引；推送文本自身在上下文临近过期（≥11h 无用户消息）时内嵌一句回复引导。
-  const wechatPushWarnedAt = new Map<string, number>();
+  // 任务外推（2026-12-06）：通道由注册表派发，装配层只负责「失败可见化」与文案，协议差异在适配层内。
+  const channelPushWarnedAt = new Map<string, number>(); // key = uid:channel；12h 去重防同因刷屏
+  const pushToChannel = async (uidRun: string, task: TaskDef, text: string): Promise<void> => {
+    const channel = task.notifyChannel;
+    if (channel === undefined || channel === "inapp") return;
+    const adapter = im.get(channel);
+    if (!adapter) return; // 通道不在注册表（代码下线但库里仍留着该渠道）：静默退站内，任务不算失败
+    const status = adapter.status(uidRun);
+    // 微信要求「用户近期说过话」才允许主动推送，正文内嵌保活引导；QQ 无此约束，完整标题+正文直发
+    const body = channel === "wechat" ? withContextNudge(`【${task.title}】${text}`, status.lastMsgTs, Date.now()) : `【${task.title}】${text}`;
+    const outcome = await adapter.push(uidRun, body);
+    if (outcome.delivered || outcome.reason === "unbound") return; // 未绑定 = 用户本无期待，静默
+    const key = `${uidRun}:${channel}`;
+    const now = Date.now();
+    if (now - (channelPushWarnedAt.get(key) ?? 0) < 12 * 3600_000) return;
+    const label = adapter.label;
+    const hint =
+      outcome.reason === "stale-context"
+        ? `⚠️ ${label}推送失败（对话窗口过期）：「${task.title}」只落了站内。在${label}里给机器人随便回一句话，之后的推送就会恢复。`
+        : outcome.reason === "rebind"
+          ? `⚠️ ${label}推送失败：绑定已过期——到「IM 通道」页重新绑定即可恢复。`
+          : outcome.reason === "blocked"
+            ? `⚠️ ${label}推送失败：平台侧当前不接受主动消息（用户关闭了接收，或额度/网关限制）——这条提醒已落站内。`
+            : outcome.reason === "unconfigured"
+              ? `⚠️ ${label}推送失败：通道凭证未配置——到「IM 通道」页填写后重试。`
+              : `⚠️ ${label}推送失败（${outcome.message ?? "未知原因"}）——这条提醒已落站内。`;
+    try {
+      await notifications.push(uidRun, { kind: `${channel}_push_failed`, text: hint });
+      channelPushWarnedAt.set(key, now); // 落站内成功才占名额——失败不禁声下一次
+    } catch {
+      // 站内提醒尽力而为
+    }
+  };
   const taskRunner = async (uidRun: string, task: TaskDef, run: TaskRunTrigger): Promise<void> => {
     const feed = await conversations.ensureTaskFeed(uidRun, task.agentId);
     const agent = await conversations.agent(uidRun, feed.id);
@@ -213,28 +277,7 @@ async function main(): Promise<void> {
         ? last.message.content.filter((b) => b.type === "text").map((b) => (b as { text?: string }).text ?? "").join("")
         : "（任务已执行，无文本输出）";
     await notifications.push(uidRun, { kind: "task_message", taskId: task.id, text }); // 站内存全文（2026-11-04 截断修复，原裁 500）
-    if (task.notifyChannel === "wechat") {
-      const bind = wechat.status(uidRun);
-      // 完整「标题+正文」交给桥分段发送（2026-11-04 截断修复，原裁 480——每日简报断半句的根因）
-      const outcome = await wechat.pushToWechat(uidRun, withContextNudge(`【${task.title}】${text}`, bind.lastMsgTs, Date.now()));
-      if (!outcome.delivered && outcome.reason !== "unbound") {
-        const now = Date.now();
-        if (now - (wechatPushWarnedAt.get(uidRun) ?? 0) >= 12 * 3600_000) {
-          const hint =
-            outcome.reason === "stale-context"
-              ? `⚠️ 微信推送失败（对话窗口过期）：「${task.title}」只落了站内。在微信里给机器人随便回一句话，之后的推送就会恢复。`
-              : outcome.reason === "rebind"
-                ? "⚠️ 微信推送失败：微信绑定已过期——到「IM 通道」页重新扫码即可恢复。"
-                : `⚠️ 微信推送失败（${outcome.message ?? "未知原因"}）——这条提醒已落站内。`;
-          try {
-            await notifications.push(uidRun, { kind: "wechat_push_failed", text: hint });
-            wechatPushWarnedAt.set(uidRun, now); // 发送成功才占用 12h 去重名额——失败不禁声下一次
-          } catch {
-            // 站内提醒尽力而为
-          }
-        }
-      }
-    }
+    await pushToChannel(uidRun, task, text);
   };
 
   // 记忆提取 adapter：现读用户 BYOK 配置
@@ -317,6 +360,11 @@ async function main(): Promise<void> {
     taskRunner,
     widgets,
     wechat, // 微信桥（2026-09-27）：IM 绑定路由
+    im, // 通道注册表（2026-12-06）：/api/im/* 统一面
+    qq, // QQ 通道（2026-12-06）：凭证与绑定码
+    telegram,
+    discord,
+    whatsapp,
     skillInstaller,
     skillFiles,
     skillUninstall: { docker, filesRoot: skillsRoot },

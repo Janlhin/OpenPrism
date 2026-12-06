@@ -490,10 +490,10 @@ describe("微信绑定真相回报（A4，2026-10-06）+ 内置保活文案（C�
   const ctx = { signal: new AbortController().signal, env: nodeEnv };
 
   it("create_task 设 wechat 渠道：结果回报 wechatBind（active 带 lastMsgMinutesAgo / unbound / expired）；未注入状态源不带字段；inapp 渠道不查", async () => {
-    const mk = (wechatStatus?: () => { bound: boolean; state: "active" | "expired"; lastMsgTs?: number }) => {
+    const mk = (channelStatus?: () => { bound: boolean; state: "active" | "expired" | "blocked"; lastMsgTs?: number }) => {
       let seq = 0;
       const store = new TaskStore({ db: testDb(), now: () => 1, randomUUID: () => `tid-wb-${++seq}` });
-      const tools = createTaskTools({ store, uid: "u-wb", now: () => NOW, ...(wechatStatus ? { wechatStatus } : {}) });
+      const tools = createTaskTools({ store, uid: "u-wb", now: () => NOW, ...(channelStatus ? { channelStatus } : {}) });
       return { store, by: (name: string) => tools.find((t) => t.name === name)! };
     };
     const args = { title: "喝水", instruction: "x", trigger: { kind: "daily", time: "10:00" }, notifyChannel: "wechat" };
@@ -522,7 +522,7 @@ describe("微信绑定真相回报（A4，2026-10-06）+ 内置保活文案（C�
 
   it("update_task 改 wechat 渠道：同样回报 wechatBind（改 inapp / 其他字段不查）", async () => {
     const store = new TaskStore({ db: testDb(), now: () => 1, randomUUID: () => "tid-wb2" });
-    const tools = createTaskTools({ store, uid: "u-wb2", now: () => NOW, wechatStatus: () => ({ bound: false, state: "active" }) });
+    const tools = createTaskTools({ store, uid: "u-wb2", now: () => NOW, channelStatus: () => ({ bound: false, state: "active" }) });
     const by = (name: string) => tools.find((t) => t.name === name)!;
     const task = await store.create("u-wb2", { title: "T", instruction: "x", trigger: { kind: "daily", time: "09:00" } });
     const r1 = (await by("update_task").execute({ taskId: task.id, notifyChannel: "wechat" }, ctx)) as { wechatBind?: { state: string } };

@@ -194,6 +194,38 @@ CREATE TABLE IF NOT EXISTS wechat_binds (
   bound_ts      INTEGER NOT NULL
 );
 
+-- IM 渠道抽象（2026-12-06）：微信 iLink 之外的外接通道（QQ 等）共用这三张表。
+-- im_channel_config：部署级通道凭证（如 QQ 机器人 AppID/AppSecret），整包密文落库，每通道一行
+CREATE TABLE IF NOT EXISTS im_channel_config (
+  channel    TEXT PRIMARY KEY,
+  config_enc TEXT NOT NULL,
+  updated_ts INTEGER NOT NULL
+);
+
+-- im_bindings：外部身份 → 本站用户（(channel, external_id) 唯一；同通道同身份只允许绑一个 uid）
+CREATE TABLE IF NOT EXISTS im_bindings (
+  channel     TEXT NOT NULL,
+  external_id TEXT NOT NULL,
+  uid         TEXT NOT NULL,
+  bound_ts    INTEGER NOT NULL,
+  last_msg_id TEXT,
+  last_msg_ts INTEGER,
+  PRIMARY KEY (channel, external_id)
+);
+CREATE INDEX IF NOT EXISTS idx_im_bindings_uid ON im_bindings(uid, channel);
+
+-- im_bind_codes：一次性绑定码（网页生成 → 用户把码发到 IM 里 → 桥认领后绑定）。
+-- 没有二维码可扫的通道（QQ 只有 openid）靠这条路径把外部身份归属到 uid。
+CREATE TABLE IF NOT EXISTS im_bind_codes (
+  code        TEXT PRIMARY KEY,
+  channel     TEXT NOT NULL,
+  uid         TEXT NOT NULL,
+  created_ts  INTEGER NOT NULL,
+  expires_ts  INTEGER NOT NULL,
+  consumed_ts INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_im_bind_codes_uid ON im_bind_codes(uid, channel);
+
 CREATE TABLE IF NOT EXISTS memory_meta (
   uid         TEXT PRIMARY KEY,
   last_run_ts INTEGER,

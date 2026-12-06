@@ -16,6 +16,19 @@ export type TaskTrigger =
   | { kind: "interval"; every: number; unit: "minute" | "hour" | "day" | "week" | "month" | "year"; time?: string; startTs: number; endTs?: number }
   | { kind: "cron"; expr: string };
 
+/** 通知渠道（2026-12-06 增三海外通道）：inapp 站内 | wechat | qq | telegram | discord | whatsapp；均先落站内再外推 */
+export type TaskNotifyChannel = "inapp" | "wechat" | "qq" | "telegram" | "discord" | "whatsapp";
+
+const NOTIFY_CHANNELS: readonly TaskNotifyChannel[] = ["inapp", "wechat", "qq", "telegram", "discord", "whatsapp"];
+
+/** 渠道白名单校验（create/update 与工具层共用一处，避免两处枚举走样） */
+export function assertNotifyChannel(value: unknown): TaskNotifyChannel {
+  if (typeof value !== "string" || !(NOTIFY_CHANNELS as readonly string[]).includes(value)) {
+    throw new Error(`notifyChannel 只支持 ${NOTIFY_CHANNELS.join(" | ")}`);
+  }
+  return value as TaskNotifyChannel;
+}
+
 export interface TaskDef {
   id: string;
   uid: string;
@@ -24,8 +37,8 @@ export interface TaskDef {
   instruction: string;
   trigger: TaskTrigger;
   enabled: boolean;
-  /** 通知渠道（2026-09-27）：inapp 站内（默认）| wechat 站内记录+微信机器人推送；缺省 = inapp */
-  notifyChannel?: "inapp" | "wechat";
+  /** 通知渠道（2026-09-27）：inapp 站内（默认）| wechat 微信机器人 | qq QQ 机器人；缺省 = inapp */
+  notifyChannel?: TaskNotifyChannel;
   /** 内置任务标记（2026-09-29）：每用户种子一次性（users.builtins_seeded），删了不复活；UI 带「内置」徽标 */
   builtin?: BuiltinTaskKind;
   /** 内置任务指令已被用户改过（2026-09-30 任务编辑）：ensureBuiltins 单源同步跳过；
@@ -347,7 +360,7 @@ function rowToTask(row: TaskRow): TaskDef {
     instruction: row.instruction,
     trigger: JSON.parse(row.trigger_json) as TaskTrigger,
     enabled: row.enabled === 1,
-    ...(row.notify_channel !== null ? { notifyChannel: row.notify_channel as "inapp" | "wechat" } : {}),
+    ...(row.notify_channel !== null ? { notifyChannel: row.notify_channel as TaskNotifyChannel } : {}),
     ...(row.builtin !== null ? { builtin: row.builtin as BuiltinTaskKind } : {}),
     ...(row.customized === 1 ? { customized: true } : {}),
     tzOffsetMinutes: row.tz_offset_minutes,
@@ -428,9 +441,7 @@ export class TaskStore {  constructor(private deps: TaskStoreDeps) {}
   ): Promise<TaskDef> {
     if (input.title.trim() === "" || input.instruction.trim() === "") throw new Error("title/instruction 必填");
     validateTrigger(input.trigger);
-    if (input.notifyChannel !== undefined && input.notifyChannel !== "inapp" && input.notifyChannel !== "wechat") {
-      throw new Error("notifyChannel 只支持 inapp | wechat");
-    }
+    if (input.notifyChannel !== undefined) assertNotifyChannel(input.notifyChannel);
     if (input.builtin !== undefined && !BUILTIN_TASK_DEFS.some((d) => d.builtin === input.builtin)) {
       throw new Error(`builtin 只支持 ${BUILTIN_TASK_DEFS.map((d) => d.builtin).join(" | ")}`);
     }
@@ -511,9 +522,7 @@ export class TaskStore {  constructor(private deps: TaskStoreDeps) {}
     if (!task) throw new Error(`task "${id}" 不存在`);
     const { enabled, instruction, title, trigger, notifyChannel, resetInstruction } = patch;
     if (trigger !== undefined) validateTrigger(trigger);
-    if (notifyChannel !== undefined && notifyChannel !== "inapp" && notifyChannel !== "wechat") {
-      throw new Error("notifyChannel 只支持 inapp | wechat");
-    }
+    if (notifyChannel !== undefined) assertNotifyChannel(notifyChannel);
     if (enabled !== undefined && typeof enabled !== "boolean") throw new Error("enabled 需为布尔值");
     if (title !== undefined && (typeof title !== "string" || title.trim() === "")) throw new Error("title 必填且不能为空白");
     const builtinDef = task.builtin !== undefined ? BUILTIN_TASK_DEFS.find((d) => d.builtin === task.builtin) : undefined;
@@ -706,32 +715,67 @@ export interface TaskToolsDeps {
   now(): number;
   /** 用户本地时区偏置（评审 2026-09-29 #17）：agent 建任务的触发时刻按用户钟面解释，缺省取进程本地 */
   tzOffsetMinutes?: number;
-  /** 微信绑定状态源（A4，2026-10-06）：设 wechat 渠道时工具结果回报绑定真相，模型不再猜「绑没绑」；缺省不回报（测试/旧装配兼容） */
-  wechatStatus?: (uid: string) => { bound: boolean; state: "active" | "expired"; lastMsgTs?: number };
+  /** 外接通道绑定状态源（A4，2026-10-06；2026-12-06 泛化到多通道）：设外推渠道时工具结果回报绑定真相，
+   * 模型不再猜「绑没绑」；缺省不回报（测试/旧装配） */
+  channelStatus?: (
+    uid: string,
+    channel: "wechat" | "qq",
+  ) => { bound: boolean; state: "active" | "expired" | "blocked"; lastMsgTs?: number };
 }
 
 export function createTaskTools(deps: TaskToolsDeps): AppTool[] {
   /** 微信绑定真相（A4）：工具结果附加字段——模型可见、进会话日志（model-visible means logged） */
-  const wechatBindResult = ():
-    | { state: "active" | "expired" | "unbound"; lastMsgMinutesAgo?: number; note: string }
-    | undefined => {
-    if (deps.wechatStatus === undefined) return undefined;
-    const st = deps.wechatStatus(deps.uid);
+  const bindResult = (
+    channel: "wechat" | "qq",
+  ): { state: "active" | "expired" | "blocked" | "unbound"; lastMsgMinutesAgo?: number; note: string } | undefined => {
+    if (deps.channelStatus === undefined) return undefined;
+    const st = deps.channelStatus(deps.uid, channel);
+    const label = channel === "wechat" ? "微信" : "QQ";
     if (!st.bound) {
-      return { state: "unbound", note: "用户尚未绑定微信机器人——提醒用户到 web「IM 通道」页扫码绑定；绑定前 wechat 渠道到点只落站内" };
+      return {
+        state: "unbound",
+        note: `用户尚未绑定${label}机器人——提醒用户到 web「IM 通道」页${channel === "wechat" ? "扫码" : "生成绑定码"}绑定；绑定前 ${channel} 渠道到点只落站内`,
+      };
     }
     if (st.state === "expired") {
-      return { state: "expired", note: "微信绑定已过期——提醒用户到「IM 通道」页重新扫码，否则推送收不到" };
+      return { state: "expired", note: `${label}绑定已过期——提醒用户到「IM 通道」页重新绑定，否则推送收不到` };
+    }
+    if (st.state === "blocked") {
+      return { state: "blocked", note: `${label}通道当前不可用（网关未连上或平台禁止主动消息）——推送会降级为站内通知` };
     }
     if (st.lastMsgTs === undefined) {
-      return { state: "active", note: "已绑定，但用户从没在微信里发过消息——主动推送需要用户消息的上下文，引导用户先给机器人发一条" };
+      return {
+        state: "active",
+        note:
+          channel === "wechat"
+            ? "已绑定，但用户从没在微信里发过消息——主动推送需要用户消息的上下文，引导用户先给机器人发一条"
+            : "已绑定，但用户从没在 QQ 里发过消息——主动消息有每日额度，引导用户先给机器人发一条确认通道可用",
+      };
     }
     const minutesAgo = Math.round((deps.now() - st.lastMsgTs) / 60_000);
     return {
       state: "active",
       lastMsgMinutesAgo: minutesAgo,
-      note: `已绑定微信（用户上次回消息在 ${minutesAgo} 分钟前；微信要求约 12 小时内有用户回复才允许机器人主动推送，超时后需用户回一句话恢复）`,
+      note:
+        channel === "wechat"
+          ? `已绑定微信（用户上次回消息在 ${minutesAgo} 分钟前；微信要求约 12 小时内有用户回复才允许机器人主动推送，超时后需用户回一句话恢复）`
+          : `已绑定 QQ（用户上次发消息在 ${minutesAgo} 分钟前；QQ 主动消息受每日额度与用户「接收主动消息」开关限制，失败会降级站内）`,
     };
+  };
+
+  /** 工具结果里的绑定一句话（模型可见 = 进会话日志；两个渠道共用一套措辞） */
+  const bindNote = (channel: "wechat" | "qq", bind?: { state: string }): string => {
+    if (bind === undefined) return "";
+    const label = channel === "wechat" ? "微信" : "QQ";
+    const state =
+      bind.state === "active"
+        ? "已绑定"
+        : bind.state === "expired"
+          ? "绑定已过期，需重新绑定"
+          : bind.state === "blocked"
+            ? "通道不可用，推送降级站内"
+            : `用户尚未绑定${label}机器人`;
+    return `；${label}渠道：${state}`;
   };
 
   const createTask: AppTool = {
@@ -744,7 +788,7 @@ export function createTaskTools(deps: TaskToolsDeps): AppTool[] {
       properties: {
         title: { type: "string" },
         instruction: { type: "string", description: "每次到点投给智能体的自然语言指令" },
-        notifyChannel: { type: "string", description: "通知渠道：inapp 站内（默认）| wechat 微信机器人（绑定状态会在工具结果里回报，不要自行猜测绑没绑）" },
+        notifyChannel: { type: "string", description: "通知渠道：inapp 站内（默认）| wechat 微信机器人 | qq QQ 机器人（绑定状态会在工具结果里回报，不要自行猜测绑没绑）" },
         trigger: {
           type: "object",
           description: '时刻按用户当地钟面解释（如用户说"明早 8 点"就填 08:00，系统按用户时区调度）。如 {"kind":"daily","time":"23:00"} / {"kind":"weekly","days":[1,3],"time":"08:00"} / {"kind":"interval","every":2,"unit":"day","time":"09:00","startTs":epoch毫秒}（自定义重复，unit: minute|hour|day|week|month|year，minute/hour 不带 time，可选 endTs） / {"kind":"once","at":epoch毫秒} / {"kind":"cron","expr":"0 9 * * *"}',
@@ -755,19 +799,11 @@ export function createTaskTools(deps: TaskToolsDeps): AppTool[] {
       schema: {
         type: "object",
         required: ["taskId"],
-        properties: { taskId: { type: "string" }, wechatBind: { type: "object" } },
+        properties: { taskId: { type: "string" }, wechatBind: { type: "object" }, qqBind: { type: "object" } },
       },
       render: (_args, value) => {
-        const v = value as { taskId: string; wechatBind?: { state: string } };
-        const bind =
-          v.wechatBind === undefined
-            ? ""
-            : v.wechatBind.state === "active"
-              ? "；微信渠道：已绑定"
-              : v.wechatBind.state === "expired"
-                ? "；微信渠道：绑定已过期，需重新扫码"
-                : "；微信渠道：用户尚未绑定微信机器人";
-        return [{ type: "text", text: `已建定时任务（${v.taskId}）${bind}` }];
+        const v = value as { taskId: string; wechatBind?: { state: string }; qqBind?: { state: string } };
+        return [{ type: "text", text: `已建定时任务（${v.taskId}）${bindNote("wechat", v.wechatBind)}${bindNote("qq", v.qqBind)}` }];
       },
     },
     async execute(args) {
@@ -776,12 +812,17 @@ export function createTaskTools(deps: TaskToolsDeps): AppTool[] {
         title: String(input.title ?? ""),
         instruction: String(input.instruction ?? ""),
         trigger: input.trigger as TaskTrigger,
-        ...(input.notifyChannel === "wechat" || input.notifyChannel === "inapp" ? { notifyChannel: input.notifyChannel } : {}),
+        ...(input.notifyChannel !== undefined ? { notifyChannel: assertNotifyChannel(input.notifyChannel) } : {}),
         // 触发时刻按用户钟面解释（评审 #17）：会话注入 tz，不再落 UTC 缺省导致"明早 8 点"变 16:30
         tzOffsetMinutes: deps.tzOffsetMinutes ?? -new Date().getTimezoneOffset(),
       });
-      const wechatBind = input.notifyChannel === "wechat" ? wechatBindResult() : undefined;
-      return { taskId: task.id, ...(wechatBind !== undefined ? { wechatBind } : {}) };
+      const wechatBind = task.notifyChannel === "wechat" ? bindResult("wechat") : undefined;
+      const qqBind = task.notifyChannel === "qq" ? bindResult("qq") : undefined;
+      return {
+        taskId: task.id,
+        ...(wechatBind !== undefined ? { wechatBind } : {}),
+        ...(qqBind !== undefined ? { qqBind } : {}),
+      };
     },
     isConcurrencySafe: () => false,
   };
@@ -807,8 +848,7 @@ export function createTaskTools(deps: TaskToolsDeps): AppTool[] {
                 .map((t) => {
                   const tags: string[] = [];
                   if (t.builtin !== undefined) tags.push("内置");
-                  if (t.notifyChannel === "wechat") tags.push("微信推送");
-                  else tags.push("站内通知");
+                  tags.push(t.notifyChannel === "wechat" ? "微信推送" : t.notifyChannel === "qq" ? "QQ 推送" : "站内通知");
                   if (t.enabled === false) tags.push("已停用");
                   return `${t.title}（${tags.join("·")}）`;
                 })
@@ -859,7 +899,7 @@ export function createTaskTools(deps: TaskToolsDeps): AppTool[] {
         enabled: { type: "boolean" },
         title: { type: "string" },
         instruction: { type: "string" },
-        notifyChannel: { type: "string", description: "通知渠道：inapp（默认）| wechat（绑定状态会在工具结果里回报，不要自行猜测绑没绑）" },
+        notifyChannel: { type: "string", description: "通知渠道：inapp（默认）| wechat（微信）| qq（QQ）；绑定状态会在工具结果里回报，不要自行猜测绑没绑" },
         trigger: { type: "object", description: "与 create_task 同格式，整包替换" },
       },
     },
@@ -867,19 +907,22 @@ export function createTaskTools(deps: TaskToolsDeps): AppTool[] {
       schema: {
         type: "object",
         required: ["id", "title", "enabled"],
-        properties: { id: { type: "string" }, title: { type: "string" }, enabled: { type: "boolean" }, wechatBind: { type: "object" } },
+        properties: {
+          id: { type: "string" },
+          title: { type: "string" },
+          enabled: { type: "boolean" },
+          wechatBind: { type: "object" },
+          qqBind: { type: "object" },
+        },
       },
       render: (_args, value) => {
-        const v = value as { title: string; enabled: boolean; wechatBind?: { state: string } };
-        const bind =
-          v.wechatBind === undefined
-            ? ""
-            : v.wechatBind.state === "active"
-              ? "；微信渠道：已绑定"
-              : v.wechatBind.state === "expired"
-                ? "；微信渠道：绑定已过期，需重新扫码"
-                : "；微信渠道：用户尚未绑定微信机器人";
-        return [{ type: "text", text: `已更新任务「${v.title}」（${v.enabled ? "启用" : "停用"}）${bind}` }];
+        const v = value as { title: string; enabled: boolean; wechatBind?: { state: string }; qqBind?: { state: string } };
+        return [
+          {
+            type: "text",
+            text: `已更新任务「${v.title}」（${v.enabled ? "启用" : "停用"}）${bindNote("wechat", v.wechatBind)}${bindNote("qq", v.qqBind)}`,
+          },
+        ];
       },
     },
     async execute(args) {
@@ -890,14 +933,18 @@ export function createTaskTools(deps: TaskToolsDeps): AppTool[] {
       if (input.title !== undefined) patch.title = String(input.title);
       if (input.instruction !== undefined) patch.instruction = String(input.instruction);
       if (input.trigger !== undefined) patch.trigger = input.trigger as TaskTrigger;
-      if (input.notifyChannel !== undefined) {
-        if (input.notifyChannel !== "inapp" && input.notifyChannel !== "wechat") throw new Error("notifyChannel 只支持 inapp | wechat");
-        patch.notifyChannel = input.notifyChannel;
-      }
+      if (input.notifyChannel !== undefined) patch.notifyChannel = assertNotifyChannel(input.notifyChannel);
       if (Object.keys(patch).length === 0) throw new Error("至少改一项：enabled / title / instruction / trigger / notifyChannel");
       const task = await deps.store.update(deps.uid, input.taskId, patch);
-      const wechatBind = patch.notifyChannel === "wechat" ? wechatBindResult() : undefined;
-      return { id: task.id, title: task.title, enabled: task.enabled, ...(wechatBind !== undefined ? { wechatBind } : {}) };
+      const wechatBind = task.notifyChannel === "wechat" ? bindResult("wechat") : undefined;
+      const qqBind = task.notifyChannel === "qq" ? bindResult("qq") : undefined;
+      return {
+        id: task.id,
+        title: task.title,
+        enabled: task.enabled,
+        ...(wechatBind !== undefined ? { wechatBind } : {}),
+        ...(qqBind !== undefined ? { qqBind } : {}),
+      };
     },
     isConcurrencySafe: () => false,
   };

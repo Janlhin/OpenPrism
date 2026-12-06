@@ -86,6 +86,16 @@ export interface ServerDeps {
   taskRunner(uid: string, task: import("./tasks").TaskDef, run: import("./tasks").TaskRunTrigger): Promise<void>;
   /** 微信桥（2026-09-27）：IM 绑定路由用；缺省 = 未装配（相关路由 404）；测试注入 fake fetch 驱动的桥 */
   wechat?: WechatBridge;
+  /** IM 通道注册表（2026-12-06）：通道列表/解绑的统一入口；缺省 = 未装配（/api/im/* 404） */
+  im?: import("./im/registry").ImChannelRegistry;
+  /** QQ 通道（2026-12-06）：部署级凭证与绑定码；缺省 = 未装配（QQ 相关路由 404） */
+  qq?: import("./im/qq").QQChannel;
+  /** Telegram 通道（2026-12-06）：Bot API 长轮询 */
+  telegram?: import("./im/telegram").TelegramChannel;
+  /** Discord 通道（2026-12-06）：Gateway + REST */
+  discord?: import("./im/discord").DiscordChannel;
+  /** WhatsApp 通道（2026-12-06）：Meta Cloud API + webhook */
+  whatsapp?: import("./im/whatsapp").WhatsAppChannel;
   /** 今天页自定义卡片（2026-10-12 工作台化一期）：REST CRUD；缺省 = 未装配（相关路由 404） */
   widgets?: import("./widgets").WidgetStore;
   /** 技能安装流水线（2026-10-21 Docker 沙箱化）；缺省 = 安装相关路由 503 */
@@ -113,6 +123,18 @@ function sendJson(res: ServerResponse, status: number, body: unknown, setCookie?
 
 function sendError(res: ServerResponse, status: number, error: string, code?: string): void {
   sendJson(res, status, code === undefined ? { error } : { error, code });
+}
+
+/** 原样读取请求体（webhook 验签必须按原始字节算 HMAC，不能用 JSON.stringify 重排后的串） */
+async function readRawBody(req: IncomingMessage, limit: number = BODY_LIMIT): Promise<string> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of req) {
+    size += (chunk as Buffer).length;
+    if (size > limit) throw new Error("body too large");
+    chunks.push(chunk as Buffer);
+  }
+  return Buffer.concat(chunks).toString("utf8");
 }
 
 async function readBody(req: IncomingMessage, limit: number = BODY_LIMIT): Promise<unknown> {
@@ -310,6 +332,30 @@ async function handle(deps: ServerDeps, req: IncomingMessage, res: ServerRespons
 
   if (method === "GET" && path === "/api/health") {
     return sendJson(res, 200, { ok: true });
+  }
+
+  // ── WhatsApp webhook（2026-12-06）：唯一无需登录的 /api 路径（Meta 从公网回调）。
+  // 安全边界：GET 校验 verify_token；POST 按原始 body 字节做 HMAC-SHA256 验签，验不过直接 401。
+  if (path === "/api/im/whatsapp/webhook" && (method === "GET" || method === "POST")) {
+    if (!deps.whatsapp) return sendError(res, 404, "whatsapp channel not configured");
+    if (method === "GET") {
+      const challenge = deps.whatsapp.verifyChallenge(
+        url.searchParams.get("hub.mode") ?? undefined,
+        url.searchParams.get("hub.verify_token") ?? undefined,
+        url.searchParams.get("hub.challenge") ?? undefined,
+      );
+      if (challenge === null) return sendError(res, 403, "verify token mismatch");
+      res.writeHead(200, { "Content-Type": "text/plain; charset=utf-8" });
+      res.end(challenge);
+      return;
+    }
+    const raw = await readRawBody(req);
+    const header = req.headers["x-hub-signature-256"];
+    const signature = typeof header === "string" ? header : undefined;
+    const result = await deps.whatsapp.handleWebhook(raw, signature);
+    res.writeHead(result.status, { "Content-Type": "text/plain; charset=utf-8" });
+    res.end(result.body); // Meta 要求 5 秒内 ACK
+    return;
   }
 
   // 静态资源（web/dist）：登录页本身无需登录；认证门只管 /api/*
@@ -807,6 +853,94 @@ async function handle(deps: ServerDeps, req: IncomingMessage, res: ServerRespons
     } catch (error) {
       if (error instanceof ModelNotMultimodalError) return sendError(res, 409, error.message, "model_not_multimodal");
       return sendError(res, 404, String((error as Error).message));
+    }
+  }
+
+  // ── IM 通道统一面（2026-12-06）：状态 / 绑定码 / 解绑 / QQ 凭证 ──
+  // 与上面 /api/wechat/* 并存：老路由服务微信专有流程（扫码、伙伴切换），新路由服务「通道无关」的能力。
+  if (path === "/api/im/channels" && method === "GET") {
+    if (!deps.im) return sendError(res, 404, "im registry not configured");
+    return sendJson(res, 200, { channels: deps.im.status(uid) });
+  }
+  if (path === "/api/im/qq/config" && method === "GET") {
+    if (!deps.qq) return sendError(res, 404, "qq channel not configured");
+    return sendJson(res, 200, deps.qq.config());
+  }
+  if (path === "/api/im/qq/config" && method === "PUT") {
+    if (!deps.qq) return sendError(res, 404, "qq channel not configured");
+    const body = (await readBody(req)) as { appId?: string; appSecret?: string };
+    try {
+      await deps.qq.configure({ appId: String(body.appId ?? ""), appSecret: String(body.appSecret ?? "") });
+      return sendJson(res, 200, deps.qq.config());
+    } catch (error) {
+      return sendError(res, 400, String((error as Error).message).slice(0, 200));
+    }
+  }
+  if (path === "/api/im/qq/bind-code" && method === "POST") {
+    if (!deps.qq) return sendError(res, 404, "qq channel not configured");
+    if (!deps.qq.config().configured) return sendError(res, 409, "QQ 机器人凭证还没填——先在「IM 通道」页填 AppID / AppSecret");
+    try {
+      return sendJson(res, 200, deps.qq.bindCode(uid));
+    } catch (error) {
+      return sendError(res, 500, String((error as Error).message).slice(0, 200));
+    }
+  }
+  const imUnbindMatch = /^\/api\/im\/([a-z]+)\/bind$/.exec(path);
+  if (imUnbindMatch && method === "DELETE") {
+    const channel = imUnbindMatch[1]!;
+    const adapter = deps.im?.get(channel);
+    if (!adapter) return sendError(res, 404, `通道 ${channel} 不存在`);
+    await adapter.unbind(uid);
+    return sendJson(res, 200, { ok: true });
+  }
+
+  // 三通道的统一配置与绑定码（2026-12-06）：Telegram / Discord / WhatsApp。
+  // 凭证类字段一律不回传明文（configView 已过滤 Token / Secret）。
+  const imConfigMatch = /^\/api\/im\/(telegram|discord|whatsapp)\/config$/.exec(path);
+  if (imConfigMatch && method === "GET") {
+    const channel = imConfigMatch[1]!;
+    const adapter = channel === "telegram" ? deps.telegram : channel === "discord" ? deps.discord : deps.whatsapp;
+    if (!adapter) return sendError(res, 404, `${channel} channel not configured`);
+    return sendJson(res, 200, adapter.configView());
+  }
+  if (imConfigMatch && method === "PUT") {
+    const channel = imConfigMatch[1]!;
+    const body = (await readBody(req)) as Record<string, unknown>;
+    const str = (key: string): string => String(body[key] ?? "");
+    try {
+      if (channel === "telegram") {
+        if (!deps.telegram) return sendError(res, 404, "telegram channel not configured");
+        await deps.telegram.configure({ botToken: str("botToken") });
+      } else if (channel === "discord") {
+        if (!deps.discord) return sendError(res, 404, "discord channel not configured");
+        await deps.discord.configure({ botToken: str("botToken") });
+      } else {
+        if (!deps.whatsapp) return sendError(res, 404, "whatsapp channel not configured");
+        await deps.whatsapp.configure({
+          accessToken: str("accessToken"),
+          phoneNumberId: str("phoneNumberId"),
+          appSecret: str("appSecret"),
+          verifyToken: str("verifyToken"),
+          ...(body.apiVersion !== undefined ? { apiVersion: str("apiVersion") } : {}),
+        });
+      }
+      return sendJson(res, 200, { ok: true });
+    } catch (error) {
+      return sendError(res, 400, String((error as Error).message).slice(0, 200));
+    }
+  }
+  const imBindMatch = /^\/api\/im\/(telegram|discord|whatsapp)\/bind-code$/.exec(path);
+  if (imBindMatch && method === "POST") {
+    const channel = imBindMatch[1]!;
+    const adapter = channel === "telegram" ? deps.telegram : channel === "discord" ? deps.discord : deps.whatsapp;
+    if (!adapter) return sendError(res, 404, `${channel} channel not configured`);
+    if (!adapter.configView().configured) {
+      return sendError(res, 409, `${adapter.label} 凭证还没填——先在「IM 通道」页配置`);
+    }
+    try {
+      return sendJson(res, 200, adapter.bindCode(uid));
+    } catch (error) {
+      return sendError(res, 500, String((error as Error).message).slice(0, 200));
     }
   }
 

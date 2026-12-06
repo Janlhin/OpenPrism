@@ -119,8 +119,8 @@ export interface ConversationDeps {
   tasks?: TaskStoreLike;
   /** 今天页自定义卡片（2026-10-12 工作台化一期）：create_widget 等四工具的存储；缺省不装配 */
   widgets?: import("./widgets").WidgetStore;
-  /** 微信绑定状态源（A4，2026-10-06）：create_task/update_task 设 wechat 渠道时结果回报绑定真相；缺省不回报 */
-  wechatStatus?(uid: string): { bound: boolean; state: "active" | "expired"; lastMsgTs?: number };
+  /** 外接通道绑定状态源（A4，2026-10-06；2026-12-06 泛化）：create_task/update_task 设外推渠道时结果回报绑定真相；缺省不回报 */
+  channelStatus?(uid: string, channel: "wechat" | "qq"): { bound: boolean; state: "active" | "expired" | "blocked"; lastMsgTs?: number };
   /** 一轮对话完成（agent.whenIdle 后）的回调——记忆提取去抖登记用；缺省不触发 */
   onTurnDone?(uid: string): void;
   /** 回合超时看护阈值（毫秒，2026-11-10 Watchdog 前半）；缺省 20 分钟，生产从 OP_TURN_MAX_MS 读入 */
@@ -637,8 +637,8 @@ export class ConversationStore {
           now,
           // 触发时刻按用户钟面解释（评审 2026-09-29 #17）
           tzOffsetMinutes: this.deps.tzOffsetMinutes?.(uid) ?? -new Date().getTimezoneOffset(),
-          // 微信绑定真相（A4 2026-10-06）：模型不再猜「绑没绑」
-          ...(this.deps.wechatStatus ? { wechatStatus: (uidRun: string) => this.deps.wechatStatus!(uidRun) } : {}),
+          // 外接通道绑定真相（A4 2026-10-06）：模型不再猜「绑没绑」
+          ...(this.deps.channelStatus ? { channelStatus: (uidRun: string, channel: "wechat" | "qq") => this.deps.channelStatus!(uidRun, channel) } : {}),
         }),
       );
     }

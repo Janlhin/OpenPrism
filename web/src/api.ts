@@ -604,6 +604,17 @@ export interface WechatBindState {
   lastMsgTs?: number;
 }
 
+/** 通道无关的通道状态（2026-12-06 IM 抽象：微信 + QQ 共用一种形状） */
+export interface ImChannelStatus {
+  channel: string;
+  label: string;
+  configured: boolean;
+  bound: boolean;
+  state?: "active" | "expired" | "blocked";
+  detail?: string;
+  lastMsgTs?: number;
+}
+
 export const apiIm = {
   /** 申请登录二维码（content = 要编码成二维码图形的 URL——真机实证它本身不是图片，前端用 QR 组件渲染） */
   bindQRCode: () => request<{ qrcode: string; content: string }>("/api/wechat/bind/qrcode", { method: "POST" }),
@@ -616,4 +627,18 @@ export const apiIm = {
   /** 切换伙伴（null = 默认助手）；web 与微信同一会话，同步生效 */
   bindAgent: (agentId: string | null) =>
     request<{ ok: boolean }>("/api/wechat/bind/agent", { method: "PUT", body: JSON.stringify({ agentId }) }),
+  // ── 通道无关面（2026-12-06）：列表 / 绑定码 / 解绑 / QQ 部署凭证 ──
+  channels: () => request<{ channels: ImChannelStatus[] }>("/api/im/channels"),
+  qqConfig: () => request<{ configured: boolean; appId?: string; updatedTs?: number }>("/api/im/qq/config"),
+  qqConfigure: (appId: string, appSecret: string) =>
+    request<{ configured: boolean; appId?: string }>("/api/im/qq/config", { method: "PUT", body: JSON.stringify({ appId, appSecret }) }),
+  /** 生成 6 位一次性绑定码：用户在 QQ 里把它发给机器人即完成绑定 */
+  qqBindCode: () => request<{ code: string; expiresTs: number }>("/api/im/qq/bind-code", { method: "POST" }),
+  unbindChannel: (channel: string) => request<{ ok: boolean }>(`/api/im/${channel}/bind`, { method: "DELETE" }),
+  // ── 海外通道（2026-12-06）：Telegram / Discord / WhatsApp 共用同一组端点 ──
+  imConfig: (channel: string) =>
+    request<{ configured: boolean; public: Record<string, string>; updatedTs?: number }>(`/api/im/${channel}/config`),
+  imConfigure: (channel: string, config: Record<string, string>) =>
+    request<{ ok: boolean }>(`/api/im/${channel}/config`, { method: "PUT", body: JSON.stringify(config) }),
+  imBindCode: (channel: string) => request<{ code: string; expiresTs: number }>(`/api/im/${channel}/bind-code`, { method: "POST" }),
 };

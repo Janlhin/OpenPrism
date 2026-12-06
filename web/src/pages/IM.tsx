@@ -3,10 +3,193 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { QRCodeSVG } from "qrcode.react";
-import { api2, apiIm, type AgentLoose, type WechatBindState } from "../api";
+import { api2, apiIm, type AgentLoose, type ImChannelStatus, type WechatBindState } from "../api";
 import { CloseIcon } from "../icons";
+import { useI18n, type MsgKey } from "../i18n";
 
 type ScanPhase = "idle" | "waiting" | "scaned" | "expired";
+
+/** 海外通道规格（2026-12-06）：三通道共用一套配置/绑定交互，差异只在字段与文案 key */
+interface ChannelSpec {
+  id: "telegram" | "discord" | "whatsapp";
+  badge: string;
+  descKey: MsgKey;
+  fields: Array<{ key: string; label: string; password?: boolean }>;
+}
+const OVERSEAS_CHANNELS: ChannelSpec[] = [
+  { id: "telegram", badge: "TG", descKey: "im.telegram.desc", fields: [{ key: "botToken", label: "Bot Token", password: true }] },
+  { id: "discord", badge: "DC", descKey: "im.discord.desc", fields: [{ key: "botToken", label: "Bot Token", password: true }] },
+  {
+    id: "whatsapp",
+    badge: "WA",
+    descKey: "im.whatsapp.desc",
+    fields: [
+      { key: "phoneNumberId", label: "Phone Number ID" },
+      { key: "accessToken", label: "Access Token", password: true },
+      { key: "appSecret", label: "App Secret", password: true },
+      { key: "verifyToken", label: "Verify Token" },
+      { key: "apiVersion", label: "Graph API Version" },
+    ],
+  },
+];
+
+function OverseasChannelCard({
+  spec,
+  status,
+  initial,
+  onChanged,
+}: {
+  spec: ChannelSpec;
+  status: ImChannelStatus | undefined;
+  initial: { configured: boolean; public: Record<string, string> };
+  onChanged: () => void;
+}) {
+  const { t } = useI18n();
+  const [configured, setConfigured] = useState(initial.configured);
+  const [visible, setVisible] = useState(initial.public);
+  const [draft, setDraft] = useState<Record<string, string>>({});
+  const [code, setCode] = useState<{ code: string; expiresTs: number } | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const save = async () => {
+    setBusy(true);
+    try {
+      await apiIm.imConfigure(spec.id, draft);
+      setConfigured(true);
+      setVisible((await apiIm.imConfig(spec.id)).public);
+      setDraft({});
+      onChanged();
+    } catch (e) {
+      window.alert(String((e as Error).message));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const genCode = async () => {
+    setBusy(true);
+    try {
+      setCode(await apiIm.imBindCode(spec.id));
+    } catch (e) {
+      window.alert(String((e as Error).message));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const unbind = async () => {
+    setBusy(true);
+    try {
+      await apiIm.unbindChannel(spec.id);
+      setCode(null);
+      onChanged();
+    } catch (e) {
+      window.alert(String((e as Error).message));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="mt-4 rounded-xl border border-line bg-surface p-4">
+      <div className="flex items-center gap-3">
+        <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-surface2 text-xs font-semibold text-ink2">{spec.badge}</div>
+        <div className="min-w-0 flex-1">
+          <div className="text-[15px] font-semibold text-ink">{spec.id === "whatsapp" ? "WhatsApp" : spec.id === "telegram" ? "Telegram" : "Discord"}</div>
+          <div className="text-xs text-ink3">{t(spec.descKey)}</div>
+        </div>
+        {status?.bound ? (
+          <span className="rounded-full bg-accent3 px-2.5 py-1 text-xs text-accent">im.wechat.bound</span>
+        ) : configured ? (
+          <span className="rounded-full bg-surface2 px-2.5 py-1 text-xs text-ink3">im.wechat.unbound</span>
+        ) : (
+          <span className="rounded-full bg-warm2 px-2.5 py-1 text-xs text-warm">im.qq.unconfigured</span>
+        )}
+      </div>
+
+      <div className="mt-3 space-y-2 border-t border-line pt-3">
+        {!configured ? (
+          <>
+            {spec.fields.map((field) => (
+              <input
+                key={field.key}
+                className="w-full rounded-lg border border-line bg-surface px-3 py-2 text-sm text-ink placeholder:text-ink3"
+                placeholder={field.label}
+                type={field.password === true ? "password" : "text"}
+                value={draft[field.key] ?? ""}
+                onChange={(e) => setDraft((prev) => ({ ...prev, [field.key]: e.target.value }))}
+              />
+            ))}
+            <div className="flex justify-end">
+              <button
+                className="rounded-lg bg-accent2 px-3.5 py-2 text-sm font-semibold text-white transition hover:opacity-90 disabled:opacity-50"
+                disabled={busy || spec.fields.some((f) => (draft[f.key] ?? "").trim() === "")}
+                onClick={() => void save()}
+              >
+                im.overseas.save
+              </button>
+            </div>
+          </>
+        ) : (
+          <>
+            {Object.entries(visible).length > 0 && (
+              <div className="text-xs text-ink3">
+                {Object.entries(visible).map(([key, value]) => (
+                  <span key={key} className="mr-3">
+                    {key}: <span className="font-mono text-ink2">{value}</span>
+                  </span>
+                ))}
+              </div>
+            )}
+            {spec.id === "whatsapp" && (
+              <div className="text-xs leading-relaxed text-ink3">
+                {t("im.whatsapp.webhookHint", { url: `${window.location.origin}/api/im/whatsapp/webhook` })}
+              </div>
+            )}
+            {code !== null && (
+              <div className="rounded-lg bg-surface2/60 px-3 py-3 text-center">
+                <div className="font-mono text-2xl tracking-[0.3em] text-ink">{code.code}</div>
+                <div className="mt-1 text-xs leading-relaxed text-ink3">{t("im.overseas.codeHint", { app: spec.id === "whatsapp" ? "WhatsApp" : spec.id === "telegram" ? "Telegram" : "Discord" })}</div>
+              </div>
+            )}
+            {status?.bound ? (
+              <>
+                <div className="text-xs leading-relaxed text-ink3">
+                  {t("im.overseas.boundHint", { tail: status.detail ?? "—", app: spec.id === "whatsapp" ? "WhatsApp" : spec.id === "telegram" ? "Telegram" : "Discord" })}
+                </div>
+                <div className="flex items-center justify-between">
+                  <button
+                    className="rounded-lg border border-line bg-surface px-3.5 py-2 text-sm font-medium text-ink2 transition hover:bg-surface2 disabled:opacity-50"
+                    disabled={busy}
+                    onClick={() => void genCode()}
+                  >
+                    im.overseas.regenCode
+                  </button>
+                  <button
+                    className="rounded-lg border border-line bg-surface px-3.5 py-2 text-sm font-medium text-ink2 transition hover:bg-surface2 disabled:opacity-50"
+                    disabled={busy}
+                    onClick={() => void unbind()}
+                  >
+                    common.unbind
+                  </button>
+                </div>
+              </>
+            ) : (
+              <div className="flex items-center justify-between">
+                <span className="text-sm text-ink2">im.overseas.unboundCta</span>
+                <button
+                  className="rounded-lg bg-accent2 px-3.5 py-2 text-sm font-semibold text-white transition hover:opacity-90 disabled:opacity-50"
+                  disabled={busy}
+                  onClick={() => void genCode()}
+                >
+                  im.overseas.genCode
+                </button>
+              </div>
+            )}
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
 
 // 上下文窗口阈值（2026-10-06）：与服务端 WECHAT_CONTEXT_THRESHOLDS 同口径（社区逆向实测 12–14h 取中）
 const CONTEXT_WARN_MS = 11 * 3600_000;
@@ -60,6 +243,15 @@ export function IM() {
   const [agentId, setAgentId] = useState<string | null>(null);
   const [agentBusy, setAgentBusy] = useState(false);
   const [phase, setPhase] = useState<ScanPhase>("idle");
+  // QQ 通道（2026-12-06）：部署级凭证 + 一次性绑定码（QQ 没有二维码可扫，绑定靠用户把码发给机器人）
+  const [qq, setQq] = useState<ImChannelStatus | null>(null);
+  const [qqConfig, setQqConfig] = useState<{ configured: boolean; appId?: string } | null>(null);
+  const [qqAppId, setQqAppId] = useState("");
+  const [qqSecret, setQqSecret] = useState("");
+  const [qqCode, setQqCode] = useState<{ code: string; expiresTs: number } | null>(null);
+  const [qqBusy, setQqBusy] = useState(false);
+  const [imStatuses, setImStatuses] = useState<ImChannelStatus[]>([]);
+  const [overseas, setOverseas] = useState<Record<string, { configured: boolean; public: Record<string, string> }>>({});
   // 扫码状态轮询代数：关闭弹层/过期后旧循环自动退场
   const pollGenRef = useRef(0);
 
@@ -72,14 +264,75 @@ export function IM() {
     }
   }, []);
 
+  /** QQ 通道状态与凭证（缺省/未装配时整块静默隐藏，不影响微信主流程） */
+  const refreshQq = useCallback(async () => {
+    try {
+      const [channels, config] = await Promise.all([apiIm.channels(), apiIm.qqConfig()]);
+      setImStatuses(channels.channels);
+      setQq(channels.channels.find((c) => c.channel === "qq") ?? null);
+      setQqConfig(config);
+      if (config.appId !== undefined) setQqAppId((prev) => (prev === "" ? config.appId! : prev));
+      const overseasConfigs = await Promise.all(OVERSEAS_CHANNELS.map((c) => apiIm.imConfig(c.id)));
+      const next: Record<string, { configured: boolean; public: Record<string, string> }> = {};
+      OVERSEAS_CHANNELS.forEach((spec, i) => {
+        const cfg = overseasConfigs[i];
+        if (cfg) next[spec.id] = { configured: cfg.configured, public: cfg.public };
+      });
+      setOverseas(next);
+    } catch {
+      setQq(null);
+      setQqConfig(null);
+    }
+  }, []);
+
+  const saveQqConfig = async () => {
+    setQqBusy(true);
+    setError(null);
+    try {
+      await apiIm.qqConfigure(qqAppId.trim(), qqSecret.trim());
+      setQqSecret("");
+      await refreshQq();
+    } catch (e) {
+      setError(`保存 QQ 凭证失败：${(e as Error).message}`);
+    } finally {
+      setQqBusy(false);
+    }
+  };
+
+  const genQqCode = async () => {
+    setQqBusy(true);
+    setError(null);
+    try {
+      setQqCode(await apiIm.qqBindCode());
+    } catch (e) {
+      setError(`生成绑定码失败：${(e as Error).message}`);
+    } finally {
+      setQqBusy(false);
+    }
+  };
+
+  const unbindQq = async () => {
+    setQqBusy(true);
+    try {
+      await apiIm.unbindChannel("qq");
+      setQqCode(null);
+      await refreshQq();
+    } catch (e) {
+      setError(`解绑失败：${(e as Error).message}`);
+    } finally {
+      setQqBusy(false);
+    }
+  };
+
   useEffect(() => {
     void refresh();
+    void refreshQq();
     void api2.listAgents().then(setAgents).catch(() => undefined);
     void apiIm
       .bindAgentState()
       .then((r) => setAgentId(r.agentId))
       .catch(() => undefined);
-  }, [refresh]);
+  }, [refresh, refreshQq]);
 
   const pickAgent = async (id: string | null) => {
     if (id === agentId || agentBusy) return;
@@ -272,6 +525,121 @@ export function IM() {
           </div>
         )}
       </div>
+
+      {/* QQ 机器人（官方开放平台，2026-12-06）：部署级凭证 + 绑定码（QQ 只有 openid，没有二维码可扫） */}
+      {qqConfig !== null && (
+        <div className="mt-4 rounded-xl border border-line bg-surface p-4">
+          <div className="flex items-center gap-3">
+            <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-accent3 text-accent">Q</div>
+            <div className="min-w-0 flex-1">
+              <div className="text-[15px] font-semibold text-ink">QQ 机器人</div>
+              <div className="text-xs text-ink3">官方开放平台 · 纯出站连接 · 定时任务可推送到 QQ</div>
+            </div>
+            {qq?.bound ? (
+              <span className={`rounded-full px-2.5 py-1 text-xs ${qq.state === "blocked" ? "bg-warm2 text-warm" : "bg-accent3 text-accent"}`}>
+                {qq.state === "blocked" ? "网关未连" : "已绑定"}
+              </span>
+            ) : qqConfig.configured ? (
+              <span className="rounded-full bg-surface2 px-2.5 py-1 text-xs text-ink3">未绑定</span>
+            ) : (
+              <span className="rounded-full bg-warm2 px-2.5 py-1 text-xs text-warm">未配置</span>
+            )}
+          </div>
+
+          <div className="mt-3 space-y-2 border-t border-line pt-3">
+            {!qqConfig.configured ? (
+              <>
+                <div className="text-xs leading-relaxed text-ink3">
+                  到 <span className="font-mono text-ink2">q.qq.com</span> 创建机器人并申请「单聊消息」权限，把 AppID / AppSecret 填在这里。
+                  凭证只以密文存在本机，接口不回传 Secret。
+                </div>
+                <input
+                  className="w-full rounded-lg border border-line bg-surface px-3 py-2 text-sm text-ink placeholder:text-ink3"
+                  placeholder="AppID"
+                  value={qqAppId}
+                  onChange={(e) => setQqAppId(e.target.value)}
+                />
+                <input
+                  className="w-full rounded-lg border border-line bg-surface px-3 py-2 text-sm text-ink placeholder:text-ink3"
+                  placeholder="AppSecret"
+                  type="password"
+                  value={qqSecret}
+                  onChange={(e) => setQqSecret(e.target.value)}
+                />
+                <div className="flex justify-end">
+                  <button
+                    className="rounded-lg bg-accent2 px-3.5 py-2 text-sm font-semibold text-white transition hover:opacity-90 disabled:opacity-50"
+                    disabled={qqBusy || qqAppId.trim() === "" || qqSecret.trim() === ""}
+                    onClick={() => void saveQqConfig()}
+                  >
+                    保存并连接
+                  </button>
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="text-sm text-ink2">
+                  AppID：<span className="font-mono text-xs text-ink3">{qqConfig.appId}</span>
+                </div>
+                {qqCode !== null && (
+                  <div className="rounded-lg bg-surface2/60 px-3 py-3 text-center">
+                    <div className="font-mono text-2xl tracking-[0.3em] text-ink">{qqCode.code}</div>
+                    <div className="mt-1 text-xs leading-relaxed text-ink3">10 分钟内有效——在 QQ 里把这个码发给机器人即完成绑定</div>
+                  </div>
+                )}
+                {qq?.bound ? (
+                  <>
+                    <div className="text-xs leading-relaxed text-ink3">
+                      已绑定（身份尾号 {qq.detail ?? "—"}）。在 QQ 里私聊机器人即可对话，内容进「QQ 对话」会话（web 端同步可见）；
+                      建定时任务时把通知渠道选成「QQ」。QQ 主动消息有每日额度，用户也可在机器人资料卡关掉「接收主动消息」——关掉后提醒只落站内。
+                    </div>
+                    <div className="flex items-center justify-between">
+                      <button
+                        className="rounded-lg border border-line bg-surface px-3.5 py-2 text-sm font-medium text-ink2 transition hover:bg-surface2 disabled:opacity-50"
+                        disabled={qqBusy}
+                        onClick={() => void genQqCode()}
+                      >
+                        重新生成绑定码
+                      </button>
+                      <button
+                        className="rounded-lg border border-line bg-surface px-3.5 py-2 text-sm font-medium text-ink2 transition hover:bg-surface2 disabled:opacity-50"
+                        disabled={qqBusy}
+                        onClick={() => void unbindQq()}
+                      >
+                        解绑
+                      </button>
+                    </div>
+                  </>
+                ) : (
+                  <div className="flex items-center justify-between">
+                    <span className="text-sm text-ink2">生成绑定码，发给机器人完成绑定</span>
+                    <button
+                      className="rounded-lg bg-accent2 px-3.5 py-2 text-sm font-semibold text-white transition hover:opacity-90 disabled:opacity-50"
+                      disabled={qqBusy}
+                      onClick={() => void genQqCode()}
+                    >
+                      生成绑定码
+                    </button>
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* 海外通道（2026-12-06）：Telegram / Discord / WhatsApp，与 QQ 共用绑定码交互 */}
+      {OVERSEAS_CHANNELS.map((spec) =>
+        overseas[spec.id] !== undefined ? (
+          <OverseasChannelCard
+            key={spec.id}
+            spec={spec}
+            status={imStatuses.find((s) => s.channel === spec.id)}
+            initial={overseas[spec.id]!}
+            onChanged={() => void refreshQq()}
+          />
+        ) : null,
+      )}
 
       <p className="mt-5 text-xs leading-relaxed text-ink3">
         通道走腾讯 iLink Bot 官方接口（WeKnora 同款）：扫码授权、纯出站连接（无需公网回调）。
