@@ -40,11 +40,11 @@ export function BottomTabs({
   );
   const { t } = useI18n();
   return (
-    <nav className="flex border-t border-line bg-surface2 pb-[env(safe-area-inset-bottom)] md:hidden" aria-label="nav.primary">
-      {item("chat", "nav.chat", ChatIcon, view === "chat", () => onPick("chat"))}
-      {item("today", "nav.today", TodayIcon, view === "today", () => onPick("today"))}
-      {item("progress", "nav.progress", ProgressIcon, view === "progress", () => onPick("progress"))}
-      {item("more", "nav.more", MenuIcon, moreActive, onMore, unread)}
+    <nav className="flex border-t border-line bg-surface2 pb-[env(safe-area-inset-bottom)] md:hidden" aria-label={t("nav.primary")}>
+      {item("chat", t("nav.chat"), ChatIcon, view === "chat", () => onPick("chat"))}
+      {item("today", t("nav.today"), TodayIcon, view === "today", () => onPick("today"))}
+      {item("progress", t("nav.progress"), ProgressIcon, view === "progress", () => onPick("progress"))}
+      {item("more", t("nav.more"), MenuIcon, moreActive, onMore, unread)}
     </nav>
   );
 }
@@ -60,12 +60,12 @@ export function Drawer({ open, onClose, children }: { open: boolean; onClose: ()
         <div className="flex items-center justify-between border-b border-line px-4 py-3">
           <span className="flex items-center gap-2 text-[15px] font-semibold text-ink">
             <MenuIcon className="h-4 w-4 text-ink3" />
-            nav.menu
+            {t("nav.menu")}
           </span>
           <button
             type="button"
             onClick={onClose}
-            aria-label="nav.closeMenu"
+            aria-label={t("nav.closeMenu")}
             className="rounded-lg p-1.5 text-ink2 transition hover:bg-surface"
           >
             <CloseIcon className="h-5 w-5" />

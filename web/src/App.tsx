@@ -118,7 +118,7 @@ function SceneEditor({ conv, scenes, onSet, onClose }: { conv: ConversationEntry
             if (e.key === "Enter") void apply(value.trim() === "" ? null : value.trim());
             if (e.key === "Escape") onClose();
           }}
-          placeholder="scene.placeholder"
+          placeholder={t("scene.placeholder")}
           maxLength={32}
           className="min-w-0 flex-1 rounded-md border border-line bg-surface2 px-2 py-1 text-xs text-ink outline-none focus:border-accent"
         />
@@ -127,7 +127,7 @@ function SceneEditor({ conv, scenes, onSet, onClose }: { conv: ConversationEntry
           onClick={() => void apply(value.trim() === "" ? null : value.trim())}
           className="rounded-md bg-accent px-2 py-1 text-xs text-white transition hover:bg-accent2 disabled:opacity-50"
         >
-          {value.trim() === "" ? "scene.clear" : "scene.set"}
+          {value.trim() === "" ? t("scene.clear") : t("scene.set")}
         </button>
       </div>
     </div>
@@ -195,32 +195,32 @@ function SidebarContent({
 
       {/* 主导航 */}
       <nav className="space-y-1 px-3">
-        {navItem("chat", "nav.chat", ChatIcon)}
-        {navItem("today", "nav.today", TodayIcon)}
-        {navItem("progress", "nav.progress", ProgressIcon)}
+        {navItem("chat", t("nav.chat"), ChatIcon)}
+        {navItem("today", t("nav.today"), TodayIcon)}
+        {navItem("progress", t("nav.progress"), ProgressIcon)}
         <div className="mx-3 my-2 border-t border-line" />
-        {navItem("category", "nav.panels", CategoryIcon)}
-        {navItem("agents", "nav.agents", AgentsIcon)}
-        {navItem("task", "nav.tasks", TaskIcon, unread)}
+        {navItem("category", t("nav.panels"), CategoryIcon)}
+        {navItem("agents", t("nav.agents"), AgentsIcon)}
+        {navItem("task", t("nav.tasks"), TaskIcon, unread)}
       </nav>
 
       {/* 会话记录（置顶在前，其余按时间倒序；支持搜索与删除） */}
       <div className="mx-3 my-2 border-t border-line" />
       <div className="flex min-h-0 flex-1 flex-col px-3">
         <div className="flex items-center justify-between px-2 pb-1">
-          <span className="text-[10px] uppercase tracking-wide text-ink3">sidebar.recent</span>
+          <span className="text-[10px] uppercase tracking-wide text-ink3">{t("sidebar.recent")}</span>
           <button
             onClick={onNewConversation}
             className="flex items-center gap-1 text-xs text-accent transition hover:text-accent2"
           >
             <svg className="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M5 12h14m-7-7v14" /></svg>
-            sidebar.newChat
+            {t("sidebar.newChat")}
           </button>
         </div>
         <input
           value={convQuery}
           onChange={(e) => setConvQuery(e.target.value)}
-          placeholder="sidebar.searchPlaceholder"
+          placeholder={t("sidebar.searchPlaceholder")}
           className="mb-1.5 w-full rounded-lg border border-line bg-surface px-3 py-1.5 text-xs text-ink outline-none transition placeholder:text-ink3 focus:border-accent"
         />
         {/* 场景 chip 行（2026-10-12 工作台化一期）：全部/未打标/从会话动态长出的场景；横滑不换行（盘面同款） */}
@@ -234,7 +234,7 @@ function SidebarContent({
                   onClick={() => setSceneFilter(scene)}
                   className={`shrink-0 rounded-full px-2.5 py-1 text-[11px] transition ${active ? "bg-accent text-white" : "bg-surface text-ink2 hover:bg-accent3 hover:text-accent"}`}
                 >
-                  {scene === "all" ? "sidebar.all" : scene === "untagged" ? "sidebar.untagged" : scene}
+                  {scene === "all" ? t("sidebar.all") : scene === "untagged" ? t("sidebar.untagged") : scene}
                 </button>
               );
             })}
@@ -260,21 +260,21 @@ function SidebarContent({
                     </span>
                     <span className={`min-w-0 flex-1 truncate text-[14px] ${active ? "font-medium text-ink" : "text-ink"}`}>{conv.title}</span>
                     {conv.pinned && (
-                      <span className="shrink-0 rounded bg-accent3 px-1 py-0.5 text-[10px] text-accent">sidebar.pinned</span>
+                      <span className="shrink-0 rounded bg-accent3 px-1 py-0.5 text-[10px] text-accent">{t("sidebar.pinned")}</span>
                     )}
                     {conv.scene && (
                       <span className="shrink-0 rounded bg-surface2 px-1.5 py-0.5 text-[10px] text-ink2">{conv.scene}</span>
                     )}
                     <button
                       onClick={(e) => { e.stopPropagation(); setTagEditingId(tagEditingId === conv.id ? null : conv.id); }}
-                      title="sidebar.sceneTitle"
+                      title={t("sidebar.sceneTitle")}
                       className="shrink-0 rounded p-0.5 text-ink3 transition hover:text-accent md:hidden md:group-hover:block"
                     >
                       <svg className="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M7 7h.01M7 3h5a1.99 1.99 0 0 1 1.41.59l7 7a2 2 0 0 1 0 2.82l-7 7a2 2 0 0 1-2.82 0l-7-7A1.99 1.99 0 0 1 3 12V7a4 4 0 0 1 4-4z" /></svg>
                     </button>
                     <button
                       onClick={(e) => { e.stopPropagation(); onRemoveConversation(conv.id); }}
-                      title="sidebar.deleteConvTitle"
+                      title={t("sidebar.deleteConvTitle")}
                       className="shrink-0 rounded p-0.5 text-ink3 transition hover:text-warm md:hidden md:group-hover:block"
                     >
                       <svg className="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round"><path d="M6 6l12 12M18 6L6 18" /></svg>
@@ -298,12 +298,12 @@ function SidebarContent({
                 </div>
               );
             })}
-          {conversations.length === 0 && <p className="px-2 py-1 text-xs text-ink3">sidebar.empty</p>}
+          {conversations.length === 0 && <p className="px-2 py-1 text-xs text-ink3">{t("sidebar.empty")}</p>}
           {conversations.length > 0 && conversations.every((conv) => {
             const byScene = sceneFilter === "all" ? true : sceneFilter === "untagged" ? !conv.scene : conv.scene === sceneFilter;
             return !byScene || !conv.title.toLowerCase().includes(convQuery.trim().toLowerCase());
           }) && (
-            <p className="px-2 py-1 text-xs text-ink3">sidebar.noMatch</p>
+            <p className="px-2 py-1 text-xs text-ink3">{t("sidebar.noMatch")}</p>
           )}
         </div>
       </div>
@@ -318,20 +318,20 @@ function SidebarContent({
           <FaceAvatar name={username} face={me.face} size={36} />
           <span className="min-w-0 flex-1">
             <span className="block truncate text-[15px] font-medium text-ink">{username}</span>
-            <span className="block text-xs text-ink3">sidebar.localAccount</span>
+            <span className="block text-xs text-ink3">{t("sidebar.localAccount")}</span>
           </span>
           <ChevronDownIcon className="h-4 w-4 shrink-0 text-ink3" />
         </button>
 
         {menuOpen && (
           <div className="absolute bottom-full left-3 right-3 mb-2 overflow-hidden rounded-xl border border-line bg-surface shadow-lg">
-            <div className="px-3 py-2.5 text-xs text-ink3">sidebar.settings</div>
-            {menuItem("profile", "nav.profile", AgentsIcon)}
-            {menuItem("task", "nav.tasks", TaskIcon)}
-            {menuItem("skills", "nav.skills", SkillsIcon)}
-            {menuItem("memory", "nav.memory", MemoryIcon)}
-            {menuItem("model", "nav.model", ModelIcon)}
-            {menuItem("im", "nav.im", ImIcon)}
+            <div className="px-3 py-2.5 text-xs text-ink3">{t("sidebar.settings")}</div>
+            {menuItem("profile", t("nav.profile"), AgentsIcon)}
+            {menuItem("task", t("nav.tasks"), TaskIcon)}
+            {menuItem("skills", t("nav.skills"), SkillsIcon)}
+            {menuItem("memory", t("nav.memory"), MemoryIcon)}
+            {menuItem("model", t("nav.model"), ModelIcon)}
+            {menuItem("im", t("nav.im"), ImIcon)}
             <div className="mx-3 my-1 border-t border-line" />
             {/* 语言切换（2026-12-06 界面 i18n）：与主题并列，点击即切，立即生效并记住 */}
             <button
@@ -339,10 +339,10 @@ function SidebarContent({
               className="flex w-full items-center gap-2.5 px-3 py-2.5 text-[14px] text-ink transition hover:bg-surface2"
             >
               <span className="flex h-4 w-4 shrink-0 items-center justify-center text-[11px] font-semibold text-ink3">文</span>
-              sidebar.language
+              {t("sidebar.language")}
               <span className="ml-auto rounded bg-surface2 px-1.5 py-0.5 text-[11px] text-ink2">
                 {preference === "system"
-                  ? `$sidebar.languageSystem · ${locale === "zh" ? "中文" : "EN"}`
+                  ? `${t("sidebar.languageSystem")} · ${locale === "zh" ? "中文" : "EN"}`
                   : locale === "zh"
                     ? "中文"
                     : "EN"}
@@ -356,14 +356,14 @@ function SidebarContent({
                 <MoonIcon className="icon-moon h-4 w-4" />
                 <SunIcon className="icon-sun h-4 w-4" />
               </span>
-              sidebar.theme
+              {t("sidebar.theme")}
             </button>
             <button
               onClick={onLogout}
               className="flex w-full items-center gap-2.5 px-3 py-2.5 text-[14px] text-warm transition hover:bg-surface2"
             >
               <LogoutIcon className="h-4 w-4 shrink-0" />
-              sidebar.logout
+              {t("sidebar.logout")}
             </button>
           </div>
         )}
@@ -463,7 +463,7 @@ function Shell({ me, onFaceSaved, onLogout }: { me: MeLoose; onFaceSaved: (next:
   };
 
   const removeConversation = async (id: string) => {
-    if (!window.confirm("confirm.deleteConversation")) return;
+    if (!window.confirm(t("confirm.deleteConversation"))) return;
     await api.deleteConversation(id);
     const list = await reloadConversations();
     setActiveConvId((cur) => (cur === id ? list[0]?.id ?? null : cur));
@@ -506,7 +506,7 @@ function Shell({ me, onFaceSaved, onLogout }: { me: MeLoose; onFaceSaved: (next:
         <header className="flex items-center gap-2 border-b border-line bg-surface2 px-2 py-2 md:hidden">
           <button
             onClick={() => setDrawerOpen(true)}
-            aria-label="nav.openMenu"
+            aria-label={t("nav.openMenu")}
             className="rounded-lg p-2 text-ink2 transition hover:bg-surface"
           >
             <MenuIcon className="h-5 w-5" />

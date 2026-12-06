@@ -97,11 +97,11 @@ function OverseasChannelCard({
           <div className="text-xs text-ink3">{t(spec.descKey)}</div>
         </div>
         {status?.bound ? (
-          <span className="rounded-full bg-accent3 px-2.5 py-1 text-xs text-accent">im.wechat.bound</span>
+          <span className="rounded-full bg-accent3 px-2.5 py-1 text-xs text-accent">{t("im.wechat.bound")}</span>
         ) : configured ? (
-          <span className="rounded-full bg-surface2 px-2.5 py-1 text-xs text-ink3">im.wechat.unbound</span>
+          <span className="rounded-full bg-surface2 px-2.5 py-1 text-xs text-ink3">{t("im.wechat.unbound")}</span>
         ) : (
-          <span className="rounded-full bg-warm2 px-2.5 py-1 text-xs text-warm">im.qq.unconfigured</span>
+          <span className="rounded-full bg-warm2 px-2.5 py-1 text-xs text-warm">{t("im.qq.unconfigured")}</span>
         )}
       </div>
 
@@ -124,7 +124,7 @@ function OverseasChannelCard({
                 disabled={busy || spec.fields.some((f) => (draft[f.key] ?? "").trim() === "")}
                 onClick={() => void save()}
               >
-                im.overseas.save
+                {t("im.overseas.save")}
               </button>
             </div>
           </>
@@ -161,26 +161,26 @@ function OverseasChannelCard({
                     disabled={busy}
                     onClick={() => void genCode()}
                   >
-                    im.overseas.regenCode
+                    {t("im.overseas.regenCode")}
                   </button>
                   <button
                     className="rounded-lg border border-line bg-surface px-3.5 py-2 text-sm font-medium text-ink2 transition hover:bg-surface2 disabled:opacity-50"
                     disabled={busy}
                     onClick={() => void unbind()}
                   >
-                    common.unbind
+                    {t("common.unbind")}
                   </button>
                 </div>
               </>
             ) : (
               <div className="flex items-center justify-between">
-                <span className="text-sm text-ink2">im.overseas.unboundCta</span>
+                <span className="text-sm text-ink2">{t("im.overseas.unboundCta")}</span>
                 <button
                   className="rounded-lg bg-accent2 px-3.5 py-2 text-sm font-semibold text-white transition hover:opacity-90 disabled:opacity-50"
                   disabled={busy}
                   onClick={() => void genCode()}
                 >
-                  im.overseas.genCode
+                  {t("im.overseas.genCode")}
                 </button>
               </div>
             )}
