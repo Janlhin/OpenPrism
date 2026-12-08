@@ -1943,31 +1943,37 @@ async function handle(
     if (method === "POST" && path === "/api/sync/remotes") {
       const body = (await readBody(req)) as {
         id?: string;
-        name?: string;
-        url?: string;
+        name?: string | null;
+        url?: string | null;
         branch?: string | null;
-        authUser?: string;
+        authUser?: string | null;
         token?: string;
         enabled?: boolean;
-        platform?: string;
-        repoType?: string;
+        platform?: string | null;
+        repoType?: string | null;
       };
       try {
         const view = deps.sync.upsertRemote(uid, {
           ...(body.id !== undefined && body.id !== "" ? { id: String(body.id) } : {}),
-          name: String(body.name ?? ""),
-          url: String(body.url ?? ""),
-          ...(body.branch !== undefined ? { branch: body.branch === null ? null : String(body.branch) } : {}),
-          ...(body.authUser !== undefined ? { authUser: String(body.authUser) } : {}),
+          name: body.name ?? undefined,
+          url: body.url ?? undefined,
+          ...(body.branch !== undefined ? { branch: body.branch ?? null } : {}),
+          ...(body.authUser !== undefined ? { authUser: body.authUser ?? null } : {}),
           ...(typeof body.token === "string" ? { token: body.token } : {}),
           ...(body.enabled !== undefined ? { enabled: body.enabled === true } : {}),
-          ...(body.platform !== undefined ? { platform: String(body.platform) } : {}),
-          ...(body.repoType !== undefined ? { repoType: String(body.repoType) } : {}),
+          ...(body.platform !== undefined ? { platform: body.platform ?? null } : {}),
+          ...(body.repoType !== undefined ? { repoType: body.repoType ?? null } : {}),
         });
         return sendJson(res, 200, { id: view.id, ok: true });
       } catch (error) {
-        const message = String((error as Error).message);
-        return sendError(res, message.includes("不存在") ? 404 : 400, message);
+        const err = error as Error;
+        if (err.name === "SyncValidationError") {
+          const message = err.message;
+          return sendError(res, message.includes("不存在") ? 404 : 400, message);
+        }
+        // 非校验的意外异常：内部原文不回显给前端，记一行服务端日志，回中文兜底
+        console.error("[sync] 保存远端时发生未预期错误:", err instanceof Error ? err.message : err);
+        return sendError(res, 500, "保存失败，请检查填写内容");
       }
     }
 

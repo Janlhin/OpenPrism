@@ -20,6 +20,11 @@ function clip(text: string | null | undefined, max = MAX_ERR): string {
   return text.length > max ? `${text.slice(0, max)}…` : text;
 }
 
+/** 入参收口：个别字段运行时可能回 null，统一兜成空串再 trim，绝不把 null 塞进请求体 */
+function cleanStr(v: string | null | undefined): string {
+  return typeof v === "string" ? v.trim() : "";
+}
+
 /** lastSyncTs 语义：最近一次成功推送/拉取；null 与 0（以及负数）都当「从未同步」，避免渲染成 1970 */
 function fmtTs(ts: number | null | undefined): string {
   if (ts === null || ts === undefined || ts <= 0) return "从未同步";
@@ -150,10 +155,10 @@ export function SyncPanel() {
         if (!settingsSeeded.current) {
           settingsSeeded.current = true;
           setSettings({
-            repoDir: o.repoDir,
-            branch: o.branch,
-            authorName: o.authorName,
-            authorEmail: o.authorEmail,
+            repoDir: cleanStr(o.repoDir),
+            branch: cleanStr(o.branch),
+            authorName: cleanStr(o.authorName),
+            authorEmail: cleanStr(o.authorEmail),
             enabled: o.enabled,
           });
         }
@@ -170,10 +175,10 @@ export function SyncPanel() {
     setSettingsMsg(null);
     try {
       await apiSync.saveSyncSettings({
-        repoDir: settings.repoDir.trim(),
-        branch: settings.branch.trim(),
-        authorName: settings.authorName.trim(),
-        authorEmail: settings.authorEmail.trim(),
+        repoDir: cleanStr(settings.repoDir),
+        branch: cleanStr(settings.branch),
+        authorName: cleanStr(settings.authorName),
+        authorEmail: cleanStr(settings.authorEmail),
         enabled: settings.enabled,
       });
       setSettingsMsg({ ok: true, text: "仓库设置已保存" });
@@ -190,14 +195,14 @@ export function SyncPanel() {
     setRemoteForm({
       open: true,
       editingId: r.id,
-      name: r.name,
-      url: r.url,
-      branch: r.branch,
-      authUser: r.authUser,
+      name: cleanStr(r.name),
+      url: cleanStr(r.url),
+      branch: cleanStr(r.branch),
+      authUser: cleanStr(r.authUser),
       token: "",
       enabled: r.enabled,
-      platform: r.platform,
-      repoType: r.repoType,
+      platform: r.platform === "gitlab" || r.platform === "huggingface" ? r.platform : "github",
+      repoType: r.repoType === "model" || r.repoType === "dataset" || r.repoType === "space" ? r.repoType : "",
     });
   const closeRemoteForm = () => setRemoteForm(EMPTY_REMOTE);
 
@@ -205,17 +210,28 @@ export function SyncPanel() {
     setRemoteBusy(true);
     setRemoteMsg(null);
     try {
+      const branch = cleanStr(remoteForm.branch);
+      const authUser = cleanStr(remoteForm.authUser);
+      const token = cleanStr(remoteForm.token);
+      // 非 HF 一律空串；HF 必须落在 model/dataset/space 之一，异常值回落 model
+      const repoType: SyncRepoType =
+        remoteForm.platform === "huggingface"
+          ? remoteForm.repoType === "dataset" || remoteForm.repoType === "space"
+            ? remoteForm.repoType
+            : "model"
+          : "";
       await apiSync.saveSyncRemote({
         ...(remoteForm.editingId !== null ? { id: remoteForm.editingId } : {}),
-        name: remoteForm.name.trim(),
-        url: remoteForm.url.trim(),
-        branch: remoteForm.branch.trim(),
-        authUser: remoteForm.authUser.trim(),
+        name: cleanStr(remoteForm.name),
+        url: cleanStr(remoteForm.url),
+        // 空值直接省略键，不传 null / 空串给后端 trim
+        ...(branch !== "" ? { branch } : {}),
+        ...(authUser !== "" ? { authUser } : {}),
         // Token 留空 = 不修改已存 Token；非空才随表单提交
-        ...(remoteForm.token.trim() !== "" ? { token: remoteForm.token.trim() } : {}),
+        ...(token !== "" ? { token } : {}),
         enabled: remoteForm.enabled,
         platform: remoteForm.platform,
-        repoType: remoteForm.platform === "huggingface" ? remoteForm.repoType : "",
+        repoType,
       });
       setRemoteMsg({ ok: true, text: remoteForm.editingId !== null ? "远端已更新" : "远端已新增" });
       closeRemoteForm();

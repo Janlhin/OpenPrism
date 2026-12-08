@@ -2,7 +2,7 @@
 // fake runner 断言 git 参数为数组形式且认证走 extraHeader、导出幂等（无时间戳噪音）。
 // 真跑 git 的 init/commit/pull 在 app-sync-git.test.ts。零网络。
 
-import { mkdir, mkdtemp, readFile, rm, readdir } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, readdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -10,6 +10,7 @@ import { open } from "../src/app/secretbox";
 import {
   GitSync,
   classifyGitError,
+  realGitRunner,
   redactSecrets,
   validateBranch,
   validatePlatform,
@@ -115,13 +116,33 @@ describe("输入校验", () => {
     expect(() => validateRepoDir(join(root, "sync"), root)).not.toThrow();
   });
 
-  it("已有 .git 但无 openprism-sync.json 的目录被护栏拒绝（不误用他人源码仓库）", async () => {
+  it("已有提交但无 openprism-sync.json 的目录被护栏拒绝（不误用他人源码仓库）", async () => {
     const foreign = join(root, "foreign-repo");
-    await mkdir(join(foreign, ".git"), { recursive: true });
+    await mkdir(foreign, { recursive: true });
+    await realGitRunner.run(["init", "-b", "main"], { cwd: foreign });
+    await writeFile(join(foreign, "source.txt"), "old code", "utf8");
+    await realGitRunner.run(["add", "-A"], { cwd: foreign });
+    await realGitRunner.run(["-c", "user.name=A", "-c", "user.email=a@x.example", "commit", "-m", "init"], {
+      cwd: foreign,
+    });
     const sync = makeSync();
     await expect(sync.saveSettings("u1", { repoDir: foreign, branch: "main", enabled: true })).rejects.toThrow(
       /其他用途的 git 仓库/,
     );
+  });
+
+  it("已有 .git 但 HEAD 未出生（空仓）直接接管并补写最小清单", async () => {
+    const empty = join(root, "empty-repo");
+    await mkdir(empty, { recursive: true });
+    await realGitRunner.run(["init", "-b", "main"], { cwd: empty });
+    const sync = makeSync();
+    await sync.saveSettings("u1", { repoDir: empty, branch: "main", enabled: true });
+    const manifest = JSON.parse(await readFile(join(empty, "openprism-sync.json"), "utf8")) as {
+      schema: number;
+      counts: Record<string, number>;
+    };
+    expect(manifest.schema).toBe(1);
+    expect(manifest.counts).toEqual({ conversations: 0, tasks: 0, taskRuns: 0, memoryItems: 0, topics: 0 });
   });
 });
 
@@ -505,5 +526,73 @@ describe("overview 上次同步时间", () => {
 
     const withHistory = await sync.overview("u6");
     expect(withHistory.lastSyncTs).toBe(12_345);
+  });
+});
+
+describe("入参 null 归一", () => {
+  it("repoType / branch / authUser / token 为 null 时保存非 HF 远端不崩", () => {
+    let seq = 0;
+    const sync = new GitSync({
+      db,
+      masterKey,
+      now: () => now,
+      randomUUID: () => `ru-${seq++}`,
+      dataRoot: root,
+    });
+    const view = sync.upsertRemote("u7", {
+      name: "null-fields",
+      url: "https://github.com/u/r.git",
+      platform: "github",
+      repoType: null,
+      branch: null,
+      authUser: null,
+      token: null,
+    });
+    expect(view.repoType).toBe("");
+    expect(view.authUser).toBe("");
+    expect(view.branch).toBeNull();
+    expect(view.url).toBe("https://github.com/u/r.git");
+  });
+});
+
+describe("testRemote 前置校验（不碰仓库、不发网络请求）", () => {
+  it("空 URL 回 other 中文文案，fake runner 一次都没被调用", async () => {
+    let calls = 0;
+    const runner: GitRunner = {
+      async run() {
+        calls += 1;
+        return { code: 0, stdout: "", stderr: "" };
+      },
+    };
+    const sync = makeSync(runner);
+    void seedUser("u8", "eight");
+    const seeded = sync.listRemotes("u8").find((v) => v.platform === "github")!;
+    const res = await sync.testRemote("u8", seeded.id);
+    expect(res.ok).toBe(false);
+    expect(res.reason).toBe("other");
+    expect(res.error).toContain("还没填仓库地址");
+    expect(calls).toBe(0);
+  });
+
+  it("HF 空命名空间回 other 中文文案，fake runner 一次都没被调用", async () => {
+    let calls = 0;
+    const runner: GitRunner = {
+      async run() {
+        calls += 1;
+        return { code: 0, stdout: "", stderr: "" };
+      },
+    };
+    const sync = makeSync(runner);
+    db.prepare(
+      `INSERT INTO sync_remotes
+         (id, uid, name, url, branch, auth_user, token_sealed, token_last4, enabled, sort,
+          last_ok, last_ts, last_error, created_ts, platform, repo_type)
+       VALUES (?, ?, ?, ?, ?, '', NULL, '****', 1, 0, NULL, NULL, NULL, ?, 'huggingface', '')`,
+    ).run("hf-empty", "u8", "hf", "https://huggingface.co/u/r", "main", now);
+    const res = await sync.testRemote("u8", "hf-empty");
+    expect(res.ok).toBe(false);
+    expect(res.reason).toBe("other");
+    expect(res.error).toContain("用户名/命名空间");
+    expect(calls).toBe(0);
   });
 });

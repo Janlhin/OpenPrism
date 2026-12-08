@@ -171,6 +171,24 @@ export function validateRepoDir(dir: string, dataRoot: string): void {
   if (resolve(normalized) === resolve(dataRoot)) throw new Error("仓库目录不能与数据根目录重合");
 }
 
+/** null 与 undefined 都视为「未提供」；避免对 null 调 .trim */
+function provided<T>(value: T | null | undefined): T | undefined {
+  return value === null || value === undefined ? undefined : value;
+}
+
+/** 字符串归一：非字符串（含 null）一律当空串 */
+function asTrimmedString(value: unknown): string {
+  return typeof value === "string" ? value.trim() : "";
+}
+
+/** 可预期的输入校验错误：路由层可安全把文案回给前端；其余意外异常走中文兜底 */
+export class SyncValidationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "SyncValidationError";
+  }
+}
+
 // ── 脱敏与截断 ───────────────────────────────────────────────
 
 const ERROR_MAX = 300;
@@ -304,14 +322,14 @@ export interface RemoteView {
 
 interface RemoteInput {
   id?: string;
-  name: string;
-  url: string;
+  name?: string | null;
+  url?: string | null;
   branch?: string | null;
-  authUser?: string;
-  token?: string;
+  authUser?: string | null;
+  token?: string | null;
   enabled?: boolean;
-  platform?: string;
-  repoType?: string;
+  platform?: string | null;
+  repoType?: string | null;
 }
 
 function configFromRow(row: ConfigRow | undefined, dataRoot: string): SyncConfig {
@@ -403,7 +421,7 @@ export class GitSync {
       )
       .run(uid, next.repoDir, next.branch, next.authorName, next.authorEmail, next.enabled ? 1 : 0, next.updatedTs);
     this.seedRemotes(uid);
-    if (next.enabled) await this.ensureRepo(next.repoDir, next.branch);
+    if (next.enabled) await this.ensureRepo(uid, next.repoDir, next.branch);
     return next;
   }
 
@@ -451,24 +469,30 @@ export class GitSync {
     const existing = input.id !== undefined ? this.findRemote(uid, input.id) : undefined;
     if (input.id !== undefined && !existing) throw new Error("远端不存在");
 
-    const platform = input.platform ?? existing?.platform ?? "github";
-    validatePlatform(platform);
-    const repoType = input.repoType !== undefined ? input.repoType : (existing?.repo_type ?? "");
-    validateRepoType(platform, repoType);
-    validateRemoteUrl(input.url, platform);
-    validateSlug(input.name, "远端名");
-    if (input.branch !== undefined && input.branch !== null && input.branch !== "") {
-      validateBranch(input.branch);
+    const platform = provided(input.platform) ?? existing?.platform ?? "github";
+    const repoType = provided(input.repoType) ?? existing?.repo_type ?? "";
+    const name = asTrimmedString(input.name);
+    const url = asTrimmedString(input.url);
+    const rawBranch = provided(input.branch);
+    const authUser = asTrimmedString(provided(input.authUser) ?? existing?.auth_user ?? "");
+
+    try {
+      validatePlatform(platform);
+      validateRepoType(platform, repoType);
+      validateRemoteUrl(url, platform);
+      validateSlug(name, "远端名");
+      if (rawBranch !== undefined && rawBranch !== "") validateBranch(rawBranch);
+      // HF 的 authUser 就是命名空间，必填；GitHub/GitLab 可空（认证时回退 x-access-token）
+      if (platform === "huggingface" && authUser === "") {
+        throw new SyncValidationError("Hugging Face 需要填 Hugging Face 用户名/命名空间");
+      }
+    } catch (error) {
+      throw error instanceof SyncValidationError ? error : new SyncValidationError((error as Error).message);
     }
 
-    const plainToken = typeof input.token === "string" ? input.token.trim() : "";
+    const plainToken = asTrimmedString(input.token);
     const sealed = existing?.token_sealed ?? null;
     const last4 = existing?.token_last4 ?? "";
-    const authUser = (input.authUser ?? existing?.auth_user ?? "").trim();
-    // HF 的 authUser 就是命名空间，必填；GitHub/GitLab 可空（认证时回退 x-access-token）
-    if (platform === "huggingface" && authUser === "") {
-      throw new Error("Hugging Face 需要填 Hugging Face 用户名/命名空间");
-    }
 
     let nextSealed = sealed;
     let nextLast4 = last4;
@@ -481,7 +505,7 @@ export class GitSync {
     const id = existing?.id ?? input.id ?? this.deps.randomUUID();
     if (!existing) validateSlug(id, "远端 id");
     const enabled = input.enabled !== undefined ? (input.enabled ? 1 : 0) : (existing?.enabled ?? 1);
-    const branch = input.branch !== undefined ? (input.branch ?? null) : (existing?.branch ?? null);
+    const branch = rawBranch !== undefined ? (rawBranch ?? null) : (existing?.branch ?? null);
 
     this.db
       .prepare(
@@ -495,8 +519,8 @@ export class GitSync {
       .run(
         id,
         uid,
-        input.name,
-        input.url,
+        name,
+        url,
         branch,
         authUser,
         nextSealed,
@@ -543,21 +567,40 @@ export class GitSync {
 
   // ── 仓库就绪与远端跟踪配置 ──
 
-  private async ensureRepo(dir: string, branch: string): Promise<void> {
+  /** 写一份最小清单，让目录从出生就带身份；首次提交时 exportSnapshot 再用真实数据覆盖 */
+  private async writeMinimalManifest(dir: string, uid: string): Promise<void> {
+    await this.writeJson(join(dir, "openprism-sync.json"), {
+      schema: 1,
+      uid,
+      userName: "",
+      exportedAt: 0,
+      counts: { conversations: 0, tasks: 0, taskRuns: 0, memoryItems: 0, topics: 0 },
+    });
+  }
+
+  private async ensureRepo(uid: string, dir: string, branch: string): Promise<void> {
     await mkdir(dir, { recursive: true });
     const resolved = resolve(dir);
+    const manifest = join(dir, "openprism-sync.json");
     const hasGit = existsSync(join(dir, ".git"));
     if (hasGit) {
-      // 复用护栏：已有 .git 却没有我们的清单文件，说明是别的用途的仓库，
-      // 不能拿它跑 add，否则会把无关源码提交并推走；本会话刚 init 出来的目录豁免
-      if (!this.initializedDirs.has(resolved) && !existsSync(join(dir, "openprism-sync.json"))) {
+      if (existsSync(manifest)) return;
+      // 无清单：先看 HEAD 是否未出生。空仓库（还没有任何 commit）没东西可丢，直接接管；
+      // 只有「已有提交 + 没清单」才判为外来仓库拒绝，避免误杀首启后被重启卡住的自家空仓。
+      const head = await this.runner.run(["rev-parse", "HEAD"], { cwd: dir });
+      const headOutput = `${head.stderr} ${head.stdout}`;
+      const unborn = head.code !== 0 || /unborn|ambiguous|does not exist|no commits|unknown revision/i.test(headOutput);
+      if (!unborn) {
         throw new Error("该目录已是一个其他用途的 git 仓库，请换一个空目录或专用目录");
       }
+      this.initializedDirs.add(resolved);
+      await this.writeMinimalManifest(dir, uid);
       return;
     }
     const result = await this.runner.run(["init", "-b", branch], { cwd: dir });
     if (result.code !== 0) throw new Error(redactSecrets(result.stderr || result.stdout, []));
     this.initializedDirs.add(resolved);
+    await this.writeMinimalManifest(dir, uid);
   }
 
   /** 把库里的远端落到本地 git remote（仅写配置，不发起网络请求） */
@@ -827,7 +870,7 @@ export class GitSync {
   async commit(uid: string): Promise<CommitResult> {
     const config = this.getConfig(uid);
     if (!config.enabled) throw new Error("Git 同步未启用");
-    await this.ensureRepo(config.repoDir, config.branch);
+    await this.ensureRepo(uid, config.repoDir, config.branch);
     await this.exportSnapshot(uid, config.repoDir);
 
     let add: GitRunnerResult;
@@ -928,8 +971,15 @@ export class GitSync {
   async testRemote(uid: string, id: string): Promise<{ ok: boolean; reason?: GitErrorKind; error?: string }> {
     const row = this.findRemote(uid, id);
     if (!row) throw new Error("远端不存在");
+    // 完整性校验先于仓库与网络：缺 URL / HF 缺命名空间直接回业务结果，不碰目录、不发请求
+    if (row.url.trim() === "") {
+      return { ok: false, reason: "other", error: "还没填仓库地址：先在远端里填 URL 再测" };
+    }
+    if (row.platform === "huggingface" && row.auth_user.trim() === "") {
+      return { ok: false, reason: "other", error: "Hugging Face 需要先填用户名/命名空间" };
+    }
     const config = this.getConfig(uid);
-    await this.ensureRepo(config.repoDir, config.branch);
+    await this.ensureRepo(uid, config.repoDir, config.branch);
     const result = await this.runner.run([...this.authArgs(row), "ls-remote", row.url, "HEAD"], {
       cwd: config.repoDir,
       timeoutMs: 20_000,
@@ -953,7 +1003,7 @@ export class GitSync {
     if (!row) throw new Error("远端不存在");
     if (opts.force && !opts.confirm) throw new Error("强制推送必须带 confirm:true");
     const config = this.getConfig(uid);
-    await this.ensureRepo(config.repoDir, config.branch);
+    await this.ensureRepo(uid, config.repoDir, config.branch);
     await this.syncGitRemotes(config.repoDir, [row]);
     const refspec = row.branch ? `refs/heads/${config.branch}:refs/heads/${row.branch}` : `refs/heads/${config.branch}`;
     const args = [...this.authArgs(row), "push", ...(opts.force ? ["--force"] : []), row.id, refspec];
@@ -978,7 +1028,7 @@ export class GitSync {
   }> {
     const config = this.getConfig(uid);
     if (!config.enabled) throw new Error("Git 同步未启用");
-    await this.ensureRepo(config.repoDir, config.branch);
+    await this.ensureRepo(uid, config.repoDir, config.branch);
     let row: RemoteRow | undefined;
     if (opts.remoteId !== undefined) {
       row = this.findRemote(uid, opts.remoteId);
@@ -1015,7 +1065,7 @@ export class GitSync {
     if (!confirm) throw new Error("回灌必须带 confirm:true");
     const config = this.getConfig(uid);
     if (!config.enabled) throw new Error("Git 同步未启用");
-    await this.ensureRepo(config.repoDir, config.branch);
+    await this.ensureRepo(uid, config.repoDir, config.branch);
     // 先落一次本地快照，回灌出错可回到这个提交
     await this.commit(uid);
 

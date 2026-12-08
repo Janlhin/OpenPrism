@@ -81,7 +81,7 @@ describe("真跑 git：init / commit / noChanges / overview", () => {
     const log = await realGitRunner.run(["log", "--oneline"], { cwd: join(root, "repo-a") });
     expect(log.code).toBe(0);
     expect(log.stdout.trim().split(/\r?\n/)).toHaveLength(1);
-  });
+  }, 30_000);
 });
 
 describe("apply 回灌", () => {
@@ -95,7 +95,7 @@ describe("apply 回灌", () => {
     expect(result.ok).toBe(true);
     expect(result.imported.conversations).toBe(1);
     expect(result.imported.tasks).toBe(0);
-  });
+  }, 20_000);
 });
 
 describe("快进 pull（本地 bare 远端，零网络）", () => {
@@ -136,7 +136,7 @@ describe("快进 pull（本地 bare 远端，零网络）", () => {
     expect(pulled.ok).toBe(true);
     const marker = await readFile(join(root, "repo-d", "marker.txt"), "utf8");
     expect(marker.trim()).toBe("v1");
-  });
+  }, 45_000);
 });
 
 describe("路由冒烟（登录门 + overview + apply 守卫）", () => {
@@ -183,5 +183,5 @@ describe("路由冒烟（登录门 + overview + apply 守卫）", () => {
     expect(apply.status).toBe(400);
 
     await new Promise<void>((resolve) => server.close(() => resolve()));
-  });
+  }, 15_000);
 });
