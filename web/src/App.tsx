@@ -7,6 +7,7 @@ import { VersionWatch } from "./version-watch";
 import { Login } from "./pages/Login";
 import { Chat } from "./pages/Chat";
 import { Today } from "./pages/Today";
+import { Flow } from "./pages/Flow";
 import { Settings } from "./pages/Settings";
 import { Agents, AgentEdit } from "./pages/Agents";
 import { Skills } from "./pages/Skills";
@@ -24,7 +25,7 @@ import {
 } from "./icons";
 
 export type View =
-  | "chat" | "today" | "category" | "progress"
+  | "chat" | "today" | "flow" | "category" | "progress"
   | "agents" | "agent-edit" | "task" | "skills" | "memory" | "model" | "im" | "profile";
 
 function toggleTheme(): void {
@@ -42,6 +43,7 @@ function viewTitleKey(view: View): MsgKey {
   switch (view) {
     case "chat": return "nav.chat";
     case "today": return "nav.today";
+    case "flow": return "nav.flow";
     case "category": return "nav.panels";
     case "progress": return "nav.progress";
     case "agents": return "nav.agents";
@@ -56,7 +58,7 @@ function viewTitleKey(view: View): MsgKey {
 }
 
 /** 「更多」标签高亮条件：抽屉开着，或当前页是抽屉专属页 */
-const MORE_VIEWS: View[] = ["category", "agents", "agent-edit", "task", "skills", "memory", "model", "im", "profile"]; // 2026-09-28 B3：盘面从底部栏下架，归入更多
+const MORE_VIEWS: View[] = ["flow", "category", "agents", "agent-edit", "task", "skills", "memory", "model", "im", "profile"]; // 2026-09-28 B3：盘面从底部栏下架，归入更多
 
 interface SidebarProps {
   me: MeLoose;
@@ -197,6 +199,7 @@ function SidebarContent({
       <nav className="space-y-1 px-3">
         {navItem("chat", t("nav.chat"), ChatIcon)}
         {navItem("today", t("nav.today"), TodayIcon)}
+        {navItem("flow", t("nav.flow"), TaskIcon)}
         {navItem("progress", t("nav.progress"), ProgressIcon)}
         <div className="mx-3 my-2 border-t border-line" />
         {navItem("category", t("nav.panels"), CategoryIcon)}
@@ -532,6 +535,7 @@ function Shell({ me, onFaceSaved, onLogout }: { me: MeLoose; onFaceSaved: (next:
           {view !== "chat" && (
             <div className="h-full overflow-y-auto">
               {view === "today" && <Today />}
+          {view === "flow" && <Flow />}
               {view === "category" && <Panels />}
               {view === "progress" && <Progress />}
               {view === "agents" && (
