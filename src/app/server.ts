@@ -1949,6 +1949,8 @@ async function handle(
         authUser?: string;
         token?: string;
         enabled?: boolean;
+        platform?: string;
+        repoType?: string;
       };
       try {
         const view = deps.sync.upsertRemote(uid, {
@@ -1959,6 +1961,8 @@ async function handle(
           ...(body.authUser !== undefined ? { authUser: String(body.authUser) } : {}),
           ...(typeof body.token === "string" ? { token: body.token } : {}),
           ...(body.enabled !== undefined ? { enabled: body.enabled === true } : {}),
+          ...(body.platform !== undefined ? { platform: String(body.platform) } : {}),
+          ...(body.repoType !== undefined ? { repoType: String(body.repoType) } : {}),
         });
         return sendJson(res, 200, { id: view.id, ok: true });
       } catch (error) {

@@ -9,11 +9,15 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { open } from "../src/app/secretbox";
 import {
   GitSync,
+  classifyGitError,
   redactSecrets,
   validateBranch,
+  validatePlatform,
   validateRemoteUrl,
   validateRepoDir,
+  validateRepoType,
   validateSlug,
+  type GitErrorKind,
   type GitRunner,
   type GitRunnerOptions,
 } from "../src/app/gitsync";
@@ -186,7 +190,7 @@ describe("远端凭据加密", () => {
     expect(open(masterKey, row.token_sealed)).toBe("ghp_secret-9876");
     const listed = sync.listRemotes("u1");
     expect(JSON.stringify(listed)).not.toContain("ghp_secret-9876");
-    expect(listed[0]!.tokenLast4).toBe("****9876");
+    expect(listed.find((v) => v.id === view.id)!.tokenLast4).toBe("****9876");
   });
 
   it("更新时 token 留空 = 不修改旧密封与末四位", () => {
@@ -201,9 +205,12 @@ describe("远端凭据加密", () => {
     expect(row.token_last4).toBe("****abcd");
   });
 
-  it("按 uid 隔离：另一用户看不到该远端", () => {
+  it("按 uid 隔离：另一用户看不到该远端，只看到自己的三条占位", () => {
     void seedUser("u2", "second");
-    expect(makeSync().listRemotes("u2")).toHaveLength(0);
+    const u1 = makeSync().listRemotes("u1");
+    const u2 = makeSync().listRemotes("u2");
+    expect(u2).toHaveLength(3);
+    for (const v of u2) expect(u1.every((x) => x.id !== v.id)).toBe(true);
   });
 });
 
@@ -303,5 +310,200 @@ describe("导出幂等", () => {
     // 设置文件绝不落凭据
     const settings = await readFile(join(dirA, "settings", "settings.json"), "utf8");
     expect(settings).not.toMatch(/apiKey|token|secret|password/i);
+  });
+});
+
+describe("平台与仓库类型校验", () => {
+  it("platform 非法被拒；合法三端放行", () => {
+    validatePlatform("github");
+    validatePlatform("gitlab");
+    validatePlatform("huggingface");
+    expect(() => validatePlatform("bitbucket")).toThrow(/github \/ gitlab \/ huggingface/);
+  });
+
+  it("HF 传合法 repoType 放行；其它平台传 repoType 被拒", () => {
+    validateRepoType("huggingface", "model");
+    validateRepoType("huggingface", "dataset");
+    validateRepoType("huggingface", "space");
+    expect(() => validateRepoType("huggingface", "llama")).toThrow(/model \/ dataset \/ space/);
+    expect(() => validateRepoType("github", "dataset")).toThrow(/其它平台请留空/);
+    expect(() => validateRepoType("gitlab", "model")).toThrow(/其它平台请留空/);
+    validateRepoType("github", "");
+  });
+
+  it("HF 非 huggingface.co 主机被拒；其它平台主机不限", () => {
+    expect(() => validateRemoteUrl("https://hf.example.com/u/r", "huggingface")).toThrow(/huggingface\.co/);
+    expect(() => validateRemoteUrl("https://huggingface.co/u/r", "huggingface")).not.toThrow();
+    expect(() => validateRemoteUrl("https://gitlab.com/u/r", "gitlab")).not.toThrow();
+  });
+});
+
+describe("HF 命名空间与 Basic 用户名回退", () => {
+  it("GitHub authUser 为空时认证用 x-access-token；HF authUser 为空被拒", async () => {
+    const calls: string[][] = [];
+    const runner: GitRunner = {
+      async run(args) {
+        calls.push([...args]);
+        return { code: 0, stdout: "", stderr: "" };
+      },
+    };
+    const sync = makeSync(runner);
+    const gh = sync.upsertRemote("u1", {
+      name: "gh-empty",
+      url: "https://github.com/u/r.git",
+      token: "ghp_1234",
+    });
+    db.prepare("UPDATE sync_configs SET enabled = 1, repo_dir = ?, branch = 'main' WHERE uid = ?").run(
+      join(root, "fake-gh"),
+      "u1",
+    );
+    await sync.pushRemote("u1", gh.id, { force: false, confirm: false });
+    const push = calls.find((c) => c.includes("push"))!;
+    const header = push.find((a) => a.startsWith("http.extraHeader="))!;
+    const basic = header.split("Basic ")[1]!;
+    const [user] = Buffer.from(basic, "base64").toString("utf8").split(":");
+    expect(user).toBe("x-access-token");
+
+    expect(() =>
+      sync.upsertRemote("u1", {
+        platform: "huggingface",
+        name: "hf",
+        url: "https://huggingface.co/u/r",
+        token: "tok",
+        repoType: "model",
+      }),
+    ).toThrow(/命名空间/);
+  });
+});
+
+describe("预置三条占位（幂等）", () => {
+  it("连调两次仍只有三行；改名后再进不复活旧名", () => {
+    void seedUser("u3", "third");
+    const sync = makeSync();
+    const first = sync.listRemotes("u3");
+    expect(first).toHaveLength(3);
+    expect(first.map((v) => v.platform)).toEqual(["github", "gitlab", "huggingface"]);
+    expect(sync.listRemotes("u3")).toHaveLength(3);
+
+    const gh = first.find((v) => v.platform === "github")!;
+    sync.upsertRemote("u3", { id: gh.id, name: "my-gh", url: "https://github.com/u/r.git" });
+    const third = sync.listRemotes("u3");
+    expect(third).toHaveLength(3);
+    expect(third.find((v) => v.platform === "github")!.name).toBe("my-gh");
+  });
+});
+
+describe("classifyGitError 错误归类", () => {
+  const cases: [string, GitErrorKind, string][] = [
+    ["! [rejected] main:non-fast-forward", "rejected", "非快进"],
+    ["remote: 403 Forbidden", "write", "写权限"],
+    ["Authentication failed", "auth", "认证失败"],
+    ["Repository not found", "notfound", "仓库不存在"],
+    ["Could not resolve host: github.com", "network", "连不上远端"],
+    ["some unrelated git hiccup", "other", ""],
+  ];
+  for (const [raw, kind, snippet] of cases) {
+    it(`${kind} 一例`, () => {
+      const result = classifyGitError(raw, "push");
+      expect(result.kind).toBe(kind);
+      if (snippet) expect(result.message).toContain(snippet);
+    });
+  }
+
+  it("rejected 优先于其它匹配（同时含认证字样仍判 rejected）", () => {
+    const result = classifyGitError("! [rejected] Authentication failed", "push");
+    expect(result.kind).toBe("rejected");
+  });
+
+  it("other 分支带脱敏截断后的原始串", () => {
+    const result = classifyGitError("https://alice:secret@example.com/x " + "y".repeat(400), "commit");
+    expect(result.kind).toBe("other");
+    expect(result.message.length).toBeLessThanOrEqual(300);
+    expect(result.message).not.toContain("secret");
+  });
+});
+
+describe("commit 三态业务结果", () => {
+  function makeFake(behavior: { cached?: string; commitCode?: number; throwOn?: string[] }) {
+    const calls: string[][] = [];
+    const runner: GitRunner = {
+      async run(args) {
+        calls.push([...args]);
+        const head = args[0]!;
+        if (behavior.throwOn?.includes(head)) throw new Error("git 未安装");
+        if (head === "add") return { code: 0, stdout: "", stderr: "" };
+        if (head === "diff") return { code: 0, stdout: behavior.cached ?? "", stderr: "" };
+        if (head === "commit") return { code: behavior.commitCode ?? 0, stdout: "", stderr: "nothing" };
+        if (head === "rev-parse") return { code: 0, stdout: "deadbeef\n", stderr: "" };
+        return { code: 0, stdout: "", stderr: "" };
+      },
+    };
+    return { calls, runner };
+  }
+
+  it("本地无改动回 noChanges", async () => {
+    void seedUser("u4", "four");
+    const { runner } = makeFake({ cached: "" });
+    const sync = makeSync(runner);
+    await sync.saveSettings("u4", { repoDir: join(root, "repo-nc"), branch: "main", enabled: true });
+    const res = await sync.commit("u4");
+    expect(res.ok).toBe(true);
+    if (!res.ok || !res.noChanges) throw new Error("expected noChanges");
+    expect(res.noChanges).toBe(true);
+  });
+
+  it("提交成功回 sha 与文件清单", async () => {
+    const { runner } = makeFake({ cached: "openprism-sync.json\n" });
+    const sync = makeSync(runner);
+    await sync.saveSettings("u4", { repoDir: join(root, "repo-ok"), branch: "main", enabled: true });
+    const res = await sync.commit("u4");
+    expect(res.ok).toBe(true);
+    if (!res.ok || res.noChanges) throw new Error("expected commit");
+    expect(res.sha).toBe("deadbeef");
+    expect(res.files).toContain("openprism-sync.json");
+  });
+
+  it("commit 非零退出回 commit-failed", async () => {
+    const { runner } = makeFake({ cached: "openprism-sync.json\n", commitCode: 128 });
+    const sync = makeSync(runner);
+    await sync.saveSettings("u4", { repoDir: join(root, "repo-fail"), branch: "main", enabled: true });
+    const res = await sync.commit("u4");
+    expect(res.ok).toBe(false);
+    if (res.ok) throw new Error("expected failure");
+    expect(res.reason).toBe("commit-failed");
+    expect(res.error).toBeTruthy();
+  });
+
+  it("runner 抛错（git 缺失）回 git-missing", async () => {
+    void seedUser("u5", "five");
+    const { runner } = makeFake({ throwOn: ["add"] });
+    const sync = makeSync(runner);
+    await sync.saveSettings("u5", { repoDir: join(root, "repo-missing"), branch: "main", enabled: true });
+    const res = await sync.commit("u5");
+    expect(res.ok).toBe(false);
+    if (res.ok) throw new Error("expected failure");
+    expect(res.reason).toBe("git-missing");
+    expect(res.error).toBeTruthy();
+  });
+});
+
+describe("overview 上次同步时间", () => {
+  it("无成功同步回 null；有成功取 MAX(last_ts)，失败行不计", async () => {
+    void seedUser("u6", "six");
+    const sync = makeSync();
+    const empty = await sync.overview("u6");
+    expect(empty.lastSyncTs).toBeNull();
+
+    const insert = db.prepare(
+      `INSERT INTO sync_remotes
+         (id, uid, name, url, branch, auth_user, token_sealed, token_last4, enabled, sort,
+          last_ok, last_ts, last_error, created_ts, platform, repo_type)
+       VALUES (?, ?, ?, ?, ?, '', NULL, '****', 1, 0, ?, ?, NULL, ?, ?, '')`,
+    );
+    insert.run("rk-ok", "u6", "ok", "https://github.com/u/r", "main", 1, 12_345, now, "github");
+    insert.run("rk-fail", "u6", "fail", "https://github.com/u/f", "main", 0, 999_999, now, "github");
+
+    const withHistory = await sync.overview("u6");
+    expect(withHistory.lastSyncTs).toBe(12_345);
   });
 });

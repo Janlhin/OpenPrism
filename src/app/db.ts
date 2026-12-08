@@ -372,7 +372,9 @@ CREATE TABLE IF NOT EXISTS sync_remotes (
   last_ok       INTEGER,
   last_ts       INTEGER,
   last_error    TEXT,
-  created_ts    INTEGER NOT NULL
+  created_ts    INTEGER NOT NULL,
+  platform      TEXT NOT NULL DEFAULT 'github',
+  repo_type     TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_sync_remotes_uid ON sync_remotes(uid, sort);
 
@@ -563,6 +565,9 @@ export function openDb(dbPath: string): DatabaseSync {
   ensureColumn(db, "skills", "image_tag", "TEXT");
   ensureColumn(db, "skills", "pkg_sha", "TEXT");
   ensureColumn(db, "skills", "install_error", "TEXT");
+  // Git 同步远端平台化（2026-12-09）：platform 三端固定；repo_type 仅 HF 用
+  ensureColumn(db, "sync_remotes", "platform", "TEXT NOT NULL DEFAULT 'github'");
+  ensureColumn(db, "sync_remotes", "repo_type", "TEXT NOT NULL DEFAULT ''");
   migrateTaskFeedCid(db); // 提醒会话 cid 补 uid（存量改名，幂等，2026-09-30）
   // REPLACE 而非 IGNORE：schema_version 声明「当前 schema 版本」，升级（如 v2 删遗留表）后跟随代码刷新
   db.prepare("INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', ?)").run(String(SCHEMA_VERSION));

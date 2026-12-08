@@ -1,5 +1,14 @@
 import { useEffect, useRef, useState } from "react";
-import { apiSync, type SyncOverview, type SyncRemoteView } from "../api";
+import {
+  apiSync,
+  type SyncCommitReason,
+  type SyncOverview,
+  type SyncPlatform,
+  type SyncPushReason,
+  type SyncRemoteView,
+  type SyncRepoType,
+} from "../api";
+import { CheckSolidIcon, CloseIcon, InfoIcon } from "../icons";
 
 const inputCls =
   "w-full rounded-lg border border-line bg-surface px-3 py-2.5 font-mono text-[15px] text-ink outline-none transition focus:border-accent focus:ring-2 focus:ring-accent3";
@@ -11,14 +20,49 @@ function clip(text: string | null | undefined, max = MAX_ERR): string {
   return text.length > max ? `${text.slice(0, max)}…` : text;
 }
 
-function fmtTs(ts: number | null): string {
-  return ts === null ? "从未同步" : new Date(ts).toLocaleString();
+/** lastSyncTs 语义：最近一次成功推送/拉取；null 与 0（以及负数）都当「从未同步」，避免渲染成 1970 */
+function fmtTs(ts: number | null | undefined): string {
+  if (ts === null || ts === undefined || ts <= 0) return "从未同步";
+  return new Date(ts).toLocaleString();
 }
 
 /** Token 只展示末四位掩码；完整值前端任何地方都不落、不打印 */
 function maskedToken(last4: string): string {
   return last4 ? `****${last4}` : "未配置";
 }
+
+const PLATFORM_LABEL: Record<SyncPlatform, string> = {
+  github: "GitHub",
+  gitlab: "GitLab",
+  huggingface: "Hugging Face",
+};
+
+const REPO_TYPE_LABEL: Record<Exclude<SyncRepoType, "">, string> = {
+  model: "Model",
+  dataset: "Dataset",
+  space: "Space",
+};
+
+const URL_PLACEHOLDER: Record<SyncPlatform, string> = {
+  github: "https://github.com/<你>/openprism-data.git",
+  gitlab: "https://gitlab.com/<你>/openprism-data.git",
+  huggingface: "https://huggingface.co/<namespace>/openprism-data",
+};
+
+/** 推送 / 测试失败归类 → 中文短标签（后端 error 已是中文文案，这里只选类别名） */
+const PUSH_REASON_LABEL: Record<SyncPushReason, string> = {
+  rejected: "被拒（非快进）",
+  auth: "认证失败",
+  notfound: "仓库不存在",
+  write: "无写权限",
+  network: "连不上",
+  other: "其他失败",
+};
+
+const COMMIT_REASON_LABEL: Record<SyncCommitReason, string> = {
+  "commit-failed": "提交失败",
+  "git-missing": "本机未安装 Git",
+};
 
 interface SettingsForm {
   repoDir: string;
@@ -37,6 +81,8 @@ interface RemoteForm {
   authUser: string;
   token: string;
   enabled: boolean;
+  platform: SyncPlatform;
+  repoType: SyncRepoType;
 }
 
 const EMPTY_REMOTE: RemoteForm = {
@@ -48,9 +94,19 @@ const EMPTY_REMOTE: RemoteForm = {
   authUser: "",
   token: "",
   enabled: true,
+  platform: "github",
+  repoType: "",
 };
 
 type PushState = "pending" | "running" | "ok" | "fail";
+
+interface PushStateEntry {
+  state: PushState;
+  reason?: SyncPushReason;
+  error?: string;
+  ts?: number;
+}
+
 type DangerKind = "force" | "pull" | "apply";
 
 /**
@@ -75,7 +131,7 @@ export function SyncPanel() {
   const [remoteMsg, setRemoteMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [testingId, setTestingId] = useState<string | null>(null);
 
-  const [pushStates, setPushStates] = useState<Record<string, { state: PushState; error?: string }>>({});
+  const [pushStates, setPushStates] = useState<Record<string, PushStateEntry>>({});
   const [commitPhase, setCommitPhase] = useState<"idle" | "committing" | "pushing" | "done">("idle");
   const [commitMsg, setCommitMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
@@ -140,6 +196,8 @@ export function SyncPanel() {
       authUser: r.authUser,
       token: "",
       enabled: r.enabled,
+      platform: r.platform,
+      repoType: r.repoType,
     });
   const closeRemoteForm = () => setRemoteForm(EMPTY_REMOTE);
 
@@ -156,6 +214,8 @@ export function SyncPanel() {
         // Token 留空 = 不修改已存 Token；非空才随表单提交
         ...(remoteForm.token.trim() !== "" ? { token: remoteForm.token.trim() } : {}),
         enabled: remoteForm.enabled,
+        platform: remoteForm.platform,
+        repoType: remoteForm.platform === "huggingface" ? remoteForm.repoType : "",
       });
       setRemoteMsg({ ok: true, text: remoteForm.editingId !== null ? "远端已更新" : "远端已新增" });
       closeRemoteForm();
@@ -175,10 +235,16 @@ export function SyncPanel() {
       setRemoteMsg(
         res.ok
           ? { ok: true, text: `${r.name} 连接成功` }
-          : { ok: false, text: `${r.name} 连接失败：${clip(res.error)}` },
+          : {
+              ok: false,
+              text: `${r.name} ${PUSH_REASON_LABEL[res.reason ?? "other"]}：${clip(res.error)}`,
+            },
       );
     } catch (e) {
-      setRemoteMsg({ ok: false, text: `${r.name} 连接失败：${clip((e as Error).message)}` });
+      setRemoteMsg({
+        ok: false,
+        text: `${r.name} ${PUSH_REASON_LABEL.other}：${clip((e as Error).message)}`,
+      });
     } finally {
       setTestingId(null);
     }
@@ -194,26 +260,57 @@ export function SyncPanel() {
     }
   };
 
+  /** 单端推送结果落状态机：成功记本机收尾时间；失败带后端归类的 reason 与截断文案 */
+  const applyPushResult = (id: string, res: { ok: boolean; error?: string; reason?: SyncPushReason }) => {
+    if (res.ok) {
+      setPushStates((prev) => ({ ...prev, [id]: { state: "ok", ts: Date.now() } }));
+    } else {
+      setPushStates((prev) => ({
+        ...prev,
+        [id]: { state: "fail", reason: res.reason ?? "other", error: clip(res.error) },
+      }));
+    }
+  };
+
+  const markPushFailed = (id: string, message: string) =>
+    setPushStates((prev) => ({ ...prev, [id]: { state: "fail", reason: "other", error: message } }));
+
   /** 一键同步：先本机提交，再对所有启用远端并行 push；每端独立状态，最后整体刷一次概览 */
   const runOneClick = async () => {
     if (overview === null) return;
     setCommitPhase("committing");
     setCommitMsg(null);
+    let committed;
     try {
-      const committed = await apiSync.syncCommit();
-      setCommitMsg(
-        committed.noChanges
-          ? { ok: true, text: "没有需要提交的改动，直接推送。" }
-          : { ok: true, text: committed.sha ? `已提交 ${committed.sha.slice(0, 7)}` : "已提交。" },
-      );
+      committed = await apiSync.syncCommit();
     } catch (e) {
       setCommitPhase("idle");
+      setPushStates({});
       setCommitMsg({ ok: false, text: `提交失败：${clip((e as Error).message)}` });
       return;
     }
+    if (!committed.ok) {
+      const reasonText = committed.reason ? COMMIT_REASON_LABEL[committed.reason] : "提交失败";
+      setCommitPhase("idle");
+      setPushStates({});
+      setCommitMsg({
+        ok: false,
+        text: `提交失败：${reasonText}${committed.error ? `：${clip(committed.error)}` : ""}`,
+      });
+      return;
+    }
+    if (committed.noChanges) {
+      setCommitMsg({ ok: true, text: "本地没有改动，跳过提交。" });
+    } else {
+      const files = committed.files?.length ?? 0;
+      setCommitMsg({
+        ok: true,
+        text: committed.sha ? `已提交 ${committed.sha.slice(0, 7)}（${files} 个文件）` : "已提交。",
+      });
+    }
 
     setCommitPhase("pushing");
-    const initial: Record<string, { state: PushState }> = {};
+    const initial: Record<string, PushStateEntry> = {};
     for (const r of enabledRemotes) initial[r.id] = { state: "pending" };
     setPushStates(initial);
 
@@ -221,14 +318,9 @@ export function SyncPanel() {
       enabledRemotes.map(async (r) => {
         setPushStates((prev) => ({ ...prev, [r.id]: { state: "running" } }));
         try {
-          const res = await apiSync.syncPush(r.id, {});
-          if (res.ok) {
-            setPushStates((prev) => ({ ...prev, [r.id]: { state: "ok" } }));
-          } else {
-            setPushStates((prev) => ({ ...prev, [r.id]: { state: "fail", error: clip(res.error) } }));
-          }
+          applyPushResult(r.id, await apiSync.syncPush(r.id, {}));
         } catch (e) {
-          setPushStates((prev) => ({ ...prev, [r.id]: { state: "fail", error: clip((e as Error).message) } }));
+          markPushFailed(r.id, clip((e as Error).message));
         }
       }),
     );
@@ -245,7 +337,7 @@ export function SyncPanel() {
     }
     setDangerBusy("force");
     setDangerMsg(null);
-    const initial: Record<string, { state: PushState }> = {};
+    const initial: Record<string, PushStateEntry> = {};
     for (const r of enabledRemotes) initial[r.id] = { state: "pending" };
     setPushStates(initial);
 
@@ -253,14 +345,9 @@ export function SyncPanel() {
       enabledRemotes.map(async (r) => {
         setPushStates((prev) => ({ ...prev, [r.id]: { state: "running" } }));
         try {
-          const res = await apiSync.syncPush(r.id, { force: true, confirm: true });
-          if (res.ok) {
-            setPushStates((prev) => ({ ...prev, [r.id]: { state: "ok" } }));
-          } else {
-            setPushStates((prev) => ({ ...prev, [r.id]: { state: "fail", error: clip(res.error) } }));
-          }
+          applyPushResult(r.id, await apiSync.syncPush(r.id, { force: true, confirm: true }));
         } catch (e) {
-          setPushStates((prev) => ({ ...prev, [r.id]: { state: "fail", error: clip((e as Error).message) } }));
+          markPushFailed(r.id, clip((e as Error).message));
         }
       }),
     );
@@ -310,22 +397,20 @@ export function SyncPanel() {
     }
   };
 
-  const pushStateOf = (id: string): { state: PushState; error?: string } | undefined => pushStates[id];
+  const pushStateOf = (id: string): PushStateEntry | undefined => pushStates[id];
 
-  const pushStatusText = (id: string, name: string): string => {
-    const s = pushStateOf(id);
-    if (!s) return "";
-    switch (s.state) {
-      case "pending":
-        return "待推送";
-      case "running":
-        return "推送中…";
-      case "ok":
-        return `${name} 推送成功`;
-      case "fail":
-        return `${name} 推送失败：${s.error ?? "未知错误"}`;
-    }
-  };
+  // 汇总按类计数：成功 / 被拒（非快进）/ 其他失败，不合并成一句「同步失败」
+  const pushOkCount = enabledRemotes.filter((r) => pushStates[r.id]?.state === "ok").length;
+  const pushFailed = enabledRemotes.filter((r) => pushStates[r.id]?.state === "fail");
+  const rejectedCount = pushFailed.filter((r) => pushStates[r.id]?.reason === "rejected").length;
+  const otherFailCount = pushFailed.length - rejectedCount;
+  const pushSummary = [
+    pushOkCount > 0 ? `${pushOkCount} 个远端成功` : "",
+    rejectedCount > 0 ? `${rejectedCount} 个被拒（非快进）` : "",
+    otherFailCount > 0 ? `${otherFailCount} 个失败` : "",
+  ]
+    .filter(Boolean)
+    .join(" / ");
 
   return (
     <section className="mt-6 space-y-4">
@@ -363,8 +448,16 @@ export function SyncPanel() {
             <div className="mt-3 space-y-2">
               {overview.remotes.map((r) => (
                 <div key={r.id} className="rounded-xl border border-line bg-surface2 px-3.5 py-3">
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <span className="truncate text-sm font-semibold text-ink">{r.name}</span>
+                    <span className="shrink-0 rounded-full bg-surface px-1.5 py-0.5 text-[11px] text-ink2">
+                      {PLATFORM_LABEL[r.platform]}
+                    </span>
+                    {r.repoType && (
+                      <span className="shrink-0 rounded-full bg-accent3 px-1.5 py-0.5 text-[11px] text-accent">
+                        {REPO_TYPE_LABEL[r.repoType]}
+                      </span>
+                    )}
                     <span
                       className={`shrink-0 rounded-full px-1.5 py-0.5 text-[11px] ${
                         r.enabled ? "bg-accent3 text-accent" : "bg-surface text-ink3"
@@ -374,8 +467,9 @@ export function SyncPanel() {
                     </span>
                   </div>
                   <div className="mt-0.5 truncate font-mono text-xs text-ink3" title={r.url}>
-                    {r.url}
+                    {r.url || "未填 URL"} · {r.authUser || "未填用户名"}
                   </div>
+                  {!r.enabled && r.url === "" && <div className="mt-0.5 text-xs text-ink3">填 URL 与 token 后启用</div>}
                   <div className="mt-1 text-xs text-ink2">
                     {r.lastOk === null ? "尚未跑过" : r.lastOk ? "最近一次成功" : `最近失败：${clip(r.lastError)}`}
                     {r.lastTs !== null && ` · ${fmtTs(r.lastTs)}`}
@@ -489,15 +583,23 @@ export function SyncPanel() {
               className="flex items-center justify-between gap-3 rounded-xl border border-line bg-surface2 p-3.5"
             >
               <div className="min-w-0">
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <span className="truncate text-sm font-semibold text-ink">{r.name}</span>
+                  <span className="shrink-0 rounded-full bg-surface2 px-1.5 py-0.5 text-[11px] text-ink2">
+                    {PLATFORM_LABEL[r.platform]}
+                  </span>
+                  {r.repoType && (
+                    <span className="shrink-0 rounded-full bg-accent3 px-1.5 py-0.5 text-[11px] text-accent">
+                      {REPO_TYPE_LABEL[r.repoType]}
+                    </span>
+                  )}
                   <span className="shrink-0 font-mono text-xs text-ink3">{maskedToken(r.tokenLast4)}</span>
                 </div>
                 <div className="mt-0.5 truncate font-mono text-xs text-ink3" title={r.url}>
-                  {r.url}
+                  {r.url || "未填 URL"} · {r.authUser || "未填用户名"}
                   {r.branch && ` · ${r.branch}`}
-                  {r.authUser && ` · ${r.authUser}`}
                 </div>
+                {!r.enabled && r.url === "" && <div className="mt-0.5 text-xs text-ink3">填 URL 与 token 后启用</div>}
               </div>
               <div className="flex shrink-0 gap-1.5">
                 <button
@@ -568,6 +670,47 @@ export function SyncPanel() {
                 onChange={(e) => setRemoteForm({ ...remoteForm, name: e.target.value })}
               />
             </div>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div>
+                <label className="mb-1.5 block text-sm font-medium text-ink" htmlFor="remote-platform">
+                  平台
+                </label>
+                <select
+                  id="remote-platform"
+                  className={`${inputCls} font-sans`}
+                  value={remoteForm.platform}
+                  onChange={(e) => {
+                    const platform = e.target.value as SyncPlatform;
+                    setRemoteForm({
+                      ...remoteForm,
+                      platform,
+                      repoType: platform === "huggingface" ? remoteForm.repoType : "",
+                    });
+                  }}
+                >
+                  <option value="github">GitHub</option>
+                  <option value="gitlab">GitLab</option>
+                  <option value="huggingface">Hugging Face</option>
+                </select>
+              </div>
+              {remoteForm.platform === "huggingface" && (
+                <div>
+                  <label className="mb-1.5 block text-sm font-medium text-ink" htmlFor="remote-repo-type">
+                    仓库类型
+                  </label>
+                  <select
+                    id="remote-repo-type"
+                    className={`${inputCls} font-sans`}
+                    value={remoteForm.repoType}
+                    onChange={(e) => setRemoteForm({ ...remoteForm, repoType: e.target.value as SyncRepoType })}
+                  >
+                    <option value="model">Model</option>
+                    <option value="dataset">Dataset</option>
+                    <option value="space">Space</option>
+                  </select>
+                </div>
+              )}
+            </div>
             <div>
               <label className="mb-1.5 block text-sm font-medium text-ink" htmlFor="remote-url">
                 URL
@@ -575,7 +718,7 @@ export function SyncPanel() {
               <input
                 id="remote-url"
                 className={inputCls}
-                placeholder="https://github.com/you/repo.git"
+                placeholder={URL_PLACEHOLDER[remoteForm.platform]}
                 value={remoteForm.url}
                 onChange={(e) => setRemoteForm({ ...remoteForm, url: e.target.value })}
               />
@@ -588,7 +731,7 @@ export function SyncPanel() {
                 <input
                   id="remote-branch"
                   className={inputCls}
-                  placeholder="留空 = 跟随远端默认分支"
+                  placeholder="留空 = main"
                   value={remoteForm.branch}
                   onChange={(e) => setRemoteForm({ ...remoteForm, branch: e.target.value })}
                 />
@@ -678,23 +821,51 @@ export function SyncPanel() {
         </div>
         {commitMsg && <p className={`mt-2 text-sm ${commitMsg.ok ? "text-accent" : "text-warm"}`}>{commitMsg.text}</p>}
         {enabledRemotes.length > 0 && (
-          <div className="mt-3 space-y-1.5">
+          <div className="mt-3 space-y-2">
             {enabledRemotes.map((r) => {
               const s = pushStateOf(r.id);
-              const cls =
-                s?.state === "fail"
-                  ? "text-warm"
-                  : s?.state === "ok"
-                    ? "text-accent"
-                    : s?.state === "running"
-                      ? "text-ink2"
-                      : "text-ink3";
               return (
-                <div key={r.id} className={`text-xs ${cls}`}>
-                  {pushStatusText(r.id, r.name)}
+                <div key={r.id} className="flex items-start gap-2 text-xs">
+                  {s?.state === "ok" ? (
+                    <CheckSolidIcon className="mt-0.5 h-3.5 w-3.5 shrink-0 text-accent" />
+                  ) : s?.state === "fail" && s.reason === "rejected" ? (
+                    <InfoIcon className="mt-0.5 h-3.5 w-3.5 shrink-0 text-warm" />
+                  ) : s?.state === "fail" ? (
+                    <CloseIcon className="mt-0.5 h-3.5 w-3.5 shrink-0 text-warm" />
+                  ) : (
+                    <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-ink3" />
+                  )}
+                  <div className="min-w-0 flex-1">
+                    {s?.state === "pending" && <span className="text-ink3">{r.name} · 待推送</span>}
+                    {s?.state === "running" && <span className="text-ink2">{r.name} · 推送中…</span>}
+                    {s?.state === "ok" && (
+                      <span className="text-accent">
+                        {r.name} · 已推送 {fmtTs(s.ts)}
+                      </span>
+                    )}
+                    {s?.state === "fail" && s.reason === "rejected" && (
+                      <div className="text-warm">
+                        <div>{r.name} · 远端有本机没有的提交，需要先拉取，或确认后强制推送</div>
+                        {s.error && <div className="mt-0.5 text-ink2">{s.error}</div>}
+                        <button
+                          type="button"
+                          className="mt-1 rounded-lg border border-warm px-2 py-1 text-[11px] text-warm transition hover:bg-warm/10"
+                          onClick={() => setArming("pull")}
+                        >
+                          去拉取
+                        </button>
+                      </div>
+                    )}
+                    {s?.state === "fail" && s.reason !== "rejected" && (
+                      <span className="text-warm">
+                        {r.name} · {PUSH_REASON_LABEL[s.reason ?? "other"]}：{s.error ?? "未知错误"}
+                      </span>
+                    )}
+                  </div>
                 </div>
               );
             })}
+            {commitPhase === "done" && pushSummary && <p className="pt-1 text-xs text-ink2">{pushSummary}</p>}
           </div>
         )}
       </div>

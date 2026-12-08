@@ -35,6 +35,19 @@ const RUNNER_CAPTURE_MAX = 8 * 1024 * 1024;
 /** 提交时只收窄这些固定条目，即便误复用了别的仓库也不碰无关文件 */
 const TRACKED_ENTRIES = ["openprism-sync.json", "conversations", "tasks", "memory", "settings"];
 
+/** 三端固定平台；repo_type 仅 Hugging Face 用 */
+const PLATFORMS = ["github", "gitlab", "huggingface"] as const;
+type Platform = (typeof PLATFORMS)[number];
+const HF_REPO_TYPES = ["model", "dataset", "space"];
+const HF_HOST = "huggingface.co";
+
+/** 首次为用户预置的三条占位远端（顺序即 sort 0/1/2）；已有同平台行不重复插 */
+const SEED_REMOTES: { name: string; platform: Platform; sort: number }[] = [
+  { name: "github", platform: "github", sort: 0 },
+  { name: "gitlab", platform: "gitlab", sort: 1 },
+  { name: "huggingface", platform: "huggingface", sort: 2 },
+];
+
 /** 固定环境：禁止交互式提示卡死进程；统一 LC_ALL 让输出可比对 */
 function fixedEnv(extra?: Record<string, string>): Record<string, string> {
   return {
@@ -99,8 +112,14 @@ export const realGitRunner: GitRunner = {
 const BRANCH_RE = /^[A-Za-z0-9._/-]{1,100}$/;
 const SLUG_RE = /^[A-Za-z0-9._-]+$/;
 
-/** 远端 URL：必须 http(s)://，≤2048，无空白与控制字符，不以 - 开头；authority 段禁止内嵌 user:pass */
-export function validateRemoteUrl(url: string): void {
+/** 从 URL 取出小写主机名（去掉端口/路径/查询） */
+function urlHost(url: string): string {
+  const rest = url.slice(url.indexOf("://") + 3);
+  return rest.split(/[/:?#]/)[0]!.toLowerCase();
+}
+
+/** 远端 URL：必须 http(s)://，≤2048，无空白与控制字符，不以 - 开头；authority 段禁止内嵌 user:pass；HF 主机固定 */
+export function validateRemoteUrl(url: string, platform?: string): void {
   if (url.length > 2048) throw new Error("远端 URL 过长（≤2048）");
   if (!/^https?:\/\//.test(url)) throw new Error("远端 URL 需以 http:// 或 https:// 开头");
   if (/\s/.test(url) || /[\x00-\x1f\x7f]/.test(url)) throw new Error("远端 URL 含空白或控制字符"); // eslint-disable-line no-control-regex
@@ -108,6 +127,25 @@ export function validateRemoteUrl(url: string): void {
   // 凭据不进 URL：内嵌 user:pass@ 会明文落库并写进 .git/config，长期留在磁盘上
   if (hostPart.includes("@")) throw new Error("URL 不能内嵌用户名/密码；凭据请填 authUser / token 字段，不要写进 URL");
   if (hostPart.startsWith("-")) throw new Error("远端主机名不能以 - 开头");
+  if (platform === "huggingface" && urlHost(url) !== HF_HOST) {
+    throw new Error("Hugging Face 远端 URL 主机名必须是 huggingface.co");
+  }
+}
+
+/** 平台枚举：只允许 github / gitlab / huggingface */
+export function validatePlatform(platform: string): asserts platform is Platform {
+  if (!(PLATFORMS as readonly string[]).includes(platform)) {
+    throw new Error("平台只允许 github / gitlab / huggingface");
+  }
+}
+
+/** repo_type：仅 HF 允许 model|dataset|space；其它平台必须留空 */
+export function validateRepoType(platform: string, repoType: string): void {
+  if (platform === "huggingface") {
+    if (!HF_REPO_TYPES.includes(repoType)) throw new Error("Hugging Face 仓库类型只允许 model / dataset / space");
+  } else if (repoType !== "") {
+    throw new Error("仅 Hugging Face 需要填仓库类型，其它平台请留空");
+  }
 }
 
 /** 分支名：字符集 + 不以 - 开头 + 不以 / 结尾 + 不含 .. 与 // */
@@ -151,6 +189,61 @@ export function redactSecrets(text: string, secrets: string[], max = ERROR_MAX):
   return out.length > max ? out.slice(0, max) : out;
 }
 
+// ── 错误归类 ─────────────────────────────────────────────────
+
+export type GitErrorKind = "auth" | "notfound" | "write" | "rejected" | "network" | "other";
+export type GitErrorPhase = "test" | "push" | "pull" | "commit";
+
+export interface ClassifiedError {
+  kind: GitErrorKind;
+  message: string;
+}
+
+/** 提交结果三态：无改动 / 提交成功 / 提交真失败（git-missing 或 commit-failed） */
+export type CommitResult =
+  | { ok: true; noChanges: true }
+  | { ok: true; noChanges: false; sha: string; files: string[] }
+  | { ok: false; reason: "commit-failed" | "git-missing"; error: string };
+
+/**
+ * 把 git 原版英文报错归成前端可读的中文类别（顺序敏感，先匹配具体的）。
+ * 只有 other 分支才把原始串脱敏截断后带出去；其余分支给固定中文文案。
+ */
+export function classifyGitError(raw: string, phase: GitErrorPhase): ClassifiedError {
+  const text = raw;
+  // 1. 非快进被拒（最具体，优先于写权限/认证等其它匹配）
+  if (/!\s*\[rejected\]|non-fast-forward|fetch first|Updates were rejected/i.test(text)) {
+    return { kind: "rejected", message: "远端有本机没有的提交（非快进），需要先拉取，或确认后强制推送" };
+  }
+  const is403 = /\b403\b/.test(text);
+  const mentionsHf = /huggingface|hf\.co/i.test(text);
+  // 2. 写权限：push 阶段 403、HF 403、或 Permission denied 伴随 write/push/deploy 字样
+  if (
+    (is403 && phase === "push") ||
+    (is403 && mentionsHf) ||
+    (/permission denied/i.test(text) && /write|push|deploy/i.test(text))
+  ) {
+    return { kind: "write", message: "无写权限：token 缺少写权限（HF 需要 write token）" };
+  }
+  // 3. 认证失败
+  if (
+    /authentication failed|could not read username|HTTP 401|invalid username or password|Permission denied \(publickey\)/i.test(
+      text,
+    )
+  ) {
+    return { kind: "auth", message: "认证失败：用户名或 token 无效或已过期" };
+  }
+  // 4. 仓库不存在
+  if (/repository not found|project not found|HTTP 404|does not exist|not found/i.test(text)) {
+    return { kind: "notfound", message: "仓库不存在：核对 URL 与命名空间" };
+  }
+  // 5. 网络连不上
+  if (/could not resolve host|connection refused|timed out|failed to connect|unable to access/i.test(text)) {
+    return { kind: "network", message: "连不上远端：检查网络或代理" };
+  }
+  return { kind: "other", message: redactSecrets(text, []) };
+}
+
 // ── 表行与视图 ───────────────────────────────────────────────
 
 interface ConfigRow {
@@ -187,6 +280,8 @@ interface RemoteRow {
   last_ts: number | null;
   last_error: string | null;
   created_ts: number;
+  platform: string;
+  repo_type: string;
 }
 
 export interface RemoteView {
@@ -203,6 +298,8 @@ export interface RemoteView {
   ahead: number | null;
   behind: number | null;
   hasUnpushed: boolean;
+  platform: string;
+  repoType: string;
 }
 
 interface RemoteInput {
@@ -213,6 +310,8 @@ interface RemoteInput {
   authUser?: string;
   token?: string;
   enabled?: boolean;
+  platform?: string;
+  repoType?: string;
 }
 
 function configFromRow(row: ConfigRow | undefined, dataRoot: string): SyncConfig {
@@ -241,6 +340,8 @@ function remoteView(row: RemoteRow, ahead: number | null, behind: number | null)
     ahead,
     behind,
     hasUnpushed: ahead !== null && ahead > 0,
+    platform: row.platform,
+    repoType: row.repo_type,
   };
 }
 
@@ -301,11 +402,33 @@ export class GitSync {
            enabled=excluded.enabled, updated_ts=excluded.updated_ts`,
       )
       .run(uid, next.repoDir, next.branch, next.authorName, next.authorEmail, next.enabled ? 1 : 0, next.updatedTs);
+    this.seedRemotes(uid);
     if (next.enabled) await this.ensureRepo(next.repoDir, next.branch);
     return next;
   }
 
   // ── 远端 CRUD ──
+
+  /** 预置三端占位远端（幂等）：已有同平台行不重复插；用户改名后再进不复活旧名 */
+  private seedRemotes(uid: string): void {
+    const existing = this.db.prepare("SELECT platform FROM sync_remotes WHERE uid = ?").all(uid) as {
+      platform: string;
+    }[];
+    const have = new Set(existing.map((r) => r.platform));
+    const now = this.deps.now();
+    for (const seed of SEED_REMOTES) {
+      if (have.has(seed.platform)) continue;
+      const safeUid = uid.replace(/[^A-Za-z0-9]/g, "-");
+      const id = `seed-${seed.platform}-${safeUid}`;
+      this.db
+        .prepare(
+          `INSERT INTO sync_remotes
+             (id, uid, name, url, branch, auth_user, token_sealed, token_last4, enabled, sort, last_ok, last_ts, last_error, created_ts, platform, repo_type)
+           VALUES (?, ?, ?, '', NULL, '', NULL, '****', 0, ?, NULL, NULL, NULL, ?, ?, '')`,
+        )
+        .run(id, uid, seed.name, seed.sort, now, seed.platform);
+    }
+  }
 
   listRemoteRows(uid: string): RemoteRow[] {
     return this.db
@@ -315,6 +438,7 @@ export class GitSync {
 
   /** 远端列表视图（ahead/behind 由 overview 结合本地跟踪引用补充，列表这里给 null） */
   listRemotes(uid: string): RemoteView[] {
+    this.seedRemotes(uid);
     return this.listRemoteRows(uid).map((row) => remoteView(row, null, null));
   }
 
@@ -324,18 +448,27 @@ export class GitSync {
 
   /** 有 id 即更新（token 留空 = 不修改），无 id 即新建 */
   upsertRemote(uid: string, input: RemoteInput): RemoteView {
-    validateRemoteUrl(input.url);
+    const existing = input.id !== undefined ? this.findRemote(uid, input.id) : undefined;
+    if (input.id !== undefined && !existing) throw new Error("远端不存在");
+
+    const platform = input.platform ?? existing?.platform ?? "github";
+    validatePlatform(platform);
+    const repoType = input.repoType !== undefined ? input.repoType : (existing?.repo_type ?? "");
+    validateRepoType(platform, repoType);
+    validateRemoteUrl(input.url, platform);
     validateSlug(input.name, "远端名");
     if (input.branch !== undefined && input.branch !== null && input.branch !== "") {
       validateBranch(input.branch);
     }
-    const existing = input.id !== undefined ? this.findRemote(uid, input.id) : undefined;
-    if (input.id !== undefined && !existing) throw new Error("远端不存在");
 
     const plainToken = typeof input.token === "string" ? input.token.trim() : "";
     const sealed = existing?.token_sealed ?? null;
     const last4 = existing?.token_last4 ?? "";
-    const authUser = input.authUser ?? existing?.auth_user ?? "";
+    const authUser = (input.authUser ?? existing?.auth_user ?? "").trim();
+    // HF 的 authUser 就是命名空间，必填；GitHub/GitLab 可空（认证时回退 x-access-token）
+    if (platform === "huggingface" && authUser === "") {
+      throw new Error("Hugging Face 需要填 Hugging Face 用户名/命名空间");
+    }
 
     let nextSealed = sealed;
     let nextLast4 = last4;
@@ -353,13 +486,27 @@ export class GitSync {
     this.db
       .prepare(
         `INSERT INTO sync_remotes
-           (id, uid, name, url, branch, auth_user, token_sealed, token_last4, enabled, sort, last_ok, last_ts, last_error, created_ts)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?)
+           (id, uid, name, url, branch, auth_user, token_sealed, token_last4, enabled, sort, last_ok, last_ts, last_error, created_ts, platform, repo_type)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET name=excluded.name, url=excluded.url, branch=excluded.branch,
            auth_user=excluded.auth_user, token_sealed=excluded.token_sealed, token_last4=excluded.token_last4,
-           enabled=excluded.enabled`,
+           enabled=excluded.enabled, platform=excluded.platform, repo_type=excluded.repo_type`,
       )
-      .run(id, uid, input.name, input.url, branch, authUser, nextSealed, nextLast4, enabled, existing?.sort ?? 0, now);
+      .run(
+        id,
+        uid,
+        input.name,
+        input.url,
+        branch,
+        authUser,
+        nextSealed,
+        nextLast4,
+        enabled,
+        existing?.sort ?? 0,
+        now,
+        platform,
+        repoType,
+      );
 
     const row = this.findRemote(uid, id)!;
     return remoteView(row, null, null);
@@ -375,17 +522,23 @@ export class GitSync {
     return open(this.deps.masterKey, row.token_sealed);
   }
 
+  /** Basic 用户名：HF 必填命名空间；GitHub/GitLab 留空时按惯用写法用 x-access-token */
+  private basicUser(row: RemoteRow): string {
+    if (row.auth_user !== "") return row.auth_user;
+    return row.platform === "huggingface" ? "" : "x-access-token";
+  }
+
   /** 构造带认证的 git 参数前缀（HTTPS 用 extraHeader；凭据不进 URL） */
   private authArgs(row: RemoteRow): string[] {
     const token = this.plainToken(row);
     if (token === "") return [];
-    const basic = Buffer.from(`${row.auth_user}:${token}`, "utf8").toString("base64");
+    const basic = Buffer.from(`${this.basicUser(row)}:${token}`, "utf8").toString("base64");
     return ["-c", `http.extraHeader=Authorization: Basic ${basic}`];
   }
 
   private secretsFor(row: RemoteRow): string[] {
     const token = this.plainToken(row);
-    return [token, Buffer.from(`${row.auth_user}:${token}`, "utf8").toString("base64")].filter((s) => s !== "");
+    return [token, Buffer.from(`${this.basicUser(row)}:${token}`, "utf8").toString("base64")].filter((s) => s !== "");
   }
 
   // ── 仓库就绪与远端跟踪配置 ──
@@ -660,31 +813,59 @@ export class GitSync {
     return status.code === 0 && status.stdout.trim() !== "";
   }
 
-  /** 导出当前数据 → add -A → commit；无改动回 noChanges */
-  async commit(uid: string): Promise<{ ok: boolean; noChanges: boolean; sha?: string; files?: string[] }> {
+  /** 提交结果三态：无改动 / 提交成功 / 提交真失败（git-missing 或 commit-failed） */
+  private commitFailure(raw: GitRunnerResult): { ok: false; reason: "commit-failed"; error: string } {
+    const classified = classifyGitError(raw.stderr || raw.stdout, "commit");
+    return { ok: false, reason: "commit-failed", error: classified.message };
+  }
+
+  private gitMissingResult(): { ok: false; reason: "git-missing"; error: string } {
+    return { ok: false, reason: "git-missing", error: "未检测到 git 命令，请先安装 git 后重试" };
+  }
+
+  /** 导出当前数据 → add 固定条目 → commit；无改动回 noChanges；失败回业务结果而不是抛错 */
+  async commit(uid: string): Promise<CommitResult> {
     const config = this.getConfig(uid);
     if (!config.enabled) throw new Error("Git 同步未启用");
     await this.ensureRepo(config.repoDir, config.branch);
     await this.exportSnapshot(uid, config.repoDir);
 
-    const add = await this.runner.run(["add", "-A", "--", ...TRACKED_ENTRIES], {
-      cwd: config.repoDir,
-    });
-    if (add.code !== 0) throw new Error(redactSecrets(add.stderr || add.stdout, []));
+    let add: GitRunnerResult;
+    try {
+      add = await this.runner.run(["add", "-A", "--", ...TRACKED_ENTRIES], { cwd: config.repoDir });
+    } catch {
+      return this.gitMissingResult();
+    }
+    if (add.code !== 0) return this.commitFailure(add);
 
-    const cached = await this.runner.run(["diff", "--cached", "--name-only"], { cwd: config.repoDir });
+    let cached: GitRunnerResult;
+    try {
+      cached = await this.runner.run(["diff", "--cached", "--name-only"], { cwd: config.repoDir });
+    } catch {
+      return this.gitMissingResult();
+    }
     const files = cached.stdout.split(/\r?\n/).filter((f) => f !== "");
     if (files.length === 0) return { ok: true, noChanges: true };
 
     const authorArgs: string[] = [];
     if (config.authorName !== "") authorArgs.push("-c", `user.name=${config.authorName}`);
     if (config.authorEmail !== "") authorArgs.push("-c", `user.email=${config.authorEmail}`);
-    const commit = await this.runner.run([...authorArgs, "commit", "-m", "openprism: sync data snapshot"], {
-      cwd: config.repoDir,
-    });
-    if (commit.code !== 0) throw new Error(redactSecrets(commit.stderr || commit.stdout, []));
+    let commit: GitRunnerResult;
+    try {
+      commit = await this.runner.run([...authorArgs, "commit", "-m", "openprism: sync data snapshot"], {
+        cwd: config.repoDir,
+      });
+    } catch {
+      return this.gitMissingResult();
+    }
+    if (commit.code !== 0) return this.commitFailure(commit);
 
-    const sha = await this.runner.run(["rev-parse", "HEAD"], { cwd: config.repoDir });
+    let sha: GitRunnerResult;
+    try {
+      sha = await this.runner.run(["rev-parse", "HEAD"], { cwd: config.repoDir });
+    } catch {
+      return this.gitMissingResult();
+    }
     return { ok: true, noChanges: false, sha: sha.stdout.trim(), files };
   }
 
@@ -697,10 +878,11 @@ export class GitSync {
     authorName: string;
     authorEmail: string;
     dirty: boolean;
-    lastSyncTs: number;
+    lastSyncTs: number | null;
     remotes: RemoteView[];
   }> {
     const config = this.getConfig(uid);
+    this.seedRemotes(uid);
     const rows = this.listRemoteRows(uid);
     let dirty = false;
     if (config.enabled && existsSync(join(config.repoDir, ".git"))) {
@@ -718,6 +900,10 @@ export class GitSync {
       }
       remotes.push(remoteView(row, ahead, behind));
     }
+    // 上次同步时间 = 最近一次成功推送/测试的远端时间；一个成功的都没有就回 null，不回 0
+    const lastRow = this.db
+      .prepare("SELECT MAX(last_ts) AS ts FROM sync_remotes WHERE uid = ? AND last_ok = 1")
+      .get(uid) as { ts: number | null | undefined };
     return {
       enabled: config.enabled,
       repoDir: config.repoDir,
@@ -725,7 +911,7 @@ export class GitSync {
       authorName: config.authorName,
       authorEmail: config.authorEmail,
       dirty,
-      lastSyncTs: config.updatedTs,
+      lastSyncTs: lastRow?.ts ?? null,
       remotes,
     };
   }
@@ -738,8 +924,8 @@ export class GitSync {
       .run(ok ? 1 : 0, this.deps.now(), error, row.id, uid);
   }
 
-  /** git ls-remote 连通性测试；错误已脱敏截断 */
-  async testRemote(uid: string, id: string): Promise<{ ok: boolean; error?: string }> {
+  /** git ls-remote 连通性测试；失败回归类后的中文文案与 reason */
+  async testRemote(uid: string, id: string): Promise<{ ok: boolean; reason?: GitErrorKind; error?: string }> {
     const row = this.findRemote(uid, id);
     if (!row) throw new Error("远端不存在");
     const config = this.getConfig(uid);
@@ -752,9 +938,9 @@ export class GitSync {
       this.markRemoteResult(uid, row, true, null);
       return { ok: true };
     }
-    const error = redactSecrets(result.stderr || result.stdout, this.secretsFor(row));
-    this.markRemoteResult(uid, row, false, error);
-    return { ok: false, error };
+    const classified = classifyGitError(redactSecrets(result.stderr || result.stdout, this.secretsFor(row)), "test");
+    this.markRemoteResult(uid, row, false, classified.message);
+    return { ok: false, reason: classified.kind, error: classified.message };
   }
 
   /** 推单个远端；force 必须带 confirm:true，否则 400（路由层把关） */
@@ -762,7 +948,7 @@ export class GitSync {
     uid: string,
     id: string,
     opts: { force: boolean; confirm: boolean },
-  ): Promise<{ ok: boolean; error?: string }> {
+  ): Promise<{ ok: boolean; reason?: GitErrorKind; error?: string }> {
     const row = this.findRemote(uid, id);
     if (!row) throw new Error("远端不存在");
     if (opts.force && !opts.confirm) throw new Error("强制推送必须带 confirm:true");
@@ -776,13 +962,20 @@ export class GitSync {
       this.markRemoteResult(uid, row, true, null);
       return { ok: true };
     }
-    const error = redactSecrets(result.stderr || result.stdout, this.secretsFor(row));
-    this.markRemoteResult(uid, row, false, error);
-    return { ok: false, error };
+    const classified = classifyGitError(redactSecrets(result.stderr || result.stdout, this.secretsFor(row)), "push");
+    this.markRemoteResult(uid, row, false, classified.message);
+    return { ok: false, reason: classified.kind, error: classified.message };
   }
 
   /** fetch + pull --ff-only；非快进给可读错误，不悄悄 force */
-  async pull(uid: string, opts: { remoteId?: string; confirm?: boolean }): Promise<{ ok: boolean; error?: string }> {
+  async pull(
+    uid: string,
+    opts: { remoteId?: string; confirm?: boolean },
+  ): Promise<{
+    ok: boolean;
+    reason?: GitErrorKind;
+    error?: string;
+  }> {
     const config = this.getConfig(uid);
     if (!config.enabled) throw new Error("Git 同步未启用");
     await this.ensureRepo(config.repoDir, config.branch);
@@ -803,22 +996,16 @@ export class GitSync {
       timeoutMs: PUSH_TIMEOUT_MS,
     });
     if (fetch.code !== 0) {
-      return { ok: false, error: redactSecrets(fetch.stderr || fetch.stdout, this.secretsFor(row)) };
+      const classified = classifyGitError(redactSecrets(fetch.stderr || fetch.stdout, this.secretsFor(row)), "pull");
+      return { ok: false, reason: classified.kind, error: classified.message };
     }
     const pull = await this.runner.run(["pull", "--ff-only", row.id, branch], {
       cwd: config.repoDir,
       timeoutMs: PUSH_TIMEOUT_MS,
     });
     if (pull.code === 0) return { ok: true };
-    const stderr = pull.stderr || pull.stdout;
-    const conflict = /(fast-forward|non-fast-forward|conflict|拒绝|rejected)/i.test(stderr);
-    return {
-      ok: false,
-      error: redactSecrets(
-        conflict ? `非快进或存在冲突，未合并；请先处理本地改动。${stderr}` : stderr,
-        this.secretsFor(row),
-      ),
-    };
+    const classified = classifyGitError(redactSecrets(pull.stderr || pull.stdout, this.secretsFor(row)), "pull");
+    return { ok: false, reason: classified.kind, error: classified.message };
   }
 
   // ── 回灌工作树到本机库 ──

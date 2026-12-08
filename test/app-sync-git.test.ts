@@ -60,12 +60,14 @@ describe("真跑 git：init / commit / noChanges / overview", () => {
     expect(saved.enabled).toBe(true);
 
     const first = await sync.commit("ra");
-    expect(first.noChanges).toBe(false);
     expect(first.ok).toBe(true);
+    if (!first.ok || first.noChanges) throw new Error("expected commit");
     expect(first.sha).toBeTruthy();
-    expect(first.files!.length).toBeGreaterThan(0);
+    expect(first.files.length).toBeGreaterThan(0);
 
     const second = await sync.commit("ra");
+    expect(second.ok).toBe(true);
+    if (!second.ok || !second.noChanges) throw new Error("expected noChanges");
     expect(second.noChanges).toBe(true);
 
     const overview = await sync.overview("ra");
@@ -74,7 +76,7 @@ describe("真跑 git：init / commit / noChanges / overview", () => {
     expect(overview.authorName).toBe("Alice");
     expect(overview.authorEmail).toBe("alice@example.com");
     expect(overview.dirty).toBe(false);
-    expect(overview.remotes).toHaveLength(0);
+    expect(overview.remotes).toHaveLength(3);
 
     const log = await realGitRunner.run(["log", "--oneline"], { cwd: join(root, "repo-a") });
     expect(log.code).toBe(0);
@@ -171,7 +173,7 @@ describe("路由冒烟（登录门 + overview + apply 守卫）", () => {
     const authed = await fetch(`${baseUrl}/api/sync/overview`, { headers: { cookie: `op_session=${token}` } });
     expect(authed.status).toBe(200);
     const body = (await authed.json()) as { enabled: boolean; remotes: unknown[] };
-    expect(body.remotes).toEqual([]);
+    expect(body.remotes).toHaveLength(3);
 
     const apply = await fetch(`${baseUrl}/api/sync/apply`, {
       method: "POST",

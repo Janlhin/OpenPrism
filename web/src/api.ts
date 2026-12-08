@@ -749,6 +749,9 @@ export const apiIm = {
 };
 
 // ── Git 同步（2026-12-08）：数据仓库本地提交 + 多远端推送 / 拉取 ──
+export type SyncPlatform = "github" | "gitlab" | "huggingface";
+export type SyncRepoType = "" | "model" | "dataset" | "space";
+
 /** 单个远端的视图（Token 永不回传，只给末四位 tokenLast4） */
 export interface SyncRemoteView {
   id: string;
@@ -758,6 +761,9 @@ export interface SyncRemoteView {
   authUser: string;
   tokenLast4: string;
   enabled: boolean;
+  platform: SyncPlatform;
+  /** 只有 huggingface 有值，其它平台是空字符串 */
+  repoType: SyncRepoType;
   /** null = 从未跑过；true/false = 最近一次结果 */
   lastOk: boolean | null;
   lastTs: number | null;
@@ -773,22 +779,31 @@ export interface SyncOverview {
   repoDir: string;
   branch: string;
   dirty: boolean;
+  /** 最近一次成功推送或拉取的时间；一个成功的都没有时为 null（不再回 0） */
   lastSyncTs: number | null;
   authorName: string;
   authorEmail: string;
   remotes: SyncRemoteView[];
 }
 
+/** 推送 / 测试失败的归类（后端已翻成中文 error，前端只按 reason 选文案） */
+export type SyncPushReason = "rejected" | "auth" | "notfound" | "write" | "network" | "other";
+
 export interface SyncRemoteResult {
   ok: boolean;
   error?: string;
+  reason?: SyncPushReason;
 }
+
+export type SyncCommitReason = "commit-failed" | "git-missing";
 
 export interface SyncCommitResult {
   ok: boolean;
   noChanges?: boolean;
   sha?: string;
   files?: string[];
+  reason?: SyncCommitReason;
+  error?: string;
 }
 
 /** apply 成功后回传的导入条数；失败时只有 ok:false 与 error */
@@ -830,6 +845,8 @@ export const apiSync = {
     authUser?: string;
     token?: string;
     enabled: boolean;
+    platform: SyncPlatform;
+    repoType?: SyncRepoType;
   }) => request<{ id?: string; ok?: boolean }>("/api/sync/remotes", { method: "POST", body: JSON.stringify(input) }),
   deleteSyncRemote: (id: string) =>
     request<{ ok: boolean }>(`/api/sync/remotes/${encodeURIComponent(id)}`, { method: "DELETE" }),
