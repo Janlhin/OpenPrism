@@ -1,0 +1,12 @@
+root = true
+
+[*]
+charset = utf-8
+end_of_line = crlf
+indent_style = space
+indent_size = 2
+insert_final_newline = true
+
+# 钩子薄壳必须是 LF：这里给 shell 脚本单独放行，其余文件仍是 crlf
+[*.sh]
+end_of_line = lf

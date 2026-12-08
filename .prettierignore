@@ -1,0 +1,14 @@
+# Prettier 只管代码与配置，不管散文：文档用 Markdown 手写，重排会制造与内容无关的巨量 diff。
+# 生成物、第三方资产与本地部署目录不进格式检查。
+node_modules/
+web/node_modules/
+web/dist/
+coverage/
+deploy/
+prototype/
+docs/
+mydocs/
+.agents/
+.claude/
+pnpm-lock.yaml
+CHANGELOG.md

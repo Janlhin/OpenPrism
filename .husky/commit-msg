@@ -1,0 +1,1 @@
+exec pwsh -NoLogo -NoProfile -NonInteractive -File scripts/hooks/commit-msg.ps1 "$1"

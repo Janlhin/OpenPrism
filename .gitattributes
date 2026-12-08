@@ -1,0 +1,6 @@
+# 钩子薄壳必须是 LF 行尾：sh 读到行尾的 CRLF 会直接报错，这里把 shell 脚本锁成 LF
+*.sh text eol=lf
+
+# husky 的两个薄壳没有 .sh 后缀，*.sh 管不到它们，这里按名字单独锁 LF
+.husky/pre-commit text eol=lf
+.husky/commit-msg text eol=lf
