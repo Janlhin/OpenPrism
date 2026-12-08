@@ -342,8 +342,12 @@ export class Ledger {
         this.db.exec("BEGIN IMMEDIATE");
         try {
           insertLedgerRecord(this.db, this.uid, full);
-          // upsertPlanFromRecord 内部不开事务（调用方负责）；投影写入失败 → 整事务回滚
-          upsertPlanFromRecord({ db: this.db, uid: this.uid, now: () => ts }, full as PlanRecord);
+          // upsertPlanFromRecord 内部不开事务（调用方负责）；投影写入失败 → 整事务回滚。
+          // 第 2 片：账本事件仍是旧 scope 形态（时间对时输入面留到第 6 片工具/UI 接入），
+          // 这里显式 validate:false 跳过三时间严格校验；新形态写入由 upsert 校验路径兜底（A3-6）。
+          upsertPlanFromRecord({ db: this.db, uid: this.uid, now: () => ts }, full as PlanRecord, {
+            validate: false,
+          });
           this.db.exec("COMMIT");
         } catch (error) {
           this.db.exec("ROLLBACK");

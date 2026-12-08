@@ -8,17 +8,34 @@ import type { DatabaseSync, SQLInputValue } from "node:sqlite";
 import type { LedgerRecord, PlanRecord } from "./ledger";
 import { rowToLedgerRecord } from "./ledger";
 import { projectPlans, type PlanRow } from "./plan-project";
+import { resolvePlanTimes, type PlanTimeContext, type PlanTimeInput } from "./plan-time";
 
 /** 习惯周期（与 plan-project.ts / fold.ts isHabitPlan 同口径） */
 const HABIT_SCOPES = new Set(["day", "week", "month", "year"]);
 
 const DAY_MS = 86400000;
 
+/** 新三时间形态的可选字段（旧 scope 账本记录不带这些；校验开启时才参与 resolvePlanTimes） */
+export interface PlanTimeFields {
+  startDate?: string;
+  startTime?: string;
+  scheduledDate?: string;
+  scheduledTime?: string;
+  waitDate?: string;
+  waitTime?: string;
+  dueDate?: string;
+  dueTime?: string;
+  tz?: string;
+}
+
 export interface PlanStoreDeps {
   db: DatabaseSync;
   /** 注入时钟（预留口子：本片周期映射一律以账本 ts 为锚，不读当前时钟） */
   now(): number;
   uid: string;
+  /** 调用方显式给的档案时区；缺省时从 users 行读 */
+  userTimezone?: string | null;
+  userOffsetMinutes?: number | null;
 }
 
 const INSERT_SQL = `
@@ -41,6 +58,8 @@ const UPSERT_SQL = `${INSERT_SQL}
     status = excluded.status,
     dropped = excluded.dropped,
     drop_reason = excluded.drop_reason,
+    start_date = excluded.start_date,
+    start_time = excluded.start_time,
     scheduled_date = excluded.scheduled_date,
     scheduled_time = excluded.scheduled_time,
     wait_date = excluded.wait_date,
@@ -97,7 +116,7 @@ function hasLiveDoneCheckin(db: DatabaseSync, uid: string, planId: string): bool
 }
 
 /** 单条 plan 事件 → 投影行（不负责事务；调用方包事务） */
-function rowFromRecord(uid: string, record: PlanRecord, status: PlanRow["status"]): PlanRow {
+function rowFromRecord(uid: string, record: PlanRecord & PlanTimeFields, status: PlanRow["status"]): PlanRow {
   const habit = HABIT_SCOPES.has(record.scope);
   return {
     planId: record.planId,
@@ -106,7 +125,15 @@ function rowFromRecord(uid: string, record: PlanRecord, status: PlanRow["status"
     ...(record.details !== undefined ? { details: record.details } : {}),
     status,
     dropped: 0,
+    ...(record.startDate !== undefined ? { startDate: record.startDate } : {}),
+    ...(record.startTime !== undefined ? { startTime: record.startTime } : {}),
+    ...(record.scheduledDate !== undefined ? { scheduledDate: record.scheduledDate } : {}),
+    ...(record.scheduledTime !== undefined ? { scheduledTime: record.scheduledTime } : {}),
+    ...(record.waitDate !== undefined ? { waitDate: record.waitDate } : {}),
+    ...(record.waitTime !== undefined ? { waitTime: record.waitTime } : {}),
     ...(record.due !== undefined ? { dueDate: record.due } : {}),
+    ...(record.dueDate !== undefined ? { dueDate: record.dueDate } : {}),
+    ...(record.dueTime !== undefined ? { dueTime: record.dueTime } : {}),
     ...(habit && record.timesPerPeriod !== undefined ? { habitTimes: record.timesPerPeriod } : {}),
     tz: "Asia/Shanghai",
     ledgerSeq: record.seq,
@@ -115,13 +142,66 @@ function rowFromRecord(uid: string, record: PlanRecord, status: PlanRow["status"
   };
 }
 
+/** 记录上的新时间字段 → resolvePlanTimes 入参（旧 scope 字段不参与校验） */
+function toTimeInput(record: PlanTimeFields): PlanTimeInput {
+  const input: PlanTimeInput = {};
+  if (record.startDate !== undefined || record.startTime !== undefined) {
+    input.start = { date: record.startDate, time: record.startTime };
+  }
+  if (record.scheduledDate !== undefined || record.scheduledTime !== undefined) {
+    input.scheduled = { date: record.scheduledDate, time: record.scheduledTime };
+  }
+  if (record.waitDate !== undefined || record.waitTime !== undefined) {
+    input.wait = { date: record.waitDate, time: record.waitTime };
+  }
+  if (record.dueDate !== undefined || record.dueTime !== undefined) {
+    input.due = { date: record.dueDate, time: record.dueTime };
+  }
+  if (record.tz !== undefined) input.tz = record.tz;
+  return input;
+}
+
+/** 档案时区上下文：deps 显式给优先；否则从 users 行读（行不存在按未知处理） */
+function readContext(db: DatabaseSync, deps: PlanStoreDeps): PlanTimeContext {
+  if (deps.userTimezone !== undefined || deps.userOffsetMinutes !== undefined) {
+    return { userTimezone: deps.userTimezone ?? null, userOffsetMinutes: deps.userOffsetMinutes ?? null };
+  }
+  const row = db.prepare("SELECT timezone, tz_offset_minutes FROM users WHERE uid = ?").get(deps.uid) as
+    { timezone: string | null; tz_offset_minutes: number | null } | undefined;
+  return { userTimezone: row?.timezone ?? null, userOffsetMinutes: row?.tz_offset_minutes ?? null };
+}
+
 /**
  * 单条 plan 事件 → upsert 一行投影（不负责事务，内部不开 BEGIN/COMMIT）。
  * 只写投影列，不碰账本；created_ts 由冲突子句保留最早版本。
+ *
+ * options.validate：缺省/true = 先 resolvePlanTimes，校验失败把中文错误抛出（调用方事务回滚）；
+ * 显式 false = 跳过校验，供全量重建/存量迁移/旧 scope 账本回放走（否则存量脏数据会把重建卡死，A3-6 守住）。
  */
-export function upsertPlanFromRecord(deps: PlanStoreDeps, record: PlanRecord): void {
+export function upsertPlanFromRecord(
+  deps: PlanStoreDeps,
+  record: PlanRecord & PlanTimeFields,
+  options?: { validate?: boolean },
+): void {
   const status = hasLiveDoneCheckin(deps.db, deps.uid, record.planId) ? "done" : "todo";
-  const row = rowFromRecord(deps.uid, record, status);
+  let row = rowFromRecord(deps.uid, record, status);
+  if (options?.validate !== false) {
+    const result = resolvePlanTimes(toTimeInput(record), readContext(deps.db, deps));
+    if (!result.ok) throw new Error(result.errors.map((e) => e.message).join("；"));
+    const t = result.times;
+    row = {
+      ...row,
+      ...(t.startDate !== undefined ? { startDate: t.startDate } : {}),
+      ...(t.startTime !== undefined ? { startTime: t.startTime } : {}),
+      ...(t.scheduledDate !== undefined ? { scheduledDate: t.scheduledDate } : {}),
+      ...(t.scheduledTime !== undefined ? { scheduledTime: t.scheduledTime } : {}),
+      ...(t.waitDate !== undefined ? { waitDate: t.waitDate } : {}),
+      ...(t.waitTime !== undefined ? { waitTime: t.waitTime } : {}),
+      ...(t.dueDate !== undefined ? { dueDate: t.dueDate } : {}),
+      ...(t.dueTime !== undefined ? { dueTime: t.dueTime } : {}),
+      tz: t.tz,
+    };
+  }
   deps.db.prepare(UPSERT_SQL).run(...rowParams(deps.uid, row));
 }
 
@@ -212,10 +292,11 @@ function weekMondayKey(ts: number, offset: number): number {
   return dayKey(ts, offset) - ((weekday + 6) % 7);
 }
 
-/** 用户档案时区 → IANA 名。第 2 片补完整 IANA 解析；本片只认 +480=上海、0=UTC，其余先落上海（不允许 tz 落空） */
-function tzLabel(offset: number | null | undefined): string {
-  if (offset === 480) return "Asia/Shanghai";
-  if (offset === 0) return "UTC";
+/** 用户档案时区 → IANA 名（迁移只搬不校验）：已有 IANA 原样保留；旧偏移只认 +480=上海、0=UTC，其余先落上海 */
+function tzLabelFor(row: { timezone: string | null; tz_offset_minutes: number | null }): string {
+  if (row.timezone !== null && row.timezone !== "") return row.timezone;
+  if (row.tz_offset_minutes === 480) return "Asia/Shanghai";
+  if (row.tz_offset_minutes === 0) return "UTC";
   return "Asia/Shanghai";
 }
 
@@ -280,13 +361,14 @@ export function migrateLedgerToPlans(db: DatabaseSync): { upserted: number; skip
     if (record.kind === "void") voided.add(record.targetSeq);
   }
 
-  // 用户档案时区：uid → 偏移分钟（缺省 null，边界计算按 0）
-  const tzByUid = new Map<string, number | null>();
-  for (const row of db.prepare("SELECT uid, tz_offset_minutes FROM users").all() as unknown as {
+  // 用户档案时区：uid → { IANA 名, 偏移分钟 }（缺省 null，边界计算按 0）
+  const tzByUid = new Map<string, { timezone: string | null; tz_offset_minutes: number | null }>();
+  for (const row of db.prepare("SELECT uid, timezone, tz_offset_minutes FROM users").all() as unknown as {
     uid: string;
+    timezone: string | null;
     tz_offset_minutes: number | null;
   }[]) {
-    tzByUid.set(row.uid, row.tz_offset_minutes);
+    tzByUid.set(row.uid, row);
   }
 
   const donePlans = new Set<string>();
@@ -313,7 +395,7 @@ export function migrateLedgerToPlans(db: DatabaseSync): { upserted: number; skip
   for (const [key, entry] of byPlan) {
     const winner = entry.versions.reduce((a, b) => (b.seq > a.seq ? b : a));
     const createdTs = Math.min(...entry.versions.map((v) => v.ts));
-    const offset = tzByUid.get(entry.uid) ?? null;
+    const offset = tzByUid.get(entry.uid)?.tz_offset_minutes ?? null;
     const scopeMapping = mapScope(winner, offset ?? 0);
     const row: PlanRow = {
       planId: winner.planId,
@@ -326,7 +408,7 @@ export function migrateLedgerToPlans(db: DatabaseSync): { upserted: number; skip
       ...(HABIT_SCOPES.has(winner.scope) && winner.timesPerPeriod !== undefined
         ? { habitTimes: winner.timesPerPeriod }
         : {}),
-      tz: tzLabel(offset),
+      tz: tzLabelFor(tzByUid.get(entry.uid) ?? { timezone: null, tz_offset_minutes: null }),
       ledgerSeq: winner.seq,
       createdTs,
       updatedTs: winner.ts,

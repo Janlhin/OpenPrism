@@ -136,7 +136,9 @@ describe("A1 投影与账本一致", () => {
     const ledger = await Ledger.open(db, uid);
     for (const record of ledger.activeRecords()) {
       if (record.kind === "plan") {
-        upsertPlanFromRecord({ db, uid, now: () => Date.now() }, record as PlanRecord);
+        upsertPlanFromRecord({ db, uid, now: () => Date.now() }, record as PlanRecord, {
+          validate: false,
+        });
       }
     }
     const incremental = readPlans(db, uid);

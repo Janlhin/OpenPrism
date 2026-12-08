@@ -22,7 +22,8 @@ CREATE TABLE IF NOT EXISTS users (
   emoji      TEXT NOT NULL DEFAULT '',
   color      TEXT NOT NULL DEFAULT '',
   builtins_seeded INTEGER NOT NULL DEFAULT 0,
-  tz_offset_minutes INTEGER
+  tz_offset_minutes INTEGER,
+  timezone TEXT
 );
 
 CREATE TABLE IF NOT EXISTS sessions (
@@ -103,7 +104,13 @@ CREATE TABLE IF NOT EXISTS plans (
   parent_id      TEXT,
   ledger_seq     INTEGER NOT NULL DEFAULT 0, -- 已折叠到哪条账本 seq（重建水位与对账用）
   created_ts     INTEGER NOT NULL,
-  updated_ts     INTEGER NOT NULL
+  updated_ts     INTEGER NOT NULL,
+  -- §8 不变量：HH:mm 只能伴随日期出现；start <= due（两者都有日期时）
+  CHECK (start_time IS NULL OR start_date IS NOT NULL),
+  CHECK (scheduled_time IS NULL OR scheduled_date IS NOT NULL),
+  CHECK (wait_time IS NULL OR wait_date IS NOT NULL),
+  CHECK (due_time IS NULL OR due_date IS NOT NULL),
+  CHECK (start_date IS NULL OR due_date IS NULL OR start_date <= due_date)
 );
 CREATE INDEX IF NOT EXISTS idx_plans_uid_status ON plans(uid, status);
 CREATE INDEX IF NOT EXISTS idx_plans_uid_parent ON plans(uid, parent_id);
@@ -599,6 +606,74 @@ export function ensureGoalKind(db: DatabaseSync): void {
   }
 }
 
+/**
+ * 存量库 plans 表缺第 2 片的时间 CHECK 不变量（SQLite 改 CHECK 只能重建表）：
+ * 读 sqlite_master 建表 SQL，缺「时间必须伴随日期 / start<=due」即事务内重建——
+ * 改名旧表 → 按新 DDL 建 → INSERT ... SELECT 原样搬行 → DROP 旧表；只搬行不重算，幂等。
+ * 导出供迁移测试（test/plan-time.test.ts），调用方只有 openDb。
+ */
+export function ensurePlansInvariants(db: DatabaseSync): void {
+  const row = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'plans'").get() as
+    { sql: string } | undefined;
+  if (!row || row.sql.includes("due_time IS NULL OR due_date IS NOT NULL")) return;
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    db.exec(`
+    CREATE TABLE plans_rebuild (
+      plan_id        TEXT PRIMARY KEY,
+      uid            TEXT NOT NULL,
+      title          TEXT NOT NULL,
+      details        TEXT,
+      status         TEXT NOT NULL CHECK (status IN ('todo','in_progress','testing','done')),
+      dropped        INTEGER NOT NULL DEFAULT 0,
+      drop_reason    TEXT,
+      start_date     TEXT,
+      start_time     TEXT,
+      scheduled_date TEXT,
+      scheduled_time TEXT,
+      wait_date      TEXT,
+      wait_time      TEXT,
+      due_date       TEXT,
+      due_time       TEXT,
+      tz             TEXT NOT NULL DEFAULT 'Asia/Shanghai',
+      priority       TEXT CHECK (priority IS NULL OR priority IN ('critical','high','medium','low')),
+      sort_key       TEXT,
+      habit_times    INTEGER,
+      parent_id      TEXT,
+      ledger_seq     INTEGER NOT NULL DEFAULT 0,
+      created_ts     INTEGER NOT NULL,
+      updated_ts     INTEGER NOT NULL,
+      CHECK (start_time IS NULL OR start_date IS NOT NULL),
+      CHECK (scheduled_time IS NULL OR scheduled_date IS NOT NULL),
+      CHECK (wait_time IS NULL OR wait_date IS NOT NULL),
+      CHECK (due_time IS NULL OR due_date IS NOT NULL),
+      CHECK (start_date IS NULL OR due_date IS NULL OR start_date <= due_date)
+    );
+    INSERT INTO plans_rebuild (
+      plan_id, uid, title, details, status, dropped, drop_reason,
+      start_date, start_time, scheduled_date, scheduled_time,
+      wait_date, wait_time, due_date, due_time, tz,
+      priority, sort_key, habit_times, parent_id,
+      ledger_seq, created_ts, updated_ts
+    ) SELECT
+      plan_id, uid, title, details, status, dropped, drop_reason,
+      start_date, start_time, scheduled_date, scheduled_time,
+      wait_date, wait_time, due_date, due_time, tz,
+      priority, sort_key, habit_times, parent_id,
+      ledger_seq, created_ts, updated_ts
+    FROM plans;
+    DROP TABLE plans;
+    ALTER TABLE plans_rebuild RENAME TO plans;
+    CREATE INDEX IF NOT EXISTS idx_plans_uid_status ON plans(uid, status);
+    CREATE INDEX IF NOT EXISTS idx_plans_uid_parent ON plans(uid, parent_id);
+  `);
+    db.exec("COMMIT");
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
+  }
+}
+
 /** 打开（或创建）数据库：DDL 幂等；":memory:" 供测试 */
 export function openDb(dbPath: string): DatabaseSync {
   if (dbPath !== ":memory:") mkdirSync(dirname(dbPath), { recursive: true });
@@ -615,6 +690,7 @@ export function openDb(dbPath: string): DatabaseSync {
   ensureColumn(db, "tasks", "builtin", "TEXT"); // 内置任务标记（daily-brief|daily-report|weekly-review，2026-09-29）
   ensureColumn(db, "users", "builtins_seeded", "INTEGER NOT NULL DEFAULT 0"); // 内置三件套种子一次性标记（删了不复活，2026-09-29）
   ensureColumn(db, "users", "tz_offset_minutes", "INTEGER"); // 用户档案时区（2026-09-29：浏览器上报/个人资料页可改；agent 工具层与微信对话统一口径）
+  ensureColumn(db, "users", "timezone", "TEXT"); // 用户档案 IANA 时区（2026-12-09，任务模型 v2 三时间用）
   // 伙伴创建向导（2026-09-07，对齐 DeepTutor）：身份字段 + 回复语言 + 默认模型；persona_md 语义升级为「灵魂」
   ensureColumn(db, "agents", "description", "TEXT NOT NULL DEFAULT ''");
   ensureColumn(db, "agents", "emoji", "TEXT NOT NULL DEFAULT ''");
@@ -641,6 +717,7 @@ export function openDb(dbPath: string): DatabaseSync {
   ensureColumn(db, "users", "color", "TEXT NOT NULL DEFAULT ''");
   ensureInterestKind(db); // 存量库 kind CHECK 补 interest（重建表，幂等）
   ensureGoalKind(db); // 存量库 kind CHECK 补 goal + goal 列（重建表，幂等，2026-09-28 B1）
+  ensurePlansInvariants(db); // 存量库 plans 补三时间 CHECK 不变量（重建表，幂等，2026-12-09 第 2 片）
   // 习惯化 + 任务编辑新列（2026-09-30）：必须在 ensureGoalKind 之后——重建会 DROP 原表，先加的列会被带走
   ensureColumn(db, "ledger_entries", "times_per_period", "INTEGER");
   ensureColumn(db, "tasks", "customized", "INTEGER NOT NULL DEFAULT 0");
