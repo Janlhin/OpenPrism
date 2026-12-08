@@ -8,6 +8,7 @@ import { Login } from "./pages/Login";
 import { Chat } from "./pages/Chat";
 import { Today } from "./pages/Today";
 import { Flow } from "./pages/Flow";
+import { Calendar } from "./pages/Calendar";
 import { Settings } from "./pages/Settings";
 import { Agents, AgentEdit } from "./pages/Agents";
 import { Skills } from "./pages/Skills";
@@ -21,11 +22,11 @@ import { RepoLinkBar } from "./components/RepoLink";
 import { useI18n, type MsgKey } from "./i18n";
 import {
   AgentsIcon, CategoryIcon, ChatIcon, ChevronDownIcon, ImIcon, LogoutIcon, MemoryIcon,
-  MenuIcon, ModelIcon, MoonIcon, Prism, ProgressIcon, SkillsIcon, SunIcon, TaskIcon, TodayIcon,
+  MenuIcon, ModelIcon, MoonIcon, Prism, ProgressIcon, SkillsIcon, SunIcon, TaskIcon, TodayIcon, ListIcon, CalendarIcon,
 } from "./icons";
 
 export type View =
-  | "chat" | "today" | "flow" | "category" | "progress"
+  | "chat" | "today" | "flow" | "calendar" | "category" | "progress"
   | "agents" | "agent-edit" | "task" | "skills" | "memory" | "model" | "im" | "profile";
 
 function toggleTheme(): void {
@@ -44,6 +45,7 @@ function viewTitleKey(view: View): MsgKey {
     case "chat": return "nav.chat";
     case "today": return "nav.today";
     case "flow": return "nav.flow";
+    case "calendar": return "nav.calendar";
     case "category": return "nav.panels";
     case "progress": return "nav.progress";
     case "agents": return "nav.agents";
@@ -58,7 +60,7 @@ function viewTitleKey(view: View): MsgKey {
 }
 
 /** 「更多」标签高亮条件：抽屉开着，或当前页是抽屉专属页 */
-const MORE_VIEWS: View[] = ["flow", "category", "agents", "agent-edit", "task", "skills", "memory", "model", "im", "profile"]; // 2026-09-28 B3：盘面从底部栏下架，归入更多
+const MORE_VIEWS: View[] = ["flow", "calendar", "category", "agents", "agent-edit", "task", "skills", "memory", "model", "im", "profile"]; // 2026-09-28 B3：盘面从底部栏下架，归入更多
 
 interface SidebarProps {
   me: MeLoose;
@@ -195,16 +197,18 @@ function SidebarContent({
         <span className="text-lg font-semibold tracking-tight text-ink">OpenPrism</span>
       </div>
 
-      {/* 主导航 */}
+      {/* 主导航（2026-12-08 分组）：对话归对话；待办 / 任务流 / 日历 / 提醒 是同一件事——什么时候做什么 */}
       <nav className="space-y-1 px-3">
         {navItem("chat", t("nav.chat"), ChatIcon)}
+        <div className="px-2 pb-1 pt-3 text-[10px] uppercase tracking-wide text-ink3">{t("nav.group.time")}</div>
         {navItem("today", t("nav.today"), TodayIcon)}
-        {navItem("flow", t("nav.flow"), TaskIcon)}
-        {navItem("progress", t("nav.progress"), ProgressIcon)}
+        {navItem("flow", t("nav.flow"), ListIcon)}
+        {navItem("calendar", t("nav.calendar"), CalendarIcon)}
+        {navItem("task", t("nav.tasks"), TaskIcon, unread)}
         <div className="mx-3 my-2 border-t border-line" />
+        {navItem("progress", t("nav.progress"), ProgressIcon)}
         {navItem("category", t("nav.panels"), CategoryIcon)}
         {navItem("agents", t("nav.agents"), AgentsIcon)}
-        {navItem("task", t("nav.tasks"), TaskIcon, unread)}
       </nav>
 
       {/* 会话记录（置顶在前，其余按时间倒序；支持搜索与删除） */}
@@ -536,6 +540,7 @@ function Shell({ me, onFaceSaved, onLogout }: { me: MeLoose; onFaceSaved: (next:
             <div className="h-full overflow-y-auto">
               {view === "today" && <Today />}
           {view === "flow" && <Flow />}
+              {view === "calendar" && <Calendar />}
               {view === "category" && <Panels />}
               {view === "progress" && <Progress />}
               {view === "agents" && (

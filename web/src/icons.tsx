@@ -59,6 +59,22 @@ export const TaskIcon = (p: P) => (
     <path d="M12 6v6l4 2" />
   </svg>
 );
+/** 任务流：一串待办的样子 */
+export const ListIcon = (p: P) => (
+  <svg {...base(p.className)}>
+    <path d="M8 6h13M8 12h13M8 18h13" />
+    <circle cx="4" cy="6" r="1" />
+    <circle cx="4" cy="12" r="1" />
+    <circle cx="4" cy="18" r="1" />
+  </svg>
+);
+/** 日历：哪天有什么 */
+export const CalendarIcon = (p: P) => (
+  <svg {...base(p.className)}>
+    <rect x="3" y="4" width="18" height="17" rx="2" />
+    <path d="M3 9h18M8 2v4M16 2v4" />
+  </svg>
+);
 /** 计划页（B3 目标层级）：靶心——方向 → 阶段 → 项目的对齐 */
 export const SkillsIcon = (p: P) => (
   <svg {...base(p.className)}>
