@@ -1,5 +1,5 @@
 <p align="center">
-  <a href="https://github.com/WLH55/OpenPrism/blob/main/LICENSE">
+  <a href="https://github.com/Janlhin/OpenPrism/blob/main/LICENSE">
     <img src="https://img.shields.io/badge/License-MIT-ffffff?labelColor=d4eaf7&color=2e6cc4" alt="License">
   </a>
   <a href="https://nodejs.org/">
@@ -65,8 +65,8 @@
 
 分类即维度——没有预设模板，你记过什么就长出什么。盘面页按分类出折线趋势、30 天热力图、本月明细；成长页给连续天数、计划完成率、周环比、近 14 天趋势。全部由账本确定性折叠得出，不烧一个 token。
 
-| 盘面（分类 · 折线 · 热力图） | 成长（连续 · 完成率 · 环比） |
-|:---:|:---:|
+|      盘面（分类 · 折线 · 热力图）      |       成长（连续 · 完成率 · 环比）       |
+| :------------------------------------: | :--------------------------------------: |
 | ![盘面页](docs/screenshots/panels.png) | ![成长页](docs/screenshots/progress.png) |
 
 ### 提醒：到点，伙伴主动来找你
@@ -99,25 +99,65 @@
 
 仓库分三层：`src/harness/` 是纯 TypeScript 的 agent 循环引擎（零平台依赖、平台能力全部注入，机制按 dsh 复刻，也可以脱离本应用单独作为库使用）；`src/app/` 是装配引擎的 Node 应用（HTTP + SSE + 定时调度 + SQLite）；`web/` 是 React 单页前端。全应用一条主线：**账本只追加、面板 = 确定性折叠（0 token）、模型只能经工具写数据、Key 只以密文落盘**。想深入的话，[docs/](./docs) 下有架构说明、部署指南与逐文件结构，[CONTEXT.md](./CONTEXT.md) 是领域术语表。
 
+## 🧱 技术栈与版本
+
+下面这张表说的是"厨房里都备了哪些锅铲"，版本口径以根目录与 `web/package.json` 的实配为准。
+
+| 层       | 工具                                                         | 版本口径                    | 干什么用                                                           |
+| -------- | ------------------------------------------------------------ | --------------------------- | ------------------------------------------------------------------ |
+| 运行时   | Node.js                                                      | 22（具体版本见 `.nvmrc`）   | 应用层跑在 Node 上，数据库用内置的 `node:sqlite`，不另装数据库进程 |
+| 包管理   | pnpm                                                         | 12（workspace 单仓多包）    | 唯一的依赖入口与启动层；`node-linker=hoisted`                      |
+| 语言     | TypeScript                                                   | 5.7（strict）               | 后端与前端同一份严格类型口径                                       |
+| 前端框架 | React + react-dom                                            | 18.3                        | 单页界面                                                           |
+| 前端构建 | Vite                                                         | 6                           | 前端开发服务器与打包                                               |
+| 样式     | Tailwind CSS + Sass                                          | Tailwind 3.4、sass-embedded | 原子化样式 + SCSS 组件样式                                         |
+| 数据库   | SQLite（`node:sqlite`）                                      | 内置模块                    | 全部数据落在单个数据库文件里                                       |
+| 测试     | Vitest                                                       | 3.2                         | 单元与集成测试，测试零网络、时钟与随机数全注入                     |
+| 质量工具 | ESLint（flat 配置 + typescript-eslint）、Prettier、Stylelint | 见 `package.json`           | 代码检查、格式对齐、样式检查，各管一段                             |
+| 提交环节 | husky + lint-staged、commitlint                              | 见 `package.json`           | 提交前轻量对齐改动文件，提交信息按本仓库约定的 type 写中文长句     |
+
+## 📁 目录结构
+
+根目录的一级条目像一摞分门别类的抽屉，新增顶层条目要先过根目录布局清单（见 [AGENTS.md](./AGENTS.md) 的禁止事项）。
+
+| 条目                   | 职责                                                                                                                                            |
+| ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| `src/harness/`         | 纯 TypeScript 的 agent 循环引擎，零平台依赖，平台能力经接口注入，可脱离本应用单独当库用                                                         |
+| `src/app/`             | Node 应用层：HTTP 路由、SSE 推送、定时调度、SQLite 读写、各业务 store                                                                           |
+| `web/`                 | React 单页前端，Vite 构建；只经 HTTP + SSE 与应用层通信，不直接碰数据库                                                                         |
+| `test/`                | Vitest 测试套件（含不变量守护测试、厂商真实冒烟测试）                                                                                           |
+| `docs/`                | 对外产物文档：架构说明、部署指南、设计文档、截图                                                                                                |
+| `mydocs/`              | 个人写作草稿与需求记录，不对外，不与 `docs/` 混放                                                                                               |
+| `deploy/`              | 容器构建文件（技能沙箱基础镜像的 Dockerfile）                                                                                                   |
+| `prototype/`           | 早期静态原型页面                                                                                                                                |
+| `tools/`               | 独立的一次性检查工具（不进应用运行时）                                                                                                          |
+| `scripts/`             | 验收入口与提交钩子背后的 PowerShell 脚本                                                                                                        |
+| `.agents/`、`.claude/` | 协作代理及其技能、设置目录                                                                                                                      |
+| `.github/`             | CI 工作流、Dependabot 配置、PR 模板                                                                                                             |
+| 根配置文件             | `package.json`、`pnpm-workspace.yaml`、`tsconfig.json`、`vitest.config.ts`、`eslint.config.js`、Prettier/Stylelint/commitlint 配置、`.nvmrc` 等 |
+| 根文档                 | `README.md`、`AGENTS.md`、`CONTEXT.md`、`DECISIONS.md`、`TASKS.md`、`MANIFEST.md`、`CHANGELOG.md`、`CLAUDE.md`、`LICENSE`                       |
+
 ## 🚀 快速开始
 
-**环境要求**：Node.js ≥ 22.13（应用层用内置 `node:sqlite`）、pnpm。
+**环境要求**：Node.js 22（具体版本见 `.nvmrc`；应用层用内置 `node:sqlite`）、pnpm。
 
 ```bash
-git clone https://github.com/WLH55/OpenPrism.git
+git clone https://github.com/Janlhin/OpenPrism.git
 cd OpenPrism
 pnpm install
 pnpm build:web     # 构建前端
 pnpm start         # 启动，默认 http://127.0.0.1:8787
 ```
 
-| 环境变量 | 默认值 | 说明 |
-|---|---|---|
-| `OP_PORT` | `8787` | HTTP 监听端口 |
-| `OP_DATA` | `./data` | 数据目录（主密钥 `secret.key` 落在这里） |
-| `OP_DB` | `{OP_DATA}/openprism.db` | SQLite 数据库文件路径 |
-| `OP_MAX_USERS` | `50` | 注册用户数上限（公开自部署防滥用）；`0` = 不限制 |
-手机（同一 Wi-Fi）直接访问 `http://<电脑局域网地址>:8787`；部署到服务器与公网端口映射见 [docs/deployment.md](./docs/deployment.md)。
+本地开发时两个前端/后端入口可分开起：`pnpm dev:server` 起应用层，`pnpm dev:web` 起前端开发服务器（`/api` 代理到本机 8787）。各命令什么时候跑、干什么，见 [AGENTS.md](./AGENTS.md) 的命令入口一节。
+
+| 环境变量                                                                                                                             | 默认值                   | 说明                                             |
+| ------------------------------------------------------------------------------------------------------------------------------------ | ------------------------ | ------------------------------------------------ |
+| `OP_PORT`                                                                                                                            | `8787`                   | HTTP 监听端口                                    |
+| `OP_DATA`                                                                                                                            | `./data`                 | 数据目录（主密钥 `secret.key` 落在这里）         |
+| `OP_DB`                                                                                                                              | `{OP_DATA}/openprism.db` | SQLite 数据库文件路径                            |
+| `OP_MAX_USERS`                                                                                                                       | `50`                     | 注册用户数上限（公开自部署防滥用）；`0` = 不限制 |
+| 手机（同一 Wi-Fi）直接访问 `http://<电脑局域网地址>:8787`；部署到服务器与公网端口映射见 [docs/deployment.md](./docs/deployment.md)。 |
 
 ```bash
 # 备份（WAL 模式下不要裸拷数据库文件）
@@ -134,15 +174,23 @@ sqlite3 data/openprism.db "VACUUM INTO 'backup.db'"
 
 ## 🤝 参与贡献
 
-欢迎提 [Issue](https://github.com/WLH55/OpenPrism/issues) 或 Pull Request。
+欢迎提 [Issue](https://github.com/Janlhin/OpenPrism/issues) 或 Pull Request。
 
 - **流程**：Fork → 建分支 → 提交改动 → 开 PR；
-- **规范**：提交信息用 Conventional Commits（`feat:` / `fix:` / `docs:` / `test:` / `refactor:`）；注释与文档用中文，标识符英文；术语以 [CONTEXT.md](./CONTEXT.md) 为准；仓库约定与工程铁律见 [AGENTS.md](./AGENTS.md)；
-- **交付门槛**：`pnpm test` 与 `pnpm typecheck` 保持全绿（涉及前端改动加跑 `pnpm --dir web typecheck`）。
+- **写法**：注释与文档用中文，标识符英文；术语以 [CONTEXT.md](./CONTEXT.md) 为准；提交信息按本仓库约定的 type 写中文长句；仓库约定与工程铁律见 [AGENTS.md](./AGENTS.md)；
+- **验收标准（可机器判定）**：改完跑唯一验收入口 `pnpm run verify`，**退出码 0 即通过**；任何非零退出码都算没过关。这个入口按"快检查先跑、慢检查后跑"的顺序串起格式、检查、类型、测试与前端构建，每一步做什么、什么时候跑，见 [AGENTS.md](./AGENTS.md) 的命令入口一节；待办与已知缺口登记在 [TASKS.md](./TASKS.md)。
 
 ```bash
-pnpm install && pnpm test && pnpm typecheck
+pnpm install
+pnpm run verify
 ```
+
+## 🚧 已知限制
+
+- **技能执行 / 安装两组测试卡在 `.cache` 父目录上**：这两组用例里的 docker 全是注入的假对象，跑测试既不需要真 docker，也不需要镜像 `openprism-skill-base:1`。真正会咬人的是：它们在仓库内 `.cache/` 目录下建临时目录，而 `.cache/` 被 gitignore，干净克隆和 CI 干净 runner 里这个父目录不存在，建临时目录时直接报 ENOENT，一共 13 例（安装 7 + 执行 6）。本机已补建该目录，全量实测 46 个文件 / 636 例：633 通过、3 跳过、0 失败；验收入口九步全过、退出码 0。彻底修法（测试准备阶段先建父目录）登记在 [TASKS.md](./TASKS.md) 的 T-04。
+- **真实容器执行链路还没跑通过一次**：上面那两组是 mock 口径；镜像 `openprism-skill-base:1` 从未在本机构建，本机也没有 docker，真实的 `docker run` 执行与安装链路一次都没走过。这条的验证安排见 [TASKS.md](./TASKS.md) 的 T-05。
+- **web 侧没有端到端测试**：前端目前只有类型检查与构建把关，没有浏览器级别的 e2e 套件；界面改动要靠人工在页面上点一遍。
+- **真实厂商冒烟测试不计入全绿口径**：`test/smoke.test.ts` 需要环境变量里提供真实模型 Key 才跑，常规验收不包含它。
 
 ## 🙏 致谢
 
