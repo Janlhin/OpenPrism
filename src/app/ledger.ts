@@ -44,6 +44,18 @@ export interface PlanRecord extends LedgerEventBase {
   /** 执行内容（2026-10-17 计划执行内容存储与AI读取）：自由文本（组数×次数/步骤/要点，≤8000 字）。
    * 修订=追加新版本行，details 随快照走；AI 经 query_ledger what=plan 单查全文，列表只带 hasDetails 标记 */
   details?: string;
+  // ── 任务模型 v2 第 3 片：重复三字段组 + 谱系（docs §4/§5）。随账本落库，投影可全量重建 ──
+  /** 衍生期指回母任务（本期 planId；链上祖先沿用旧 parentId） */
+  parentId?: string;
+  recurEvery?: number;
+  recurUnit?: "day" | "week" | "month";
+  recurMode?: "fixed" | "catchup" | "after_done";
+  recurBase?: "due" | "start" | "done";
+  recurDays?: number;
+  recurMonthdays?: number;
+  recurLunar?: boolean;
+  recurLegal?: boolean;
+  recurUntil?: string;
 }
 
 /** 打卡：认证"计划做了没"（引用 planId，不与流水混同） */
@@ -115,7 +127,7 @@ export function insertLedgerRecord(db: DatabaseSync, uid: string, record: Ledger
       break;
     case "plan":
       db.prepare(
-        "INSERT INTO ledger_entries (uid, seq, kind, ts, source, actor_conv, actor_agent, plan_id, title, scope, due, ndays, times_per_period, plan_goal_id, details) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO ledger_entries (uid, seq, kind, ts, source, actor_conv, actor_agent, plan_id, title, scope, due, ndays, times_per_period, plan_goal_id, details, parent_id, recur_every, recur_unit, recur_mode, recur_base, recur_days, recur_monthdays, recur_lunar, recur_legal, recur_until) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
       ).run(
         uid,
         record.seq,
@@ -132,6 +144,16 @@ export function insertLedgerRecord(db: DatabaseSync, uid: string, record: Ledger
         record.timesPerPeriod ?? null,
         record.goalId ?? null,
         record.details ?? null,
+        record.parentId ?? null,
+        record.recurEvery ?? null,
+        record.recurUnit ?? null,
+        record.recurMode ?? null,
+        record.recurBase ?? null,
+        record.recurDays ?? null,
+        record.recurMonthdays ?? null,
+        record.recurLunar ? 1 : 0,
+        record.recurLegal ? 1 : 0,
+        record.recurUntil ?? null,
       );
       break;
     case "checkin":
@@ -225,6 +247,15 @@ export type LedgerRow = {
   g_next_step: string | null;
   g_status: string | null;
   plan_goal_id: string | null;
+  recur_every: number | null;
+  recur_unit: string | null;
+  recur_mode: string | null;
+  recur_base: string | null;
+  recur_days: number | null;
+  recur_monthdays: number | null;
+  recur_lunar: number | null;
+  recur_legal: number | null;
+  recur_until: string | null;
 };
 
 /** 行 → 记录：与旧 JSON 透传同构（缺省键不出现，fold 层零感知） */
@@ -266,6 +297,16 @@ function rowToRecord(row: LedgerRow): LedgerRecord | null {
         ...(row.times_per_period !== null ? { timesPerPeriod: row.times_per_period } : {}),
         ...(row.plan_goal_id !== null ? { goalId: row.plan_goal_id } : {}),
         ...(row.details !== null ? { details: row.details } : {}),
+        ...(row.parent_id !== null ? { parentId: row.parent_id } : {}),
+        ...(row.recur_every !== null ? { recurEvery: row.recur_every } : {}),
+        ...(row.recur_unit !== null ? { recurUnit: row.recur_unit as PlanRecord["recurUnit"] } : {}),
+        ...(row.recur_mode !== null ? { recurMode: row.recur_mode as PlanRecord["recurMode"] } : {}),
+        ...(row.recur_base !== null ? { recurBase: row.recur_base as PlanRecord["recurBase"] } : {}),
+        ...(row.recur_days !== null ? { recurDays: row.recur_days } : {}),
+        ...(row.recur_monthdays !== null ? { recurMonthdays: row.recur_monthdays } : {}),
+        ...(row.recur_lunar === 1 ? { recurLunar: true } : {}),
+        ...(row.recur_legal === 1 ? { recurLegal: true } : {}),
+        ...(row.recur_until !== null ? { recurUntil: row.recur_until } : {}),
       };
     case "goal":
       return {

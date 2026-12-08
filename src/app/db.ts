@@ -102,6 +102,16 @@ CREATE TABLE IF NOT EXISTS plans (
   sort_key       TEXT,
   habit_times    INTEGER,
   parent_id      TEXT,
+  -- 重复三字段组（第 3 片，docs §4）：recur_* 随账本事件落库，投影可重建；lunar/legal 默认 0（本片不接日历）
+  recur_every    INTEGER,
+  recur_unit     TEXT,
+  recur_mode     TEXT,
+  recur_base     TEXT,
+  recur_days     INTEGER,
+  recur_monthdays INTEGER,
+  recur_lunar    INTEGER NOT NULL DEFAULT 0,
+  recur_legal    INTEGER NOT NULL DEFAULT 0,
+  recur_until    TEXT,
   ledger_seq     INTEGER NOT NULL DEFAULT 0, -- 已折叠到哪条账本 seq（重建水位与对账用）
   created_ts     INTEGER NOT NULL,
   updated_ts     INTEGER NOT NULL,
@@ -114,6 +124,17 @@ CREATE TABLE IF NOT EXISTS plans (
 );
 CREATE INDEX IF NOT EXISTS idx_plans_uid_status ON plans(uid, status);
 CREATE INDEX IF NOT EXISTS idx_plans_uid_parent ON plans(uid, parent_id);
+
+-- 完成记录（第 3 片，docs §5）：完成一个重复任务不许原地推日期——保留当期 + 落完成记录；
+-- 主键 (plan_id, due_date, again)：同一期重复完成第几回，首回 0。
+CREATE TABLE IF NOT EXISTS plan_completions (
+  plan_id   TEXT NOT NULL,
+  due_date  TEXT NOT NULL,
+  again     INTEGER NOT NULL,
+  done_on   TEXT NOT NULL,
+  PRIMARY KEY (plan_id, due_date, again)
+);
+CREATE INDEX IF NOT EXISTS idx_plan_completions_plan_due ON plan_completions(plan_id, due_date);
 
 CREATE TABLE IF NOT EXISTS conversations (
   cid           TEXT PRIMARY KEY,
@@ -616,6 +637,16 @@ export function ensurePlansInvariants(db: DatabaseSync): void {
   const row = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'plans'").get() as
     { sql: string } | undefined;
   if (!row || row.sql.includes("due_time IS NULL OR due_date IS NOT NULL")) return;
+  // 旧表可能还没有第 3 片的 recur 列：先补空列，后面的 INSERT SELECT 才有源可搬（只搬行不重算）
+  ensureColumn(db, "plans", "recur_every", "INTEGER");
+  ensureColumn(db, "plans", "recur_unit", "TEXT");
+  ensureColumn(db, "plans", "recur_mode", "TEXT");
+  ensureColumn(db, "plans", "recur_base", "TEXT");
+  ensureColumn(db, "plans", "recur_days", "INTEGER");
+  ensureColumn(db, "plans", "recur_monthdays", "INTEGER");
+  ensureColumn(db, "plans", "recur_lunar", "INTEGER NOT NULL DEFAULT 0");
+  ensureColumn(db, "plans", "recur_legal", "INTEGER NOT NULL DEFAULT 0");
+  ensureColumn(db, "plans", "recur_until", "TEXT");
   db.exec("BEGIN IMMEDIATE");
   try {
     db.exec(`
@@ -640,6 +671,15 @@ export function ensurePlansInvariants(db: DatabaseSync): void {
       sort_key       TEXT,
       habit_times    INTEGER,
       parent_id      TEXT,
+      recur_every    INTEGER,
+      recur_unit     TEXT,
+      recur_mode     TEXT,
+      recur_base     TEXT,
+      recur_days     INTEGER,
+      recur_monthdays INTEGER,
+      recur_lunar    INTEGER NOT NULL DEFAULT 0,
+      recur_legal    INTEGER NOT NULL DEFAULT 0,
+      recur_until    TEXT,
       ledger_seq     INTEGER NOT NULL DEFAULT 0,
       created_ts     INTEGER NOT NULL,
       updated_ts     INTEGER NOT NULL,
@@ -654,12 +694,16 @@ export function ensurePlansInvariants(db: DatabaseSync): void {
       start_date, start_time, scheduled_date, scheduled_time,
       wait_date, wait_time, due_date, due_time, tz,
       priority, sort_key, habit_times, parent_id,
+      recur_every, recur_unit, recur_mode, recur_base, recur_days, recur_monthdays,
+      recur_lunar, recur_legal, recur_until,
       ledger_seq, created_ts, updated_ts
     ) SELECT
       plan_id, uid, title, details, status, dropped, drop_reason,
       start_date, start_time, scheduled_date, scheduled_time,
       wait_date, wait_time, due_date, due_time, tz,
       priority, sort_key, habit_times, parent_id,
+      recur_every, recur_unit, recur_mode, recur_base, recur_days, recur_monthdays,
+      recur_lunar, recur_legal, recur_until,
       ledger_seq, created_ts, updated_ts
     FROM plans;
     DROP TABLE plans;
@@ -717,11 +761,32 @@ export function openDb(dbPath: string): DatabaseSync {
   ensureColumn(db, "users", "color", "TEXT NOT NULL DEFAULT ''");
   ensureInterestKind(db); // 存量库 kind CHECK 补 interest（重建表，幂等）
   ensureGoalKind(db); // 存量库 kind CHECK 补 goal + goal 列（重建表，幂等，2026-09-28 B1）
+  // 任务模型 v2 第 3 片：plans 投影重复列必须在 ensurePlansInvariants 重建之前补——
+  // 重建的 INSERT SELECT 要把这些列原样搬走；先补列，旧表才有源可搬。
+  ensureColumn(db, "plans", "recur_every", "INTEGER");
+  ensureColumn(db, "plans", "recur_unit", "TEXT");
+  ensureColumn(db, "plans", "recur_mode", "TEXT");
+  ensureColumn(db, "plans", "recur_base", "TEXT");
+  ensureColumn(db, "plans", "recur_days", "INTEGER");
+  ensureColumn(db, "plans", "recur_monthdays", "INTEGER");
+  ensureColumn(db, "plans", "recur_lunar", "INTEGER NOT NULL DEFAULT 0");
+  ensureColumn(db, "plans", "recur_legal", "INTEGER NOT NULL DEFAULT 0");
+  ensureColumn(db, "plans", "recur_until", "TEXT");
   ensurePlansInvariants(db); // 存量库 plans 补三时间 CHECK 不变量（重建表，幂等，2026-12-09 第 2 片）
   // 习惯化 + 任务编辑新列（2026-09-30）：必须在 ensureGoalKind 之后——重建会 DROP 原表，先加的列会被带走
   ensureColumn(db, "ledger_entries", "times_per_period", "INTEGER");
   ensureColumn(db, "tasks", "customized", "INTEGER NOT NULL DEFAULT 0");
   ensureColumn(db, "ledger_entries", "details", "TEXT"); // 计划执行内容（2026-10-17 计划执行内容存储与AI读取）
+  // 任务模型 v2 第 3 片：重复三字段组落账本（投影可重建）；parent_id 复用既有 goal 层级列
+  ensureColumn(db, "ledger_entries", "recur_every", "INTEGER");
+  ensureColumn(db, "ledger_entries", "recur_unit", "TEXT");
+  ensureColumn(db, "ledger_entries", "recur_mode", "TEXT");
+  ensureColumn(db, "ledger_entries", "recur_base", "TEXT");
+  ensureColumn(db, "ledger_entries", "recur_days", "INTEGER");
+  ensureColumn(db, "ledger_entries", "recur_monthdays", "INTEGER");
+  ensureColumn(db, "ledger_entries", "recur_lunar", "INTEGER");
+  ensureColumn(db, "ledger_entries", "recur_legal", "INTEGER");
+  ensureColumn(db, "ledger_entries", "recur_until", "TEXT");
   // 任务微信推送上下文锚（2026-09-30）：空 contextToken 凭空推送 iLink 可拒（ret=-2 prepare failed 实锤），
   // 存最近入站消息的 token 供主动推送复用
   ensureColumn(db, "wechat_binds", "last_context_token", "TEXT");

@@ -44,8 +44,10 @@ const INSERT_SQL = `
     start_date, start_time, scheduled_date, scheduled_time,
     wait_date, wait_time, due_date, due_time, tz,
     priority, sort_key, habit_times, parent_id,
+    recur_every, recur_unit, recur_mode, recur_base, recur_days, recur_monthdays,
+    recur_lunar, recur_legal, recur_until,
     ledger_seq, created_ts, updated_ts
-  ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 `;
 
 // 冲突时只更新投影列：created_ts 保留最早版本（不被修订覆盖）；
@@ -69,6 +71,15 @@ const UPSERT_SQL = `${INSERT_SQL}
     tz = excluded.tz,
     habit_times = excluded.habit_times,
     parent_id = excluded.parent_id,
+    recur_every = excluded.recur_every,
+    recur_unit = excluded.recur_unit,
+    recur_mode = excluded.recur_mode,
+    recur_base = excluded.recur_base,
+    recur_days = excluded.recur_days,
+    recur_monthdays = excluded.recur_monthdays,
+    recur_lunar = excluded.recur_lunar,
+    recur_legal = excluded.recur_legal,
+    recur_until = excluded.recur_until,
     ledger_seq = excluded.ledger_seq,
     updated_ts = excluded.updated_ts
 `;
@@ -96,6 +107,15 @@ function rowParams(uid: string, row: PlanRow): SQLInputValue[] {
     row.sortKey ?? null,
     row.habitTimes ?? null,
     row.parentId ?? null,
+    row.recurEvery ?? null,
+    row.recurUnit ?? null,
+    row.recurMode ?? null,
+    row.recurBase ?? null,
+    row.recurDays ?? null,
+    row.recurMonthdays ?? null,
+    row.recurLunar ? 1 : 0,
+    row.recurLegal ? 1 : 0,
+    row.recurUntil ?? null,
     row.ledgerSeq,
     row.createdTs,
     row.updatedTs,
@@ -134,6 +154,16 @@ function rowFromRecord(uid: string, record: PlanRecord & PlanTimeFields, status:
     ...(record.due !== undefined ? { dueDate: record.due } : {}),
     ...(record.dueDate !== undefined ? { dueDate: record.dueDate } : {}),
     ...(record.dueTime !== undefined ? { dueTime: record.dueTime } : {}),
+    ...(record.parentId !== undefined ? { parentId: record.parentId } : {}),
+    ...(record.recurEvery !== undefined ? { recurEvery: record.recurEvery } : {}),
+    ...(record.recurUnit !== undefined ? { recurUnit: record.recurUnit } : {}),
+    ...(record.recurMode !== undefined ? { recurMode: record.recurMode } : {}),
+    ...(record.recurBase !== undefined ? { recurBase: record.recurBase } : {}),
+    ...(record.recurDays !== undefined ? { recurDays: record.recurDays } : {}),
+    ...(record.recurMonthdays !== undefined ? { recurMonthdays: record.recurMonthdays } : {}),
+    ...(record.recurLunar !== undefined ? { recurLunar: record.recurLunar } : {}),
+    ...(record.recurLegal !== undefined ? { recurLegal: record.recurLegal } : {}),
+    ...(record.recurUntil !== undefined ? { recurUntil: record.recurUntil } : {}),
     ...(habit && record.timesPerPeriod !== undefined ? { habitTimes: record.timesPerPeriod } : {}),
     tz: "Asia/Shanghai",
     ledgerSeq: record.seq,
@@ -171,6 +201,11 @@ function readContext(db: DatabaseSync, deps: PlanStoreDeps): PlanTimeContext {
   return { userTimezone: row?.timezone ?? null, userOffsetMinutes: row?.tz_offset_minutes ?? null };
 }
 
+/** 裸投影行 → upsert（不做账本映射、不做校验；完成流程关闭当期等场景直接刷新投影用） */
+export function upsertPlanRow(deps: { db: DatabaseSync; uid: string }, row: PlanRow): void {
+  deps.db.prepare(UPSERT_SQL).run(...rowParams(deps.uid, row));
+}
+
 /**
  * 单条 plan 事件 → upsert 一行投影（不负责事务，内部不开 BEGIN/COMMIT）。
  * 只写投影列，不碰账本；created_ts 由冲突子句保留最早版本。
@@ -202,7 +237,7 @@ export function upsertPlanFromRecord(
       tz: t.tz,
     };
   }
-  deps.db.prepare(UPSERT_SQL).run(...rowParams(deps.uid, row));
+  upsertPlanRow({ db: deps.db, uid: deps.uid }, row);
 }
 
 /** 读某用户（或全库）账本行并映射为记录；未知 kind 容错跳过（与 Ledger.open 同口径） */
@@ -408,6 +443,16 @@ export function migrateLedgerToPlans(db: DatabaseSync): { upserted: number; skip
       ...(HABIT_SCOPES.has(winner.scope) && winner.timesPerPeriod !== undefined
         ? { habitTimes: winner.timesPerPeriod }
         : {}),
+      ...(winner.parentId !== undefined ? { parentId: winner.parentId } : {}),
+      ...(winner.recurEvery !== undefined ? { recurEvery: winner.recurEvery } : {}),
+      ...(winner.recurUnit !== undefined ? { recurUnit: winner.recurUnit } : {}),
+      ...(winner.recurMode !== undefined ? { recurMode: winner.recurMode } : {}),
+      ...(winner.recurBase !== undefined ? { recurBase: winner.recurBase } : {}),
+      ...(winner.recurDays !== undefined ? { recurDays: winner.recurDays } : {}),
+      ...(winner.recurMonthdays !== undefined ? { recurMonthdays: winner.recurMonthdays } : {}),
+      ...(winner.recurLunar !== undefined ? { recurLunar: winner.recurLunar } : {}),
+      ...(winner.recurLegal !== undefined ? { recurLegal: winner.recurLegal } : {}),
+      ...(winner.recurUntil !== undefined ? { recurUntil: winner.recurUntil } : {}),
       tz: tzLabelFor(tzByUid.get(entry.uid) ?? { timezone: null, tz_offset_minutes: null }),
       ledgerSeq: winner.seq,
       createdTs,

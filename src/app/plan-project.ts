@@ -32,6 +32,16 @@ export interface PlanRow {
   sortKey?: string;
   habitTimes?: number;
   parentId?: string;
+  // ── 第 3 片：重复三字段组（随账本折叠上来，重建前后逐行相等） ──
+  recurEvery?: number;
+  recurUnit?: "day" | "week" | "month";
+  recurMode?: "fixed" | "catchup" | "after_done";
+  recurBase?: "due" | "start" | "done";
+  recurDays?: number;
+  recurMonthdays?: number;
+  recurLunar?: boolean;
+  recurLegal?: boolean;
+  recurUntil?: string;
   /** 已折叠到哪条账本 seq（重建水位与对账用） */
   ledgerSeq: number;
   createdTs: number;
@@ -80,6 +90,16 @@ export function projectPlans(records: LedgerRecord[]): PlanRow[] {
       dropped: 0,
       ...(winner.due !== undefined ? { dueDate: winner.due } : {}),
       ...(habit && winner.timesPerPeriod !== undefined ? { habitTimes: winner.timesPerPeriod } : {}),
+      ...(winner.parentId !== undefined ? { parentId: winner.parentId } : {}),
+      ...(winner.recurEvery !== undefined ? { recurEvery: winner.recurEvery } : {}),
+      ...(winner.recurUnit !== undefined ? { recurUnit: winner.recurUnit } : {}),
+      ...(winner.recurMode !== undefined ? { recurMode: winner.recurMode } : {}),
+      ...(winner.recurBase !== undefined ? { recurBase: winner.recurBase } : {}),
+      ...(winner.recurDays !== undefined ? { recurDays: winner.recurDays } : {}),
+      ...(winner.recurMonthdays !== undefined ? { recurMonthdays: winner.recurMonthdays } : {}),
+      ...(winner.recurLunar !== undefined ? { recurLunar: winner.recurLunar } : {}),
+      ...(winner.recurLegal !== undefined ? { recurLegal: winner.recurLegal } : {}),
+      ...(winner.recurUntil !== undefined ? { recurUntil: winner.recurUntil } : {}),
       tz: "Asia/Shanghai",
       ledgerSeq: winner.seq,
       createdTs: createdTs.get(planId) ?? winner.ts,
