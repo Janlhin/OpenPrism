@@ -747,3 +747,102 @@ export const apiIm = {
   imBindCode: (channel: string) =>
     request<{ code: string; expiresTs: number }>(`/api/im/${channel}/bind-code`, { method: "POST" }),
 };
+
+// ── Git 同步（2026-12-08）：数据仓库本地提交 + 多远端推送 / 拉取 ──
+/** 单个远端的视图（Token 永不回传，只给末四位 tokenLast4） */
+export interface SyncRemoteView {
+  id: string;
+  name: string;
+  url: string;
+  branch: string;
+  authUser: string;
+  tokenLast4: string;
+  enabled: boolean;
+  /** null = 从未跑过；true/false = 最近一次结果 */
+  lastOk: boolean | null;
+  lastTs: number | null;
+  lastError: string | null;
+  /** null = 远端未返回领先/落后计数 */
+  ahead: number | null;
+  behind: number | null;
+  hasUnpushed: boolean;
+}
+
+export interface SyncOverview {
+  enabled: boolean;
+  repoDir: string;
+  branch: string;
+  dirty: boolean;
+  lastSyncTs: number | null;
+  authorName: string;
+  authorEmail: string;
+  remotes: SyncRemoteView[];
+}
+
+export interface SyncRemoteResult {
+  ok: boolean;
+  error?: string;
+}
+
+export interface SyncCommitResult {
+  ok: boolean;
+  noChanges?: boolean;
+  sha?: string;
+  files?: string[];
+}
+
+/** apply 成功后回传的导入条数；失败时只有 ok:false 与 error */
+export interface SyncApplyResult {
+  ok: boolean;
+  error?: string;
+  imported?: {
+    conversations: number;
+    tasks: number;
+    taskRuns: number;
+    memoryItems: number;
+    topics: number;
+  };
+}
+
+export const apiSync = {
+  syncOverview: () => request<SyncOverview>("/api/sync/overview"),
+  saveSyncSettings: (input: {
+    repoDir: string;
+    branch: string;
+    authorName: string;
+    authorEmail: string;
+    enabled: boolean;
+  }) =>
+    request<{
+      enabled?: boolean;
+      repoDir?: string;
+      branch?: string;
+      authorName?: string;
+      authorEmail?: string;
+      updatedTs?: number;
+    }>("/api/sync/settings", { method: "PUT", body: JSON.stringify(input) }),
+  listSyncRemotes: () => request<{ remotes: SyncRemoteView[] }>("/api/sync/remotes"),
+  saveSyncRemote: (input: {
+    id?: string;
+    name: string;
+    url: string;
+    branch?: string;
+    authUser?: string;
+    token?: string;
+    enabled: boolean;
+  }) => request<{ id?: string; ok?: boolean }>("/api/sync/remotes", { method: "POST", body: JSON.stringify(input) }),
+  deleteSyncRemote: (id: string) =>
+    request<{ ok: boolean }>(`/api/sync/remotes/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  testSyncRemote: (id: string) =>
+    request<SyncRemoteResult>(`/api/sync/remotes/${encodeURIComponent(id)}/test`, { method: "POST" }),
+  syncCommit: () => request<SyncCommitResult>("/api/sync/commit", { method: "POST" }),
+  syncPush: (id: string, input: { force?: boolean; confirm?: boolean }) =>
+    request<SyncRemoteResult>(`/api/sync/remotes/${encodeURIComponent(id)}/push`, {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+  syncPull: (input: { remoteId?: string; confirm?: boolean }) =>
+    request<SyncRemoteResult>("/api/sync/pull", { method: "POST", body: JSON.stringify(input) }),
+  syncApply: () =>
+    request<SyncApplyResult>("/api/sync/apply", { method: "POST", body: JSON.stringify({ confirm: true }) }),
+};

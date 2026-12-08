@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { api, api2, type ModelProvider } from "../api";
 import { InfoIcon } from "../icons";
+import { SyncPanel } from "./SyncPanel";
 
 const inputCls =
   "w-full rounded-lg border border-line bg-surface px-3 py-2.5 font-mono text-[15px] text-ink outline-none transition focus:border-accent focus:ring-2 focus:ring-accent3";
@@ -741,6 +742,9 @@ export function Settings() {
           </a>
         </div>
       </div>
+
+      {/* Git 同步（2026-12-08）：概览 / 仓库设置 / 远端 / 一键同步 / 危险动作，独立成件挂在本页 */}
+      <SyncPanel />
 
       <p className="mt-6 text-xs leading-relaxed text-ink3">
         OpenAI 兼容协议（DeepSeek / GLM / Qwen / Moonshot /

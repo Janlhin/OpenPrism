@@ -111,6 +111,8 @@ export interface ServerDeps {
   skillFiles?: SkillFilesIO;
   /** 卸载清理面（镜像 + 包文件）；缺省 = 仅删行 */
   skillUninstall?: { docker: DockerClient; filesRoot: string };
+  /** Git 同步（2026-12-08）：仓库配置/远端/提交/推送/拉取/回灌；缺省 = 未装配（/api/sync/* 404） */
+  sync?: import("./gitsync").GitSync;
   staticDir?: string;
 }
 
@@ -1900,6 +1902,132 @@ async function handle(
         return sendJson(res, 200, { ok: true });
       } catch (error) {
         return sendError(res, 404, String((error as Error).message));
+      }
+    }
+  }
+
+  // ── Git 同步（2026-12-08）：全部登录、按 uid 隔离；overview 不发起任何网络请求 ──
+  if (path.startsWith("/api/sync/")) {
+    if (!deps.sync) return sendError(res, 503, "Git 同步未装配");
+
+    if (method === "GET" && path === "/api/sync/overview") {
+      return sendJson(res, 200, await deps.sync.overview(uid));
+    }
+
+    if (method === "PUT" && path === "/api/sync/settings") {
+      const body = (await readBody(req)) as {
+        repoDir?: string;
+        branch?: string;
+        authorName?: string;
+        authorEmail?: string;
+        enabled?: boolean;
+      };
+      try {
+        const config = await deps.sync.saveSettings(uid, {
+          ...(body.repoDir !== undefined ? { repoDir: String(body.repoDir) } : {}),
+          ...(body.branch !== undefined ? { branch: String(body.branch) } : {}),
+          ...(body.authorName !== undefined ? { authorName: String(body.authorName) } : {}),
+          ...(body.authorEmail !== undefined ? { authorEmail: String(body.authorEmail) } : {}),
+          ...(body.enabled !== undefined ? { enabled: body.enabled === true } : {}),
+        });
+        return sendJson(res, 200, config);
+      } catch (error) {
+        return sendError(res, 400, String((error as Error).message));
+      }
+    }
+
+    if (method === "GET" && path === "/api/sync/remotes") {
+      return sendJson(res, 200, { remotes: deps.sync.listRemotes(uid) });
+    }
+
+    if (method === "POST" && path === "/api/sync/remotes") {
+      const body = (await readBody(req)) as {
+        id?: string;
+        name?: string;
+        url?: string;
+        branch?: string | null;
+        authUser?: string;
+        token?: string;
+        enabled?: boolean;
+      };
+      try {
+        const view = deps.sync.upsertRemote(uid, {
+          ...(body.id !== undefined && body.id !== "" ? { id: String(body.id) } : {}),
+          name: String(body.name ?? ""),
+          url: String(body.url ?? ""),
+          ...(body.branch !== undefined ? { branch: body.branch === null ? null : String(body.branch) } : {}),
+          ...(body.authUser !== undefined ? { authUser: String(body.authUser) } : {}),
+          ...(typeof body.token === "string" ? { token: body.token } : {}),
+          ...(body.enabled !== undefined ? { enabled: body.enabled === true } : {}),
+        });
+        return sendJson(res, 200, { id: view.id, ok: true });
+      } catch (error) {
+        const message = String((error as Error).message);
+        return sendError(res, message.includes("不存在") ? 404 : 400, message);
+      }
+    }
+
+    if (method === "POST" && path === "/api/sync/commit") {
+      try {
+        return sendJson(res, 200, await deps.sync.commit(uid));
+      } catch (error) {
+        return sendError(res, 400, String((error as Error).message));
+      }
+    }
+
+    if (method === "POST" && path === "/api/sync/pull") {
+      const body = (await readBody(req)) as { remoteId?: string; confirm?: boolean };
+      try {
+        const result = await deps.sync.pull(uid, {
+          ...(typeof body.remoteId === "string" && body.remoteId !== "" ? { remoteId: body.remoteId } : {}),
+        });
+        return sendJson(res, 200, result);
+      } catch (error) {
+        const message = String((error as Error).message);
+        return sendError(res, message.includes("不存在") ? 404 : 400, message);
+      }
+    }
+
+    if (method === "POST" && path === "/api/sync/apply") {
+      const body = (await readBody(req)) as { confirm?: boolean };
+      try {
+        return sendJson(res, 200, await deps.sync.apply(uid, body.confirm === true));
+      } catch (error) {
+        return sendError(res, 400, String((error as Error).message));
+      }
+    }
+
+    const remoteMatch = /^\/api\/sync\/remotes\/([^/]+)(\/[^/]*)?$/.exec(path);
+    if (remoteMatch) {
+      const remoteId = decodeURIComponent(remoteMatch[1]!);
+      const sub = remoteMatch[2] ?? "";
+      if (sub === "" && method === "DELETE") {
+        try {
+          deps.sync.removeRemote(uid, remoteId);
+          return sendJson(res, 200, { ok: true });
+        } catch (error) {
+          return sendError(res, 404, String((error as Error).message));
+        }
+      }
+      if (sub === "/test" && method === "POST") {
+        try {
+          return sendJson(res, 200, await deps.sync.testRemote(uid, remoteId));
+        } catch (error) {
+          return sendError(res, 404, String((error as Error).message));
+        }
+      }
+      if (sub === "/push" && method === "POST") {
+        const body = (await readBody(req)) as { force?: boolean; confirm?: boolean };
+        try {
+          const result = await deps.sync.pushRemote(uid, remoteId, {
+            force: body.force === true,
+            confirm: body.confirm === true,
+          });
+          return sendJson(res, 200, result);
+        } catch (error) {
+          const message = String((error as Error).message);
+          return sendError(res, message.includes("不存在") ? 404 : 400, message);
+        }
       }
     }
   }

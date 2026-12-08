@@ -346,6 +346,36 @@ CREATE TABLE IF NOT EXISTS widgets (
 );
 CREATE INDEX IF NOT EXISTS idx_widgets_uid ON widgets(uid, sort);
 
+-- Git 同步（2026-12-08）：每用户一份仓库配置 + 若干远端。token 主密钥加密落 token_sealed，
+-- 读接口只回末四位 token_last4；last_error 落库前截断（≤300 字符）。
+CREATE TABLE IF NOT EXISTS sync_configs (
+  uid           TEXT PRIMARY KEY,
+  repo_dir      TEXT NOT NULL DEFAULT '',
+  branch        TEXT NOT NULL DEFAULT 'main',
+  author_name   TEXT NOT NULL DEFAULT '',
+  author_email TEXT NOT NULL DEFAULT '',
+  enabled       INTEGER NOT NULL DEFAULT 0,
+  updated_ts    INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS sync_remotes (
+  id            TEXT PRIMARY KEY,
+  uid           TEXT NOT NULL,
+  name          TEXT NOT NULL,
+  url           TEXT NOT NULL,
+  branch        TEXT,
+  auth_user     TEXT NOT NULL DEFAULT '',
+  token_sealed  TEXT,
+  token_last4   TEXT NOT NULL DEFAULT '',
+  enabled       INTEGER NOT NULL DEFAULT 1,
+  sort          INTEGER NOT NULL DEFAULT 0,
+  last_ok       INTEGER,
+  last_ts       INTEGER,
+  last_error    TEXT,
+  created_ts    INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_sync_remotes_uid ON sync_remotes(uid, sort);
+
 CREATE TABLE IF NOT EXISTS meta (
   key   TEXT PRIMARY KEY,
   value TEXT NOT NULL

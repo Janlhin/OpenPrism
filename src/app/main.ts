@@ -32,6 +32,7 @@ import { DiscordChannel } from "./im/discord";
 import { WhatsAppChannel } from "./im/whatsapp";
 import { createImRegistry } from "./im/registry";
 import { WidgetStore } from "./widgets";
+import { GitSync } from "./gitsync";
 import { createAppServer } from "./server";
 import { createOpenAICompatAdapter, type LlmAdapter } from "../harness/index";
 import { gatewayExtraHeaders, timeoutSignal, MODEL_TEST_TIMEOUT_MS } from "./provider-gateways";
@@ -104,6 +105,14 @@ async function main(): Promise<void> {
   const tasks = new TaskStore({ db, now: () => Date.now(), randomUUID: () => nodeEnv.randomUUID() });
   // 今天页自定义卡片（2026-10-12 工作台化一期）：会话装配（Agent 工具）与 REST CRUD 共用同一实例
   const widgets = new WidgetStore(db, { now: () => Date.now(), randomUUID: () => nodeEnv.randomUUID() });
+  // Git 同步（2026-12-08）：数据导出到独立 git 工作树，提交/推送/拉取/回灌；runner 用真 execFile
+  const sync = new GitSync({
+    db,
+    masterKey,
+    now: () => Date.now(),
+    randomUUID: () => nodeEnv.randomUUID(),
+    dataRoot,
+  });
   // 旧 L2/槽数据一次性迁移（幂等）；水位线初始化 = 现状（历史不重喂，见 Spec §6.4）
   migrateLegacyMemory(db, { now: () => Date.now(), randomUUID: () => nodeEnv.randomUUID() });
   // 遗留七表收尾删除（2026-10-01，schema v2）：必须在上面两个吸收迁移之后——老库先搬数据再删表
@@ -382,6 +391,7 @@ async function main(): Promise<void> {
     notifications,
     taskRunner,
     widgets,
+    sync, // Git 同步（2026-12-08）：/api/sync/* 仓库配置与远端动作
     wechat, // 微信桥（2026-09-27）：IM 绑定路由
     im, // 通道注册表（2026-12-06）：/api/im/* 统一面
     qq, // QQ 通道（2026-12-06）：凭证与绑定码
