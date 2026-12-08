@@ -33,6 +33,7 @@ import { WhatsAppChannel } from "./im/whatsapp";
 import { createImRegistry } from "./im/registry";
 import { WidgetStore } from "./widgets";
 import { GitSync } from "./gitsync";
+import { RtcEngine } from "./rtc/engine";
 import { createAppServer } from "./server";
 import { createOpenAICompatAdapter, type LlmAdapter } from "../harness/index";
 import { gatewayExtraHeaders, timeoutSignal, MODEL_TEST_TIMEOUT_MS } from "./provider-gateways";
@@ -112,6 +113,14 @@ async function main(): Promise<void> {
     now: () => Date.now(),
     randomUUID: () => nodeEnv.randomUUID(),
     dataRoot,
+  });
+  // RTC 内核（2026-12-09）：rollover + plan 编排；shadow 模式不投递，开关读 meta.rtc_mode
+  const rtc = new RtcEngine({
+    db,
+    now: () => Date.now(),
+    randomUUID: () => nodeEnv.randomUUID(),
+    uids: () => [...users.values()].map((u) => u.uid),
+    logger: (line) => process.stdout.write(`${line}\n`),
   });
   // 旧 L2/槽数据一次性迁移（幂等）；水位线初始化 = 现状（历史不重喂，见 Spec §6.4）
   migrateLegacyMemory(db, { now: () => Date.now(), randomUUID: () => nodeEnv.randomUUID() });
@@ -392,6 +401,7 @@ async function main(): Promise<void> {
     taskRunner,
     widgets,
     sync, // Git 同步（2026-12-08）：/api/sync/* 仓库配置与远端动作
+    rtc, // RTC 内核（2026-12-09）：/api/rtc/* 只读总览与预演
     wechat, // 微信桥（2026-09-27）：IM 绑定路由
     im, // 通道注册表（2026-12-06）：/api/im/* 统一面
     qq, // QQ 通道（2026-12-06）：凭证与绑定码
@@ -414,6 +424,18 @@ async function main(): Promise<void> {
 `),
   });
   scheduler.start();
+  // RTC 调度（2026-12-09）：60s 一轮；首轮不等间隔直接跑一次，跨日收口/当日 plan 即时生效
+  const RTC_TICK_MS = 60 * 1000;
+  const rtcTimer = setInterval(() => {
+    void rtc
+      .tick()
+      .catch((error) => process.stdout.write(`[openprism] rtc tick failed: ${String((error as Error).message)}\n`));
+  }, RTC_TICK_MS);
+  void rtc
+    .tick()
+    .catch((error) =>
+      process.stdout.write(`[openprism] rtc startup tick failed: ${String((error as Error).message)}\n`),
+    );
   // 回合超时看护（2026-11-10 Watchdog 前半）：独立 30s 定时器扫「连续运行超过阈值」的会话 →
   // abort 收尾 + 站内通知（阈值解析见 conversations 装配处，经 deps.turnDeadlineMs 注入）
   const TURN_WATCH_CHECK_MS = 30 * 1000;
@@ -467,6 +489,7 @@ async function main(): Promise<void> {
     clearInterval(extractTimer);
     clearInterval(nightlyTimer);
     clearInterval(turnWatchTimer);
+    clearInterval(rtcTimer);
     server.close(() => process.exit(0));
   });
 

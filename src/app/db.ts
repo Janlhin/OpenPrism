@@ -392,6 +392,65 @@ CREATE TABLE IF NOT EXISTS conversation_blobs (
   data       BLOB NOT NULL,
   created_ts INTEGER NOT NULL
 );
+
+-- RTC 内核（2026-12-09，spec §4.2）：时刻表 / 当日窗口 / 只追加事件流。
+-- timezone 存 IANA 名（跟随 DST）；tz_offset 仅作旧固定偏移回退，不作主口径。
+CREATE TABLE IF NOT EXISTS rtc_routines (
+  id            TEXT PRIMARY KEY,
+  uid           TEXT NOT NULL,
+  title         TEXT NOT NULL,
+  instruction   TEXT,
+  timezone      TEXT,
+  tz_offset     INTEGER NOT NULL DEFAULT 0,
+  date_types    TEXT,
+  alarm_windows TEXT,
+  weekend_alarms TEXT,
+  holiday_alarms TEXT,
+  skip_dates    TEXT,
+  disabled      INTEGER NOT NULL DEFAULT 0,
+  deliver_mode  TEXT NOT NULL DEFAULT 'deterministic' CHECK (deliver_mode IN ('deterministic','narration')),
+  channel       TEXT NOT NULL DEFAULT 'inapp',
+  enabled       INTEGER NOT NULL DEFAULT 1,
+  created_ts    INTEGER NOT NULL,
+  updated_ts    INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_rtc_routines_uid ON rtc_routines(uid);
+
+CREATE TABLE IF NOT EXISTS rtc_windows (
+  id            TEXT PRIMARY KEY,
+  uid           TEXT NOT NULL,
+  routine_id    TEXT NOT NULL,
+  plan_date     TEXT NOT NULL,
+  label         TEXT NOT NULL,
+  start_ts      INTEGER NOT NULL,
+  end_ts        INTEGER NOT NULL,
+  every_minutes INTEGER NOT NULL,
+  expect_fires  INTEGER NOT NULL,
+  state         TEXT NOT NULL CHECK (state IN ('pending','ringing','acked','delivered','missed','skipped','cancelled')),
+  fire_count    INTEGER NOT NULL DEFAULT 0,
+  acked_ts      INTEGER,
+  missed_reason TEXT,
+  anchor_msg_id TEXT,
+  next_due_ts   INTEGER,
+  created_ts    INTEGER NOT NULL,
+  updated_ts    INTEGER NOT NULL
+);
+-- 幂等双保险之一：同一用户同一时刻表同一天同一 label 只允许一行
+CREATE UNIQUE INDEX IF NOT EXISTS idx_rtc_windows_key ON rtc_windows(uid, routine_id, plan_date, label);
+-- tick 只按 next_due_ts 扫描在飞窗口（D2）
+CREATE INDEX IF NOT EXISTS idx_rtc_windows_due ON rtc_windows(uid, next_due_ts, state);
+
+-- 事件流只追加（D5）：代码层唯一写入入口是 rtc/events.ts 的 appendEvent；测试源码守护禁止 UPDATE/DELETE。
+CREATE TABLE IF NOT EXISTS rtc_events (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  uid         TEXT NOT NULL,
+  routine_id  TEXT,
+  window_id   TEXT,
+  action      TEXT NOT NULL,
+  payload_json TEXT,
+  ts          INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_rtc_events_uid_ts ON rtc_events(uid, ts)
 `;
 
 /** 存量库补列（CREATE TABLE IF NOT EXISTS 不会给已存在的表加列） */

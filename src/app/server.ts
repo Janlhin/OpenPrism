@@ -113,6 +113,8 @@ export interface ServerDeps {
   skillUninstall?: { docker: DockerClient; filesRoot: string };
   /** Git 同步（2026-12-08）：仓库配置/远端/提交/推送/拉取/回灌；缺省 = 未装配（/api/sync/* 404） */
   sync?: import("./gitsync").GitSync;
+  /** RTC 内核（2026-12-09）：只读总览/预演；缺省 = 未装配（/api/rtc/* 404） */
+  rtc?: import("./rtc/engine").RtcEngine;
   staticDir?: string;
 }
 
@@ -2039,6 +2041,20 @@ async function handle(
           return sendError(res, message.includes("不存在") ? 404 : 400, message);
         }
       }
+    }
+  }
+
+  // ── RTC 内核（2026-12-09）：全部登录、按 uid 隔离；本片只暴露只读总览与预演，无写入 API ──
+  if (path.startsWith("/api/rtc/")) {
+    if (!deps.rtc) return sendError(res, 404, "RTC 内核未装配");
+
+    if (method === "GET" && path === "/api/rtc/overview") {
+      return sendJson(res, 200, deps.rtc.overview(uid));
+    }
+
+    if (method === "GET" && path === "/api/rtc/simulate") {
+      const date = url.searchParams.get("date") ?? undefined;
+      return sendJson(res, 200, deps.rtc.simulate(uid, date));
     }
   }
 
