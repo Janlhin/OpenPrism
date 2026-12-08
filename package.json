@@ -3,6 +3,9 @@
   "version": "0.2.0",
   "private": true,
   "type": "module",
+  "bin": {
+    "openprism": "scripts/openprism.mjs"
+  },
   "packageManager": "pnpm@12.26.0",
   "description": "OpenPrism harness：完整复刻 dsh harness 能力的纯 TypeScript 库（机制照抄，架构不抄）",
   "scripts": {
@@ -17,7 +20,8 @@
     "prepare": "husky",
     "dev:server": "tsx watch src/app/main.ts",
     "dev:web": "pnpm --dir web dev",
-    "start": "tsx src/app/main.ts"
+    "start": "tsx src/app/main.ts",
+    "openprism": "tsx src/app/cli.ts"
   },
   "lint-staged": {
     "*.{ts,tsx}": [
