@@ -244,10 +244,15 @@ export const api = {
     request<{ seq: number }>("/api/flows", { method: "POST", body: JSON.stringify(input) }),
   voidRecord: (seq: number) => request<{ ok: boolean }>("/api/void", { method: "POST", body: JSON.stringify({ seq }) }),
   checkin: (planId: string, done = true, date?: string) =>
-    request<{ ok: boolean }>("/api/checkin", {
+    request<{ ok: boolean; ts?: number; seq?: number }>("/api/checkin", {
       method: "POST",
       body: JSON.stringify({ planId, done, ...(date !== undefined ? { date } : {}) }),
     }),
+
+  // ── 计划（2026-09-30 目标层级下线）：原先 UI 没有建计划入口，创建走对话。
+  //  2026-12-08 补回一层薄入口：任务流的快速添加（标题 + 回车），与对话同一账本、同一个 POST /api/plans ──
+  createPlan: (input: { title: string; scope: string; due?: string; timesPerPeriod?: number }) =>
+    request<{ planId: string; ts: number }>("/api/plans", { method: "POST", body: JSON.stringify(input) }),
 
   // ── 计划（2026-09-30 目标层级下线）：UI 建计划入口随 Plans 页移除，创建走对话（agent 工具，同一账本） ──
   /** UI 修订计划（2026-09-29）：与 update_plan 工具同源（mergePlanUpdate）——追加新版本+void 旧记录，planId 稳定。

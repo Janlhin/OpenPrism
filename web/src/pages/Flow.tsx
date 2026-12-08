@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { api, type TodayPlanView, type TodayView } from "../api";
 import { daysTo, dueLabel, isTimed, PlanRow, toneClass } from "./PlanRow";
 
@@ -38,6 +38,43 @@ function bandsOf(plans: TodayPlanView[], date: string): Band[] {
 export function FlowBoard({ view, reload }: { view: TodayView; reload: () => void | Promise<void> }) {
   const [showDone, setShowDone] = useState(false);
   const [pending, setPending] = useState<string | null>(null);
+  const [draft, setDraft] = useState("");
+  const [adding, setAdding] = useState(false);
+  // 打卡后弹一条可撤销的提示：误点一下不至于留下错账（6 秒后自己消失）
+  const [toast, setToast] = useState<{ title: string; seq?: number } | null>(null);
+
+  useEffect(() => {
+    if (toast === null) return;
+    const timer = setTimeout(() => setToast(null), 6000);
+    return () => clearTimeout(timer);
+  }, [toast]);
+
+  const quickAdd = async () => {
+    const title = draft.trim();
+    if (title === "" || adding) return;
+    setAdding(true);
+    try {
+      // 建到「今天」：截止日 = 当天，所以它带时间、进四段分组，不会被当成打卡的重复项
+      await api.createPlan({ title, scope: "deadline", due: view.date });
+      setDraft("");
+      await reload();
+    } catch (e) {
+      window.alert(String((e as Error).message));
+    } finally {
+      setAdding(false);
+    }
+  };
+
+  const undo = async () => {
+    if (toast?.seq === undefined) return setToast(null);
+    try {
+      await api.voidRecord(toast.seq);
+    } catch (e) {
+      window.alert(String((e as Error).message));
+    }
+    setToast(null);
+    await reload();
+  };
 
   const live = view.plans.filter((p) => !p.done);
   const timed = live.filter(isTimed);
@@ -46,6 +83,10 @@ export function FlowBoard({ view, reload }: { view: TodayView; reload: () => voi
   const list = bandsOf(timed, view.date);
   const next = [...(list.find((b) => b.key === "overdue")?.items ?? []), ...(list.find((b) => b.key === "today")?.items ?? [])][0];
   const nextDue = next !== undefined ? dueLabel(next, view.date) : undefined;
+  // 「现在做」那一张就是列表里的这一条，提到上面强调一次即可——两处都列会让人以为有两件事
+  const bands = next === undefined
+    ? list
+    : list.map((band) => ({ ...band, items: band.items.filter((p) => p.planId !== next.planId) })).filter((band) => band.items.length > 0);
 
   // 现在做那一条只可能是 deadline 型（bandsOf 只喂 timed），直接打卡即可
   const finishNext = async (planId: string) => {
@@ -60,10 +101,36 @@ export function FlowBoard({ view, reload }: { view: TodayView; reload: () => voi
     setPending(null);
   };
 
-  const row = (plan: TodayPlanView) => <PlanRow key={plan.planId} plan={plan} viewDate={view.date} onChanged={reload} />;
+  const row = (plan: TodayPlanView) => (
+    <PlanRow key={plan.planId} plan={plan} viewDate={view.date} onChanged={reload} onChecked={(title, seq) => setToast({ title, seq })} />
+  );
 
   return (
     <>
+      {/* 快速添加：一行、回车就落账（与对话同一个账本；想带截止日就建完再点行尾「编辑」） */}
+      <form
+        className="mb-4 flex items-center gap-2"
+        onSubmit={(e) => {
+          e.preventDefault();
+          void quickAdd();
+        }}
+      >
+        <input
+          className="min-w-0 flex-1 rounded-lg border border-line bg-surface px-3 py-2 text-[15px] text-ink outline-none transition placeholder:text-ink3 focus:border-accent"
+          placeholder="记一件今天要做的事，回车就建好"
+          value={draft}
+          onChange={(e) => setDraft(e.target.value)}
+          disabled={adding}
+        />
+        <button
+          type="submit"
+          className="shrink-0 rounded-lg border border-line px-3 py-2 text-xs text-ink2 transition hover:bg-surface disabled:opacity-50"
+          disabled={adding || draft.trim() === ""}
+        >
+          添加
+        </button>
+      </form>
+
       {/* 下一件事只从"有时间"的那一类里挑：习惯没有该做的时候，不该抢这个位置 */}
       {next !== undefined ? (
         <div className="mb-5 rounded-2xl border border-line bg-surface p-4">
@@ -92,7 +159,7 @@ export function FlowBoard({ view, reload }: { view: TodayView; reload: () => voi
         </div>
       )}
 
-      {list.map((band) => (
+      {bands.map((band) => (
         <section key={band.key} className="mb-5">
           <div
             className={`mb-2 flex items-center justify-between px-1 text-[13px] font-semibold ${
@@ -129,6 +196,16 @@ export function FlowBoard({ view, reload }: { view: TodayView; reload: () => voi
           </button>
           {showDone && <div className="nt-group">{done.map(row)}</div>}
         </section>
+      )}
+
+      {/* 打卡回执：可撤销，6 秒后自己消失 */}
+      {toast !== null && (
+        <div className="fixed bottom-5 left-1/2 z-30 flex -translate-x-1/2 items-center gap-3 rounded-full border border-line bg-surface px-4 py-2 text-[13px] shadow-lg">
+          <span className="max-w-[16rem] truncate text-ink2">「{toast.title}」已完成</span>
+          <button className="shrink-0 font-medium text-accent" onClick={() => void undo()}>
+            撤销
+          </button>
+        </div>
       )}
     </>
   );

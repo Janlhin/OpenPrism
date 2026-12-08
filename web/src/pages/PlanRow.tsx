@@ -50,7 +50,18 @@ const field = "min-w-0 rounded-lg border border-line bg-surface px-2.5 py-1.5 te
  * 唯一的计划行：勾在左；第一行只有标题，第二行只承载一种信息（时间或次数），
  * 行内操作（补卡/详情/编辑/跳过）压成第二行右侧的小字，不跟勾和时间抢位置。
  */
-export function PlanRow({ plan, viewDate, onChanged }: { plan: TodayPlanView; viewDate: string; onChanged: () => void | Promise<void> }) {
+export function PlanRow({
+  plan,
+  viewDate,
+  onChanged,
+  onChecked,
+}: {
+  plan: TodayPlanView;
+  viewDate: string;
+  onChanged: () => void | Promise<void>;
+  /** 打完卡回调：把刚落的这一条交给页面弹"撤销"（不然误点只能重新去找） */
+  onChecked?: (title: string, seq: number | undefined) => void;
+}) {
   const state = plan.state ?? (plan.done ? "done" : "todo");
   const undoable = plan.done && (plan.doneSeqs ?? []).length > 0;
   const [editing, setEditing] = useState(false);
@@ -189,7 +200,8 @@ export function PlanRow({ plan, viewDate, onChanged }: { plan: TodayPlanView; vi
               for (const seq of seqs) await api.voidRecord(seq);
             } else {
               setOptimisticDone(true);
-              await api.checkin(plan.planId, true);
+              const res = await api.checkin(plan.planId, true);
+              onChecked?.(plan.title, res.seq);
             }
             await onChanged();
           } catch (e) {

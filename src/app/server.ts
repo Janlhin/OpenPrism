@@ -1453,7 +1453,8 @@ async function handle(deps: ServerDeps, req: IncomingMessage, res: ServerRespons
       at,
       done: body.done ?? true,
     });
-    return sendJson(res, 200, { ok: true, ts: record.ts });
+    // seq 回给前端：打完卡的"撤销"靠它作废这一条
+    return sendJson(res, 200, { ok: true, ts: record.ts, seq: record.seq });
   }
 
   if (method === "POST" && path === "/api/plans") {
