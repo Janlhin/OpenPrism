@@ -231,7 +231,7 @@ export function classifyGitError(raw: string, phase: GitErrorPhase): ClassifiedE
   const text = raw;
   // 1. 非快进被拒（最具体，优先于写权限/认证等其它匹配）
   if (/!\s*\[rejected\]|non-fast-forward|fetch first|Updates were rejected/i.test(text)) {
-    return { kind: "rejected", message: "远端有本机没有的提交（非快进），需要先拉取，或确认后强制推送" };
+    return { kind: "rejected", message: "远端有本机没有的提交，需要先拉取，或确认后强制推送" };
   }
   const is403 = /\b403\b/.test(text);
   const mentionsHf = /huggingface|hf\.co/i.test(text);
@@ -241,7 +241,7 @@ export function classifyGitError(raw: string, phase: GitErrorPhase): ClassifiedE
     (is403 && mentionsHf) ||
     (/permission denied/i.test(text) && /write|push|deploy/i.test(text))
   ) {
-    return { kind: "write", message: "无写权限：token 缺少写权限（HF 需要 write token）" };
+    return { kind: "write", message: "token 缺少写权限（HF 需要 write token）" };
   }
   // 3. 认证失败
   if (
@@ -249,15 +249,15 @@ export function classifyGitError(raw: string, phase: GitErrorPhase): ClassifiedE
       text,
     )
   ) {
-    return { kind: "auth", message: "认证失败：用户名或 token 无效或已过期" };
+    return { kind: "auth", message: "用户名或 token 无效，或已过期" };
   }
   // 4. 仓库不存在
   if (/repository not found|project not found|HTTP 404|does not exist|not found/i.test(text)) {
-    return { kind: "notfound", message: "仓库不存在：核对 URL 与命名空间" };
+    return { kind: "notfound", message: "核对 URL 与命名空间是否正确" };
   }
   // 5. 网络连不上
   if (/could not resolve host|connection refused|timed out|failed to connect|unable to access/i.test(text)) {
-    return { kind: "network", message: "连不上远端：检查网络或代理" };
+    return { kind: "network", message: "检查网络或代理" };
   }
   return { kind: "other", message: redactSecrets(text, []) };
 }
@@ -573,7 +573,6 @@ export class GitSync {
       schema: 1,
       uid,
       userName: "",
-      exportedAt: 0,
       counts: { conversations: 0, tasks: 0, taskRuns: 0, memoryItems: 0, topics: 0 },
     });
   }
@@ -838,12 +837,11 @@ export class GitSync {
       memoryItems: memoryItems.length,
       topics: topics.length,
     };
-    // 导出时刻只出现在这份清单里，其他文件不带时间噪音
+    // 清单不记导出时刻：时间戳由 git 提交时间承担，避免每次导出都产生无意义 diff
     await this.writeJson(join(dir, "openprism-sync.json"), {
       schema: 1,
       uid,
       userName: user?.username ?? "",
-      exportedAt: this.deps.now(),
       counts,
     });
     return { counts };

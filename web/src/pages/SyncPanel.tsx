@@ -64,6 +64,11 @@ const PUSH_REASON_LABEL: Record<SyncPushReason, string> = {
   other: "其他失败",
 };
 
+/** reason → 展示文案：other（前置校验类）直接出 message，其余五类带「类别词：」前缀 */
+function reasonText(reason: SyncPushReason, message: string): string {
+  return reason === "other" ? message : `${PUSH_REASON_LABEL[reason]}：${message}`;
+}
+
 const COMMIT_REASON_LABEL: Record<SyncCommitReason, string> = {
   "commit-failed": "提交失败",
   "git-missing": "本机未安装 Git",
@@ -248,18 +253,16 @@ export function SyncPanel() {
     setRemoteMsg(null);
     try {
       const res = await apiSync.testSyncRemote(r.id);
+      const reason = res.reason ?? "other";
       setRemoteMsg(
         res.ok
           ? { ok: true, text: `${r.name} 连接成功` }
-          : {
-              ok: false,
-              text: `${r.name} ${PUSH_REASON_LABEL[res.reason ?? "other"]}：${clip(res.error)}`,
-            },
+          : { ok: false, text: `${r.name} ${reasonText(reason, clip(res.error))}` },
       );
     } catch (e) {
       setRemoteMsg({
         ok: false,
-        text: `${r.name} ${PUSH_REASON_LABEL.other}：${clip((e as Error).message)}`,
+        text: `${r.name} ${reasonText("other", clip((e as Error).message))}`,
       });
     } finally {
       setTestingId(null);
@@ -415,18 +418,23 @@ export function SyncPanel() {
 
   const pushStateOf = (id: string): PushStateEntry | undefined => pushStates[id];
 
-  // 汇总按类计数：成功 / 被拒（非快进）/ 其他失败，不合并成一句「同步失败」
+  // 汇总按具体类别计数：成功 / 被拒 / 认证失败 / 仓库不存在 / 无写权限 / 连不上 / 其他失败，0 的类别不写
   const pushOkCount = enabledRemotes.filter((r) => pushStates[r.id]?.state === "ok").length;
-  const pushFailed = enabledRemotes.filter((r) => pushStates[r.id]?.state === "fail");
-  const rejectedCount = pushFailed.filter((r) => pushStates[r.id]?.reason === "rejected").length;
-  const otherFailCount = pushFailed.length - rejectedCount;
-  const pushSummary = [
-    pushOkCount > 0 ? `${pushOkCount} 个远端成功` : "",
-    rejectedCount > 0 ? `${rejectedCount} 个被拒（非快进）` : "",
-    otherFailCount > 0 ? `${otherFailCount} 个失败` : "",
-  ]
-    .filter(Boolean)
-    .join(" / ");
+  const failByReason = new Map<SyncPushReason, number>();
+  for (const r of enabledRemotes) {
+    const s = pushStates[r.id];
+    if (s?.state !== "fail") continue;
+    const reason = s.reason ?? "other";
+    failByReason.set(reason, (failByReason.get(reason) ?? 0) + 1);
+  }
+  const SUMMARY_ORDER: SyncPushReason[] = ["rejected", "auth", "notfound", "write", "network", "other"];
+  const summaryParts: string[] = [];
+  if (pushOkCount > 0) summaryParts.push(`${pushOkCount} 个成功`);
+  for (const reason of SUMMARY_ORDER) {
+    const n = failByReason.get(reason) ?? 0;
+    if (n > 0) summaryParts.push(`${n} 个${PUSH_REASON_LABEL[reason]}`);
+  }
+  const pushSummary = summaryParts.join(" · ");
 
   return (
     <section className="mt-6 space-y-4">
@@ -874,7 +882,7 @@ export function SyncPanel() {
                     )}
                     {s?.state === "fail" && s.reason !== "rejected" && (
                       <span className="text-warm">
-                        {r.name} · {PUSH_REASON_LABEL[s.reason ?? "other"]}：{s.error ?? "未知错误"}
+                        {r.name} · {reasonText(s.reason ?? "other", s.error ?? "未知错误")}
                       </span>
                     )}
                   </div>

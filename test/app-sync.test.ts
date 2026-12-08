@@ -290,7 +290,7 @@ describe("fake runner：git 参数走数组、认证走 extraHeader", () => {
 });
 
 describe("导出幂等", () => {
-  it("同一份数据导出两次，除清单外所有文件字节一致；清单 counts 一致、无时间噪音", async () => {
+  it("同一份数据导出两次，所有文件（含清单）字节一致；清单不含导出时刻", async () => {
     const sync = makeSync();
     const dirA = join(root, "a");
     const dirB = join(root, "b");
@@ -316,17 +316,20 @@ describe("导出幂等", () => {
     const filesB = await walk(dirB);
     expect([...filesA.keys()].sort()).toEqual([...filesB.keys()].sort());
     for (const key of filesA.keys()) {
-      if (key === "openprism-sync.json") continue; // 只有清单允许带导出时刻
       expect(filesB.get(key)!.equals(filesA.get(key)!), key).toBe(true);
     }
     const metaA = JSON.parse(await readFile(join(dirA, "openprism-sync.json"), "utf8")) as {
       counts: Record<string, number>;
+      exportedAt?: number;
     };
     const metaB = JSON.parse(await readFile(join(dirB, "openprism-sync.json"), "utf8")) as {
       counts: Record<string, number>;
+      exportedAt?: number;
     };
     expect(metaA.counts).toEqual(metaB.counts);
     expect(metaA.counts).toEqual({ conversations: 1, tasks: 1, taskRuns: 1, memoryItems: 1, topics: 1 });
+    expect(metaA.exportedAt).toBeUndefined();
+    expect(metaB.exportedAt).toBeUndefined();
 
     // 设置文件绝不落凭据
     const settings = await readFile(join(dirA, "settings", "settings.json"), "utf8");
@@ -416,11 +419,11 @@ describe("预置三条占位（幂等）", () => {
 
 describe("classifyGitError 错误归类", () => {
   const cases: [string, GitErrorKind, string][] = [
-    ["! [rejected] main:non-fast-forward", "rejected", "非快进"],
-    ["remote: 403 Forbidden", "write", "写权限"],
-    ["Authentication failed", "auth", "认证失败"],
-    ["Repository not found", "notfound", "仓库不存在"],
-    ["Could not resolve host: github.com", "network", "连不上远端"],
+    ["! [rejected] main:non-fast-forward", "rejected", "先拉取"],
+    ["remote: 403 Forbidden", "write", "缺少写权限"],
+    ["Authentication failed", "auth", "用户名或 token 无效"],
+    ["Repository not found", "notfound", "核对 URL 与命名空间"],
+    ["Could not resolve host: github.com", "network", "检查网络或代理"],
     ["some unrelated git hiccup", "other", ""],
   ];
   for (const [raw, kind, snippet] of cases) {
