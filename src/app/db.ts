@@ -6,6 +6,7 @@ import { createHash } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
+import { migrateLedgerToPlans } from "./plan-store";
 
 // 2（2026-10-01）：删遗留七表（L1/L2/L3 旧记忆六表 + model_config），存量库由 dropLegacyTables 收尾
 export const SCHEMA_VERSION = 2;
@@ -75,6 +76,37 @@ CREATE TABLE IF NOT EXISTS ledger_entries (
 );
 CREATE INDEX IF NOT EXISTS idx_ledger_kind_time ON ledger_entries(uid, kind, time);
 CREATE INDEX IF NOT EXISTS idx_ledger_category ON ledger_entries(uid, category, time);
+
+-- plans 投影表（任务模型 v2 第 1 片，docs/design/task-model.md §1）：ledger_entries 的当前态只读投影，
+-- 每个 plan_id 一行；只能由账本派生（写 plan 事件时同事务 upsert；投影丢了可从账本全量重建）。
+-- 本片只落骨架：priority/sort_key 列先建着、不写逻辑（第 4 片）；recur 列与 plan_completions 留第 3 片。
+CREATE TABLE IF NOT EXISTS plans (
+  plan_id        TEXT PRIMARY KEY,
+  uid            TEXT NOT NULL,
+  title          TEXT NOT NULL,
+  details        TEXT,
+  status         TEXT NOT NULL CHECK (status IN ('todo','in_progress','testing','done')),
+  dropped        INTEGER NOT NULL DEFAULT 0,
+  drop_reason    TEXT,
+  start_date     TEXT,      -- YYYY-MM-DD
+  start_time     TEXT,      -- HH:mm，只有有 start_date 时才允许（第 2 片做校验）
+  scheduled_date TEXT,
+  scheduled_time TEXT,
+  wait_date      TEXT,
+  wait_time      TEXT,
+  due_date       TEXT,
+  due_time       TEXT,
+  tz             TEXT NOT NULL DEFAULT 'Asia/Shanghai', -- IANA 名；第 2 片做完整校验与用户档案回退
+  priority       TEXT CHECK (priority IS NULL OR priority IN ('critical','high','medium','low')),
+  sort_key       TEXT,
+  habit_times    INTEGER,
+  parent_id      TEXT,
+  ledger_seq     INTEGER NOT NULL DEFAULT 0, -- 已折叠到哪条账本 seq（重建水位与对账用）
+  created_ts     INTEGER NOT NULL,
+  updated_ts     INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_plans_uid_status ON plans(uid, status);
+CREATE INDEX IF NOT EXISTS idx_plans_uid_parent ON plans(uid, parent_id);
 
 CREATE TABLE IF NOT EXISTS conversations (
   cid           TEXT PRIMARY KEY,
@@ -628,6 +660,10 @@ export function openDb(dbPath: string): DatabaseSync {
   ensureColumn(db, "sync_remotes", "platform", "TEXT NOT NULL DEFAULT 'github'");
   ensureColumn(db, "sync_remotes", "repo_type", "TEXT NOT NULL DEFAULT ''");
   migrateTaskFeedCid(db); // 提醒会话 cid 补 uid（存量改名，幂等，2026-09-30）
+  // 任务模型 v2 第 1 片：存量账本 → plans 投影一次性对齐（幂等，重跑不增行）。
+  // 新库（无 users 行）空跑跳过：避免每个测试建库都跑一遍全量对齐；A2 测试可独立调用 migrateLedgerToPlans。
+  const userCount = db.prepare("SELECT COUNT(*) AS n FROM users").get() as { n: number };
+  if (userCount.n > 0) migrateLedgerToPlans(db);
   // REPLACE 而非 IGNORE：schema_version 声明「当前 schema 版本」，升级（如 v2 删遗留表）后跟随代码刷新
   db.prepare("INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', ?)").run(String(SCHEMA_VERSION));
   return db;

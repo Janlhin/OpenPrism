@@ -4,6 +4,7 @@
 // 更正回路 = void 事件引用 targetSeq，不原地改写（历史永远可审计）。
 
 import type { DatabaseSync } from "node:sqlite";
+import { upsertPlanFromRecord } from "./plan-store";
 
 export type LedgerSource = "agent" | "ui";
 
@@ -190,7 +191,7 @@ export function insertLedgerRecord(db: DatabaseSync, uid: string, record: Ledger
   }
 }
 
-type LedgerRow = {
+export type LedgerRow = {
   kind: string;
   seq: number;
   ts: number;
@@ -301,6 +302,11 @@ function rowToRecord(row: LedgerRow): LedgerRecord | null {
   }
 }
 
+/** 行 → 记录（导出供 plans 投影层全量重建复用；映射口径与 Ledger.open 完全一致） */
+export function rowToLedgerRecord(row: LedgerRow): LedgerRecord | null {
+  return rowToRecord(row);
+}
+
 export class Ledger {
   private records: LedgerRecord[] = [];
   private nextSeq = 0;
@@ -328,6 +334,25 @@ export class Ledger {
 
   append(record: LedgerAppend, ts: number = Date.now()): Promise<LedgerRecord> {
     const run = async (): Promise<LedgerRecord> => {
+      // plan 事件：账本落行 + plans 投影 upsert 包在同一事务（docs §1「投影与账本必须同事务写入」）；
+      // 失败双双回滚，账本与投影都不留行。其它 kind 保持原自动提交路径。
+      if (record.kind === "plan") {
+        const seq = this.nextSeq; // 事务成功后才推进：失败不占号、不留空号
+        const full = { ...record, seq, ts } as LedgerRecord;
+        this.db.exec("BEGIN IMMEDIATE");
+        try {
+          insertLedgerRecord(this.db, this.uid, full);
+          // upsertPlanFromRecord 内部不开事务（调用方负责）；投影写入失败 → 整事务回滚
+          upsertPlanFromRecord({ db: this.db, uid: this.uid, now: () => ts }, full as PlanRecord);
+          this.db.exec("COMMIT");
+        } catch (error) {
+          this.db.exec("ROLLBACK");
+          throw error;
+        }
+        this.nextSeq = seq + 1;
+        this.records.push(full);
+        return full;
+      }
       const full = { ...record, seq: this.nextSeq++, ts } as LedgerRecord;
       insertLedgerRecord(this.db, this.uid, full); // 先落库后入内存：绑定抛错不留幻影记录（视图与库不分叉）
       this.records.push(full);
