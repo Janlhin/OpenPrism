@@ -136,6 +136,17 @@ CREATE TABLE IF NOT EXISTS plan_completions (
 );
 CREATE INDEX IF NOT EXISTS idx_plan_completions_plan_due ON plan_completions(plan_id, due_date);
 
+-- 依赖（第 4 片，docs §6）：before_id = 前置，after_id = 后续；hard 前置未完成拦后续，soft 仅提示。
+-- 禁止自指、禁止成环（写入侧校验 + 纯图算法，见 plan-deps.ts）。
+CREATE TABLE IF NOT EXISTS plan_deps (
+  before_id  TEXT NOT NULL,
+  after_id   TEXT NOT NULL,
+  mode       TEXT NOT NULL CHECK (mode IN ('hard','soft')),
+  created_ts INTEGER NOT NULL,
+  PRIMARY KEY (before_id, after_id)
+);
+CREATE INDEX IF NOT EXISTS idx_plan_deps_after ON plan_deps(after_id);
+
 CREATE TABLE IF NOT EXISTS conversations (
   cid           TEXT PRIMARY KEY,
   uid           TEXT NOT NULL,
