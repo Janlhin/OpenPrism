@@ -3,25 +3,59 @@
   "version": "0.2.0",
   "private": true,
   "type": "module",
+  "packageManager": "pnpm@12.26.0",
   "description": "OpenPrism harness：完整复刻 dsh harness 能力的纯 TypeScript 库（机制照抄，架构不抄）",
   "scripts": {
-    "test": "vitest run",
+    "format:check": "prettier --check **/*.{ts,tsx,json,yml,yaml,mjs}",
+    "lint": "eslint . --max-warnings=0",
+    "stylelint": "stylelint web/src/**/*.{scss,css}",
     "typecheck": "tsc --noEmit",
+    "typecheck:web": "pnpm --dir web run typecheck",
+    "test": "vitest run",
+    "build:web": "pnpm --dir web build",
+    "verify": "pwsh -NoLogo -NoProfile -File scripts/verify.ps1",
+    "prepare": "husky",
     "dev:server": "tsx watch src/app/main.ts",
     "dev:web": "pnpm --dir web dev",
-    "build:web": "pnpm --dir web build",
     "start": "tsx src/app/main.ts"
   },
+  "lint-staged": {
+    "*.{ts,tsx}": [
+      "eslint --fix --max-warnings=0",
+      "prettier --write"
+    ],
+    "*.{scss,css}": [
+      "stylelint --fix",
+      "prettier --write"
+    ],
+    "*.{json,yml,yaml,md}": [
+      "prettier --write"
+    ]
+  },
   "devDependencies": {
+    "@commitlint/cli": "^21.3.0",
+    "@commitlint/config-conventional": "^21.3.0",
+    "@eslint/js": "^10.0.1",
     "@tencent-connect/qqbot-nodejs": "^1.1.0",
     "@types/busboy": "^1.5.5",
     "@types/node": "^26.4.1",
+    "@vitest/coverage-v8": "^5.1.2",
     "busboy": "^1.6.0",
+    "eslint": "^10.16.0",
+    "eslint-plugin-react-hooks": "^7.1.1",
     "fflate": "^0.8.3",
+    "globals": "^17.15.0",
+    "husky": "^9.1.7",
+    "lint-staged": "^17.7.0",
+    "postcss-scss": "^4.0.9",
+    "prettier": "^3.10.2",
     "sharp": "^0.35.4",
+    "stylelint": "^18.2.0",
+    "stylelint-config-standard-scss": "^18.0.0",
     "tar-stream": "^3.2.2",
     "tsx": "^4.23.13",
     "typescript": "^5.7.2",
+    "typescript-eslint": "^8.74.0",
     "undici": "^8.11.2",
     "vitest": "^3.2.0"
   }
