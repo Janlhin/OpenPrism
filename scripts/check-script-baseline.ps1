@@ -4,10 +4,11 @@
 
   三条判定：
     1. 仓库里不得存在 .cmd / .bat（含历史遗留与包装器）。
-    2. package.json 的 scripts、CI 工作流、.husky 薄壳里不得出现 cmd /c 类用法或 shell: cmd|powershell。
+    2. package.json 的 scripts、CI 工作流、.husky 薄壳里不得绕开 PowerShell 直调 cmd，
+       也不得把 cmd 或 Windows PowerShell 5.1 配成 CI 的执行 shell。
     3. 所有 .ps1 必须带 #requires -Version 7.4，防止被 5.1 执行。
 
-  本仓库的脚本基线约定：入口脚本一律用 Pwsh，不留 cmd / bat 包装器。
+  本仓库的脚本基线约定：入口脚本一律用 Pwsh，不留 cmd 与 bat 包装器。
 #>
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
