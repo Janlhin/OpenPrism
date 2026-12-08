@@ -1,4 +1,4 @@
-name: verify-governance
+name: verify
 
 on:
   push:
@@ -10,22 +10,41 @@ permissions:
   contents: read
 
 concurrency:
-  group: governance-${{ github.ref }}
+  group: verify-${{ github.ref }}
   cancel-in-progress: true
 
+defaults:
+  run:
+    shell: pwsh
+
 jobs:
-  governance:
-    name: Governance files
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
+  verify:
+    name: Verify
+    runs-on: windows-latest
+    timeout-minutes: 25
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Setup Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
 
-      - name: Check governance files
-        run: python tools/check-governance.py
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Verify
+        run: pnpm run verify
+
+      - name: Upload web build
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-dist
+          path: web/dist
+          if-no-files-found: ignore
