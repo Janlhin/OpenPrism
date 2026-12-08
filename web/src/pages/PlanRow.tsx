@@ -15,7 +15,8 @@ export const isTimed = (plan: TodayPlanView): boolean => plan.due !== undefined;
 /** 习惯节奏词：属于"多久一次"，跟截止日不是一回事 */
 export const SCOPE_LABEL: Record<string, string> = { day: "每天", week: "每周", month: "每月", year: "每年" };
 
-export const toneClass = (tone: "error" | "accent" | "") => (tone === "error" ? "text-warm" : tone === "accent" ? "text-accent" : "text-ink3");
+export const toneClass = (tone: "error" | "accent" | "") =>
+  tone === "error" ? "text-warm" : tone === "accent" ? "text-accent" : "text-ink3";
 
 /** 时间那一类的副标题：只有"什么时候" */
 export function dueLabel(plan: TodayPlanView, viewDate: string): { text: string; tone: "error" | "accent" | "" } {
@@ -44,7 +45,8 @@ const localYmd = (ts: number): string => {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 };
 
-const field = "min-w-0 rounded-lg border border-line bg-surface px-2.5 py-1.5 text-sm text-ink outline-none focus:border-accent";
+const field =
+  "min-w-0 rounded-lg border border-line bg-surface px-2.5 py-1.5 text-sm text-ink outline-none focus:border-accent";
 
 /**
  * 唯一的计划行：勾在左；第一行只有标题，第二行只承载一种信息（时间或次数），
@@ -87,7 +89,7 @@ export function PlanRow({
     } catch (e) {
       window.alert(String((e as Error).message));
     }
-    onChanged();
+    void onChanged();
   };
 
   const save = async () => {
@@ -110,7 +112,7 @@ export function PlanRow({
     } finally {
       setBusy(false);
     }
-    onChanged();
+    void onChanged();
   };
 
   const backfill = async () => {
@@ -128,18 +130,34 @@ export function PlanRow({
     } finally {
       setBusy(false);
     }
-    onChanged();
+    void onChanged();
   };
 
   if (editing) {
     return (
       <div className="px-4 py-3">
         <div className="flex flex-wrap items-center gap-2">
-          <input className={`${field} min-w-40 flex-1`} value={titleDraft} onChange={(e) => setTitleDraft(e.target.value)} placeholder="标题" />
+          <input
+            className={`${field} min-w-40 flex-1`}
+            value={titleDraft}
+            onChange={(e) => setTitleDraft(e.target.value)}
+            placeholder="标题"
+          />
           {plan.scope === "deadline" && (
-            <input className={field} type="date" value={dueDraft} onChange={(e) => setDueDraft(e.target.value)} title="修改截止日" aria-label="截止日" />
+            <input
+              className={field}
+              type="date"
+              value={dueDraft}
+              onChange={(e) => setDueDraft(e.target.value)}
+              title="修改截止日"
+              aria-label="截止日"
+            />
           )}
-          <button className="rounded bg-accent2 px-3 py-1.5 text-xs font-semibold text-white transition hover:opacity-90 disabled:opacity-50" disabled={busy} onClick={() => void save()}>
+          <button
+            className="rounded bg-accent2 px-3 py-1.5 text-xs font-semibold text-white transition hover:opacity-90 disabled:opacity-50"
+            disabled={busy}
+            onClick={() => void save()}
+          >
             保存
           </button>
           <button
@@ -170,8 +188,18 @@ export function PlanRow({
     return (
       <div className="flex flex-wrap items-center gap-2 px-4 py-3">
         <span className="text-sm text-ink2">补卡（{plan.title}）：</span>
-        <input className={field} type="date" value={backfillDate} max={viewDate} onChange={(e) => setBackfillDate(e.target.value)} />
-        <button className="rounded bg-accent2 px-3 py-1.5 text-xs font-semibold text-white transition hover:opacity-90 disabled:opacity-50" disabled={busy} onClick={() => void backfill()}>
+        <input
+          className={field}
+          type="date"
+          value={backfillDate}
+          max={viewDate}
+          onChange={(e) => setBackfillDate(e.target.value)}
+        />
+        <button
+          className="rounded bg-accent2 px-3 py-1.5 text-xs font-semibold text-white transition hover:opacity-90 disabled:opacity-50"
+          disabled={busy}
+          onClick={() => void backfill()}
+        >
           记为当天已做
         </button>
         <button className="text-xs text-ink3 transition hover:text-ink" onClick={() => setBackfilling(false)}>
@@ -196,7 +224,13 @@ export function PlanRow({
             } else if (habit && plan.scope !== "day" && plan.checkinTs !== undefined) {
               // 按天计数的习惯今天已计入：第二击 = 撤销今天的卡（不新增一天）
               const seqs = (plan.checkins ?? []).filter((c) => localYmd(c.at) === viewDate).map((c) => c.seq);
-              if (seqs.length === 0 || !window.confirm(`今天这一卡已经算进 ${plan.periodCount ?? 0}/${plan.timesPerPeriod} 了。撤销今天的打卡吗？`)) return;
+              if (
+                seqs.length === 0 ||
+                !window.confirm(
+                  `今天这一卡已经算进 ${plan.periodCount ?? 0}/${plan.timesPerPeriod} 了。撤销今天的打卡吗？`,
+                )
+              )
+                return;
               for (const seq of seqs) await api.voidRecord(seq);
             } else {
               setOptimisticDone(true);
@@ -212,14 +246,20 @@ export function PlanRow({
             setToggling(false);
           }
         }}
-        title={done ? (undoable ? "点击撤销打卡（作废该打卡记录，历史留痕）" : "已完成") : "点击打卡（逾期项 = 现在补做）"}
+        title={
+          done ? (undoable ? "点击撤销打卡（作废该打卡记录，历史留痕）" : "已完成") : "点击打卡（逾期项 = 现在补做）"
+        }
       >
-        <span className={`nt-check shrink-0 ${done ? "is-done" : ""}`}>{done && <CheckSolidIcon className="h-3.5 w-3.5" />}</span>
+        <span className={`nt-check shrink-0 ${done ? "is-done" : ""}`}>
+          {done && <CheckSolidIcon className="h-3.5 w-3.5" />}
+        </span>
         <div className="min-w-0 flex-1">
           <div className={`truncate text-[15px] ${done ? "text-ink3 line-through" : "text-ink"}`}>{plan.title}</div>
           {/* 第二行：左边只放"什么时候"或"做了几次"，右边才是行内操作 */}
           <div className="mt-0.5 flex items-center gap-2 text-[13px]">
-            {due.text !== "" && <span className={`num ${toneClass(due.tone)} ${done ? "line-through opacity-70" : ""}`}>{due.text}</span>}
+            {due.text !== "" && (
+              <span className={`num ${toneClass(due.tone)} ${done ? "line-through opacity-70" : ""}`}>{due.text}</span>
+            )}
             {habit && (
               <>
                 <Dots done={plan.periodCount ?? 0} total={plan.timesPerPeriod ?? 0} />
@@ -283,7 +323,9 @@ export function PlanRow({
         </div>
       </div>
       {showDetails && plan.details !== undefined && (
-        <div className="whitespace-pre-wrap border-t border-line px-4 py-3 text-[13px] leading-relaxed text-ink2">{plan.details}</div>
+        <div className="whitespace-pre-wrap border-t border-line px-4 py-3 text-[13px] leading-relaxed text-ink2">
+          {plan.details}
+        </div>
       )}
     </>
   );

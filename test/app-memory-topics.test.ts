@@ -28,7 +28,8 @@ import { testDb } from "./helpers-db";
 let clock = 100_000;
 const now = () => (clock += 1);
 let uidSeq = 0;
-const makeStore = (db: DatabaseSync): MemoryStore => new MemoryStore({ db, now, randomUUID: () => `x${(uidSeq += 1)}` });
+const makeStore = (db: DatabaseSync): MemoryStore =>
+  new MemoryStore({ db, now, randomUUID: () => `x${(uidSeq += 1)}` });
 
 describe("归一纯函数", () => {
   it("sanitizeTopicLabel：折叠空白 + 截长 40", () => {
@@ -214,16 +215,21 @@ describe("observeTopics 计数晋升", () => {
 
     // 别名增长 → interest 向量行被作废（回填按新说法重建）；阈值 99 = 只计数不晋升
     bumpTopic(db, "u1", now(), "门店排班管理", "门店排班管理", "");
-    const interest = memory.insertItem("u1", { kind: "interest", content: "门店排班管理", topic: "门店排班管理", origin: "extracted" });
-    db.prepare("INSERT INTO memory_item_embeddings (uid, item_id, model_id, dims, vector, source_fingerprint, created_ts) VALUES (?, ?, 'p:m', 2, ?, 'fp', 1)").run(
-      "u1",
-      interest.item!.id,
-      new Uint8Array([0, 0, 0, 0, 0, 0, 0, 0]),
-    );
+    const interest = memory.insertItem("u1", {
+      kind: "interest",
+      content: "门店排班管理",
+      topic: "门店排班管理",
+      origin: "extracted",
+    });
+    db.prepare(
+      "INSERT INTO memory_item_embeddings (uid, item_id, model_id, dims, vector, source_fingerprint, created_ts) VALUES (?, ?, 'p:m', 2, ?, 'fp', 1)",
+    ).run("u1", interest.item!.id, new Uint8Array([0, 0, 0, 0, 0, 0, 0, 0]));
     const second = await observeTopics({ db, now, memory, uid: "u1", topics: ["店排班管理"], threshold: 99 });
     expect(second.promoted).toEqual([]);
     expect(second.counted).toBe(1);
-    const rows = db.prepare("SELECT item_id FROM memory_item_embeddings WHERE uid = 'u1'").all() as unknown as { item_id: string }[];
+    const rows = db.prepare("SELECT item_id FROM memory_item_embeddings WHERE uid = 'u1'").all() as unknown as {
+      item_id: string;
+    }[];
     expect(rows.length).toBe(0); // 向量已作废
   });
 });
@@ -231,9 +237,15 @@ describe("observeTopics 计数晋升", () => {
 describe("createLlmTopicAdjudicator", () => {
   it("解析模型 JSON → 决策表；垃圾输出/模型失败 → 空 Map（欠合并优于错合并）", async () => {
     const good = createMockLlmAdapter([
-      { kind: "text", text: '{"resolutions":[{"index":0,"same_as":1,"label":"持续集成流水线"},{"index":1,"same_as":null}]}' },
+      {
+        kind: "text",
+        text: '{"resolutions":[{"index":0,"same_as":1,"label":"持续集成流水线"},{"index":1,"same_as":null}]}',
+      },
     ]);
-    const goodOut = await createLlmTopicAdjudicator({ adapter: good.adapter, model: "m" })(["CI 流水线", "数据库"], ["持续集成流水线", "备份策略"]);
+    const goodOut = await createLlmTopicAdjudicator({ adapter: good.adapter, model: "m" })(
+      ["CI 流水线", "数据库"],
+      ["持续集成流水线", "备份策略"],
+    );
     expect(goodOut.get(0)).toEqual({ sameAs: 1, label: "持续集成流水线" });
     expect(goodOut.get(1)?.sameAs).toBeUndefined();
 
@@ -242,7 +254,10 @@ describe("createLlmTopicAdjudicator", () => {
     expect(garbageOut.size).toBe(0);
 
     const failed = createMockLlmAdapter([{ kind: "failure", failure: llmFailure("SERVER", "provider down") }]);
-    const failedOut = await createLlmTopicAdjudicator({ adapter: failed.adapter, model: "m", log: () => {} })(["a"], ["b"]);
+    const failedOut = await createLlmTopicAdjudicator({ adapter: failed.adapter, model: "m", log: () => {} })(
+      ["a"],
+      ["b"],
+    );
     expect(failedOut.size).toBe(0);
   });
 });

@@ -83,7 +83,11 @@ describe("执行管线：isError 七路归一化", () => {
   });
 
   it("① 工具体抛错 → TOOL_ERROR", async () => {
-    const registry = setup([textTool("boom", async () => { throw new Error("炸了"); })]);
+    const registry = setup([
+      textTool("boom", async () => {
+        throw new Error("炸了");
+      }),
+    ]);
     const { outcomes } = await run([call("c1", "boom")], registry);
     expect(outcomes[0]).toMatchObject({ isError: true, code: "TOOL_ERROR" });
     expect((outcomes[0]!.content[0] as { text: string }).text).toBe("Error: 炸了");
@@ -97,14 +101,25 @@ describe("执行管线：isError 七路归一化", () => {
 
   it("③ 快照失败（render 抛错）→ TOOL_RENDER_FAILED", async () => {
     const def = textTool("renderfail", async () => ({ ok: true }));
-    def.output.render = () => { throw new Error("render 炸了"); };
+    def.output.render = () => {
+      throw new Error("render 炸了");
+    };
     const registry = setup([def]);
     const { outcomes } = await run([call("c1", "renderfail")], registry);
     expect(outcomes[0]).toMatchObject({ isError: true, code: "TOOL_RENDER_FAILED" });
   });
 
   it("④ 超时 → TOOL_TIMEOUT，消息含毫秒数", async () => {
-    const registry = setup([textTool("slow", async () => { await sleep(120); return { ok: true }; }, { timeoutMs: 20 })]);
+    const registry = setup([
+      textTool(
+        "slow",
+        async () => {
+          await sleep(120);
+          return { ok: true };
+        },
+        { timeoutMs: 20 },
+      ),
+    ]);
     const { outcomes } = await run([call("c1", "slow")], registry);
     expect(outcomes[0]).toMatchObject({ isError: true, code: "TOOL_TIMEOUT" });
     expect((outcomes[0]!.content[0] as { text: string }).text).toBe("Error: tool call timed out after 20ms");
@@ -112,7 +127,12 @@ describe("执行管线：isError 七路归一化", () => {
 
   it("⑤ 取消前（派发前信号已中止）→ ABORTED_BEFORE_DISPATCH，工具体不执行", async () => {
     let executed = false;
-    const registry = setup([textTool("never", async () => { executed = true; return { ok: true }; })]);
+    const registry = setup([
+      textTool("never", async () => {
+        executed = true;
+        return { ok: true };
+      }),
+    ]);
     const controller = new AbortController();
     controller.abort();
     const outcomes: ToolRunOutcome[] = [];
@@ -120,7 +140,9 @@ describe("执行管线：isError 七路归一化", () => {
       registry,
       env: fakeEnv(),
       signal: controller.signal,
-      onToolResult: async (outcome) => { outcomes.push(outcome); },
+      onToolResult: async (outcome) => {
+        outcomes.push(outcome);
+      },
     });
     expect(executed).toBe(false);
     expect(outcomes[0]).toMatchObject({ isError: true, code: "ABORTED_BEFORE_DISPATCH" });
@@ -128,9 +150,13 @@ describe("执行管线：isError 七路归一化", () => {
 
   it("⑥ 取消后（执行中信号中止）→ ABORTED", async () => {
     const registry = setup([
-      textTool("hanging", (args, ctx) => new Promise((_resolve, reject) => {
-        ctx.signal.addEventListener("abort", () => reject(new Error("AbortError")));
-      })),
+      textTool(
+        "hanging",
+        (args, ctx) =>
+          new Promise((_resolve, reject) => {
+            ctx.signal.addEventListener("abort", () => reject(new Error("AbortError")));
+          }),
+      ),
     ]);
     const controller = new AbortController();
     const promise = runToolCalls([call("c1", "hanging")], {
@@ -147,7 +173,9 @@ describe("执行管线：isError 七路归一化", () => {
   it("⑦ 管线自身抛错（onToolCall 钩子失败）→ TOOL_PIPELINE_ERROR", async () => {
     const registry = setup([textTool("ok", async () => ({ ok: true }))]);
     const { outcomes } = await run([call("c1", "ok")], registry, {
-      onToolCall: async () => { throw new Error("钩子炸了"); },
+      onToolCall: async () => {
+        throw new Error("钩子炸了");
+      },
     });
     expect(outcomes[0]).toMatchObject({ isError: true, code: "TOOL_PIPELINE_ERROR" });
   });
@@ -195,7 +223,9 @@ describe("执行管线：并发调度", () => {
 
   it("fail-closed：isConcurrencySafe 抛错/非 true 一律 exclusive", async () => {
     const throwing = textTool("throwing", async () => ({ ok: true }));
-    throwing.isConcurrencySafe = () => { throw new Error("炸"); };
+    throwing.isConcurrencySafe = () => {
+      throw new Error("炸");
+    };
     const falsy = textTool("falsy", async () => ({ ok: true }));
     falsy.isConcurrencySafe = () => false;
     const a = trackingTool("x", 40, false);

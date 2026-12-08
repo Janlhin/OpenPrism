@@ -7,7 +7,18 @@ import { testDb } from "./helpers-db";
 describe("Ledger", () => {
   it("append 分配单调 seq、注入 ts、source/actor 落档", async () => {
     const ledger = await Ledger.open(testDb(), "u1");
-    const flow = await ledger.append({ kind: "event", source: "agent", time: 1000, category: "餐饮", value: 28, unit: "¥", actor: { conversationId: "c1", agentName: "助手" } }, 1234);
+    const flow = await ledger.append(
+      {
+        kind: "event",
+        source: "agent",
+        time: 1000,
+        category: "餐饮",
+        value: 28,
+        unit: "¥",
+        actor: { conversationId: "c1", agentName: "助手" },
+      },
+      1234,
+    );
     expect(flow.seq).toBe(0);
     expect(flow.ts).toBe(1234);
     expect((flow as FlowRecord).category).toBe("餐饮");
@@ -25,7 +36,9 @@ describe("Ledger", () => {
     );
     const all = ledger.readAll();
     expect(all.map((r) => r.seq)).toEqual(Array.from({ length: 30 }, (_, i) => i));
-    const rows = db.prepare("SELECT seq FROM ledger_entries WHERE uid = 'u1' ORDER BY seq").all() as unknown as { seq: number }[];
+    const rows = db.prepare("SELECT seq FROM ledger_entries WHERE uid = 'u1' ORDER BY seq").all() as unknown as {
+      seq: number;
+    }[];
     expect(rows.map((r) => r.seq)).toEqual(Array.from({ length: 30 }, (_, i) => i));
   });
 
@@ -34,7 +47,15 @@ describe("Ledger", () => {
     const first = await Ledger.open(db, "u1");
     await first.append({ kind: "event", source: "ui", time: 1, category: "a", note: "备注", attrs: { 重量: 60 } });
     await first.append({ kind: "event", source: "ui", time: 2, category: "b" });
-    await first.append({ kind: "plan", source: "agent", planId: "p-1", title: "晨跑", scope: "ndays", ndays: 7, actor: { conversationId: "c9" } });
+    await first.append({
+      kind: "plan",
+      source: "agent",
+      planId: "p-1",
+      title: "晨跑",
+      scope: "ndays",
+      ndays: 7,
+      actor: { conversationId: "c9" },
+    });
     const reopened = await Ledger.open(db, "u1");
     const next = await reopened.append({ kind: "event", source: "ui", time: 3, category: "c" });
     expect(next.seq).toBe(3);

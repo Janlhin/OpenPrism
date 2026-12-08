@@ -22,7 +22,7 @@ export function migrateLegacyModelConfig(db: DatabaseSync): void {
     if (row.base_url === "" && row.model === "") continue; // 空配置不迁
     const id = randomUUID();
     db.prepare(
-      "INSERT INTO model_providers (id, uid, platform, base_url, model, context_window, key_enc, created_ts) VALUES (?, ?, ?, ?, ?, NULL, ?, ?)"
+      "INSERT INTO model_providers (id, uid, platform, base_url, model, context_window, key_enc, created_ts) VALUES (?, ?, ?, ?, ?, NULL, ?, ?)",
     ).run(id, row.uid, platformFromBaseURL(row.base_url), row.base_url, row.model, row.key_enc, Date.now());
     db.prepare("INSERT OR IGNORE INTO model_active (uid, provider_id) VALUES (?, ?)").run(row.uid, id);
   }

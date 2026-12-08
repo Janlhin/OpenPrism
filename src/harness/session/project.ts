@@ -75,10 +75,6 @@ export interface SurfaceItem {
   message: Message;
 }
 
-function codePointLength(text: string): number {
-  return [...text].length;
-}
-
 function pruneToolResult(message: ToolResultMessage, cfg: PruneConfig): ToolResultMessage {
   let changed = false;
   const content = message.content.map((block) => {
@@ -108,7 +104,11 @@ export function summaryCheckpointMessage(summary: string, range?: readonly [numb
 }
 
 /** 从日志投影模型可见历史：跳过遮蔽区间、应用裁剪规则；传了 dateAnchorTz 再给每条用户消息注入日期锚 */
-export function projectSurface(events: SessionEvent[], prune: PruneConfig = DEFAULT_PRUNE, dateAnchorTz?: number): SurfaceItem[] {
+export function projectSurface(
+  events: SessionEvent[],
+  prune: PruneConfig = DEFAULT_PRUNE,
+  dateAnchorTz?: number,
+): SurfaceItem[] {
   let items: SurfaceItem[] = [];
   // 回合上下文注入（2026-10-14 前缀缓存稳定化）：只并入最后一条带 context 的用户消息——
   // 历史注入剥离使 wire 至多一个注入块（历史不膨胀），缓存失配点被压在历史尾部（system 与深历史持续命中）。
@@ -207,6 +207,10 @@ export function projectSurface(events: SessionEvent[], prune: PruneConfig = DEFA
 /** 注入块的固定前缀标签：与用户消息正文区分（正文内出现同串也无妨——按 content 首块结构并入，不依赖标签做解析） */
 export const TURN_CONTEXT_LABEL = "〔系统上下文〕";
 
-export function deriveMessages(events: SessionEvent[], prune: PruneConfig = DEFAULT_PRUNE, dateAnchorTz?: number): Message[] {
+export function deriveMessages(
+  events: SessionEvent[],
+  prune: PruneConfig = DEFAULT_PRUNE,
+  dateAnchorTz?: number,
+): Message[] {
   return projectSurface(events, prune, dateAnchorTz).map((it) => it.message);
 }

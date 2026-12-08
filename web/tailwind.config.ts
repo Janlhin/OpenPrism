@@ -20,7 +20,14 @@ const config: Config = {
         warm2: "var(--warm-2)",
       },
       fontFamily: {
-        sans: ["-apple-system", "BlinkMacSystemFont", '"PingFang SC"', '"Microsoft YaHei"', '"Noto Sans SC"', "sans-serif"],
+        sans: [
+          "-apple-system",
+          "BlinkMacSystemFont",
+          '"PingFang SC"',
+          '"Microsoft YaHei"',
+          '"Noto Sans SC"',
+          "sans-serif",
+        ],
       },
     },
   },

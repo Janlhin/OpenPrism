@@ -3,7 +3,12 @@
 
 import { describe, expect, it } from "vitest";
 import type { EnvFetchRequest, EnvFetchResponse, PlatformEnv } from "../src/harness/env";
-import { createILinkClient, ILinkContextStaleError, ILinkTokenExpiredError, type ILinkCredentials } from "../src/app/ilink";
+import {
+  createILinkClient,
+  ILinkContextStaleError,
+  ILinkTokenExpiredError,
+  type ILinkCredentials,
+} from "../src/app/ilink";
 import { WechatBridge, WECHAT_FEED_CID, withContextNudge, splitWechatSegments } from "../src/app/wechat-bridge";
 import { ConversationStore } from "../src/app/conversations";
 import { AgentStore } from "../src/app/agents";
@@ -31,7 +36,8 @@ interface RecordedCall {
 
 function fakeILink() {
   const calls: RecordedCall[] = [];
-  const handlers: { match: (url: string) => boolean; respond: (call: RecordedCall) => Promise<unknown> | unknown }[] = [];
+  const handlers: { match: (url: string) => boolean; respond: (call: RecordedCall) => Promise<unknown> | unknown }[] =
+    [];
   const fetch = async (url: string, init?: EnvFetchRequest): Promise<EnvFetchResponse> => {
     const call = { url, init };
     calls.push(call);
@@ -56,7 +62,8 @@ function fakeILink() {
   return {
     calls,
     fetch,
-    on: (match: (url: string) => boolean, respond: (call: RecordedCall) => Promise<unknown> | unknown) => handlers.push({ match, respond }),
+    on: (match: (url: string) => boolean, respond: (call: RecordedCall) => Promise<unknown> | unknown) =>
+      handlers.push({ match, respond }),
   };
 }
 
@@ -78,12 +85,21 @@ function makeFixture(script: MockScriptStep[]) {
   };
   const agents = new AgentStore({ db, now: NOW, randomUUID: () => "aid-wx" });
   const skills = new SkillStore({ db, now: NOW, randomUUID: () => "skid-wx" });
-  const mcps = new McpRegistry({ env: envOf(async () => { throw new Error("no network"); }), db, now: NOW, randomUUID: () => "mc-wx" });
+  const mcps = new McpRegistry({
+    env: envOf(async () => {
+      throw new Error("no network");
+    }),
+    db,
+    now: NOW,
+    randomUUID: () => "mc-wx",
+  });
   const memory = new MemoryStore({ db, now: NOW, randomUUID: () => "mid-wx" });
   const tasks = new TaskStore({ db, now: NOW, randomUUID: () => "tid-wx" });
   const conversations = new ConversationStore(
     {
-      env: envOf(async () => { throw new Error("no network"); }),
+      env: envOf(async () => {
+        throw new Error("no network");
+      }),
       sessionLog: (key: string) => Promise.resolve(SqliteSessionLog.open(db, key, NOW)),
       ledgerFor,
       modelConfigFor: async () => ({ baseURL: "https://mock.local", model: "mock-1" }),
@@ -93,7 +109,12 @@ function makeFixture(script: MockScriptStep[]) {
       agents,
       skills,
       // 技能包文件访问面（测试注入空实现：这些用例不触包文件）
-      skillFiles: { list: () => [], read: () => { throw new Error("测试不读包文件"); } },
+      skillFiles: {
+        list: () => [],
+        read: () => {
+          throw new Error("测试不读包文件");
+        },
+      },
       mcps,
       memory,
       tasks,
@@ -123,17 +144,49 @@ describe("iLink 客户端（协议面）", () => {
         errcode: 0,
         get_updates_buf: "cursor-2",
         msgs: [
-          { message_id: 11, from_user_id: "wxuser-1", message_type: 1, item_list: [{ type: 1, text_item: { text: " 记一下跑步 30 分钟 " } }], context_token: "ctx-1" },
-          { message_id: 12, from_user_id: "wxuser-1", message_type: 2, item_list: [{ type: 1, text_item: { text: "bot 自己的" } }], context_token: "" },
-          { message_id: 13, from_user_id: "wxuser-1", message_type: 1, item_list: [{ type: 2, image_item: { media: { encrypt_query_param: "x" } } }], context_token: "" },
+          {
+            message_id: 11,
+            from_user_id: "wxuser-1",
+            message_type: 1,
+            item_list: [{ type: 1, text_item: { text: " 记一下跑步 30 分钟 " } }],
+            context_token: "ctx-1",
+          },
+          {
+            message_id: 12,
+            from_user_id: "wxuser-1",
+            message_type: 2,
+            item_list: [{ type: 1, text_item: { text: "bot 自己的" } }],
+            context_token: "",
+          },
+          {
+            message_id: 13,
+            from_user_id: "wxuser-1",
+            message_type: 1,
+            item_list: [{ type: 2, image_item: { media: { encrypt_query_param: "x" } } }],
+            context_token: "",
+          },
         ],
       }),
     );
     const client = createILinkClient({ fetch: iLink.fetch });
     const { msgs, nextCursor } = await client.getUpdates("tok-1", "cursor-1");
     expect(msgs).toEqual([
-      { messageId: "11", fromUserId: "wxuser-1", messageType: 1, text: "记一下跑步 30 分钟", media: [], contextToken: "ctx-1" },
-      { messageId: "13", fromUserId: "wxuser-1", messageType: 1, text: "", media: [{ kind: "image", encryptQueryParam: "x", aesKeyRaw: "" }], contextToken: "" },
+      {
+        messageId: "11",
+        fromUserId: "wxuser-1",
+        messageType: 1,
+        text: "记一下跑步 30 分钟",
+        media: [],
+        contextToken: "ctx-1",
+      },
+      {
+        messageId: "13",
+        fromUserId: "wxuser-1",
+        messageType: 1,
+        text: "",
+        media: [{ kind: "image", encryptQueryParam: "x", aesKeyRaw: "" }],
+        contextToken: "",
+      },
     ]);
     expect(nextCursor).toBe("cursor-2");
     const call = iLink.calls.find((c) => c.url.endsWith("/ilink/bot/getupdates"))!;
@@ -145,26 +198,52 @@ describe("iLink 客户端（协议面）", () => {
 
   it("errcode -14 → ILinkTokenExpiredError；业务错误与 HTTP 非 200 → 普通错误", async () => {
     const expired = fakeILink();
-    expired.on((url) => url.endsWith("/ilink/bot/getupdates"), () => ({ ret: -1, errcode: -14 }));
-    await expect(createILinkClient({ fetch: expired.fetch }).getUpdates("t", "")).rejects.toBeInstanceOf(ILinkTokenExpiredError);
+    expired.on(
+      (url) => url.endsWith("/ilink/bot/getupdates"),
+      () => ({ ret: -1, errcode: -14 }),
+    );
+    await expect(createILinkClient({ fetch: expired.fetch }).getUpdates("t", "")).rejects.toBeInstanceOf(
+      ILinkTokenExpiredError,
+    );
 
     const http500 = fakeILink();
-    http500.on((url) => url.endsWith("/ilink/bot/getupdates"), () => ({ __status: 500 }));
+    http500.on(
+      (url) => url.endsWith("/ilink/bot/getupdates"),
+      () => ({ __status: 500 }),
+    );
     await expect(createILinkClient({ fetch: http500.fetch }).getUpdates("t", "")).rejects.toThrow("HTTP 500");
 
     const bizFail = fakeILink();
-    bizFail.on((url) => url.endsWith("/ilink/bot/getupdates"), () => ({ ret: 1, errcode: 7, errmsg: "boom" }));
+    bizFail.on(
+      (url) => url.endsWith("/ilink/bot/getupdates"),
+      () => ({ ret: 1, errcode: 7, errmsg: "boom" }),
+    );
     await expect(createILinkClient({ fetch: bizFail.fetch }).getUpdates("t", "")).rejects.toThrow("errcode=7");
   });
 
   it("pollQRCodeStatus：confirmed 带凭据；凭据不全报错；其余归一 wait/scaned/expired", async () => {
     const iLink = fakeILink();
-    iLink.on((url) => url.includes("qrcode=ok"), () => ({ status: "confirmed", bot_token: "bt", ilink_bot_id: "ib", ilink_user_id: "iu" }));
-    iLink.on((url) => url.includes("qrcode=bad"), () => ({ status: "confirmed", bot_token: "bt" }));
-    iLink.on((url) => url.includes("qrcode=sc"), () => ({ status: "scaned" }));
-    iLink.on((url) => url.includes("qrcode=xx"), () => ({ status: "whatever" }));
+    iLink.on(
+      (url) => url.includes("qrcode=ok"),
+      () => ({ status: "confirmed", bot_token: "bt", ilink_bot_id: "ib", ilink_user_id: "iu" }),
+    );
+    iLink.on(
+      (url) => url.includes("qrcode=bad"),
+      () => ({ status: "confirmed", bot_token: "bt" }),
+    );
+    iLink.on(
+      (url) => url.includes("qrcode=sc"),
+      () => ({ status: "scaned" }),
+    );
+    iLink.on(
+      (url) => url.includes("qrcode=xx"),
+      () => ({ status: "whatever" }),
+    );
     const client = createILinkClient({ fetch: iLink.fetch });
-    expect(await client.pollQRCodeStatus("ok")).toEqual({ status: "confirmed", creds: { botToken: "bt", ilinkBotId: "ib", ilinkUserId: "iu" } });
+    expect(await client.pollQRCodeStatus("ok")).toEqual({
+      status: "confirmed",
+      creds: { botToken: "bt", ilinkBotId: "ib", ilinkUserId: "iu" },
+    });
     await expect(client.pollQRCodeStatus("bad")).rejects.toThrow("凭据不全");
     expect((await client.pollQRCodeStatus("sc")).status).toBe("scaned");
     expect((await client.pollQRCodeStatus("xx")).status).toBe("wait");
@@ -172,7 +251,10 @@ describe("iLink 客户端（协议面）", () => {
 
   it("sendMessage：载荷形态（to_user_id / context_token / 文本 item / BOT+FINISH）", async () => {
     const iLink = fakeILink();
-    iLink.on((url) => url.endsWith("/ilink/bot/sendmessage"), () => iLinkOk);
+    iLink.on(
+      (url) => url.endsWith("/ilink/bot/sendmessage"),
+      () => iLinkOk,
+    );
     await createILinkClient({ fetch: iLink.fetch }).sendMessage("tok", "wxuser-1", "ctx-9", "回复内容");
     const call = iLink.calls.find((c) => c.url.endsWith("/ilink/bot/sendmessage"))!;
     expect(JSON.parse(call.init?.body ?? "{}")).toMatchObject({
@@ -188,18 +270,33 @@ describe("iLink 客户端（协议面）", () => {
 
   it("sendMessage：HTTP 200 但业务码非 0 → 抛错带详情（假成功防线）；-14 → TokenExpired", async () => {
     const biz = fakeILink();
-    biz.on((url) => url.endsWith("/ilink/bot/sendmessage"), () => ({ ret: 0, errcode: 5, errmsg: "rejected by ilink" }));
-    await expect(createILinkClient({ fetch: biz.fetch }).sendMessage("t", "u", "ctx", "hi")).rejects.toThrow("errcode=5");
+    biz.on(
+      (url) => url.endsWith("/ilink/bot/sendmessage"),
+      () => ({ ret: 0, errcode: 5, errmsg: "rejected by ilink" }),
+    );
+    await expect(createILinkClient({ fetch: biz.fetch }).sendMessage("t", "u", "ctx", "hi")).rejects.toThrow(
+      "errcode=5",
+    );
 
     const exp = fakeILink();
-    exp.on((url) => url.endsWith("/ilink/bot/sendmessage"), () => ({ errcode: -14 }));
-    await expect(createILinkClient({ fetch: exp.fetch }).sendMessage("t", "u", "", "hi")).rejects.toBeInstanceOf(ILinkTokenExpiredError);
+    exp.on(
+      (url) => url.endsWith("/ilink/bot/sendmessage"),
+      () => ({ errcode: -14 }),
+    );
+    await expect(createILinkClient({ fetch: exp.fetch }).sendMessage("t", "u", "", "hi")).rejects.toBeInstanceOf(
+      ILinkTokenExpiredError,
+    );
   });
 
   it("sendMessage：ret=-2 → ILinkContextStaleError（context_token 过期，errcode=0 prepare failed）", async () => {
     const iLink = fakeILink();
-    iLink.on((url) => url.endsWith("/ilink/bot/sendmessage"), () => ({ ret: -2, errcode: 0, errmsg: "prepare failed" }));
-    await expect(createILinkClient({ fetch: iLink.fetch }).sendMessage("t", "u", "stale-token", "hi")).rejects.toBeInstanceOf(ILinkContextStaleError);
+    iLink.on(
+      (url) => url.endsWith("/ilink/bot/sendmessage"),
+      () => ({ ret: -2, errcode: 0, errmsg: "prepare failed" }),
+    );
+    await expect(
+      createILinkClient({ fetch: iLink.fetch }).sendMessage("t", "u", "stale-token", "hi"),
+    ).rejects.toBeInstanceOf(ILinkContextStaleError);
   });
 });
 
@@ -264,9 +361,14 @@ describe("splitWechatSegments（2026-11-04 截断修复：出站超限分段，�
 describe("WechatBridge（绑定 / 对话闭环 / 越权 / 过期 / 推送）", () => {
   it("bind：凭据加密落库（密文非明文）+ 欢迎语主动推送；status/unbind 往返", async () => {
     const fixture = makeFixture([{ kind: "text", text: "用不到模型" }]);
-    fixture.iLink.on((url) => url.endsWith("/ilink/bot/sendmessage"), () => iLinkOk);
+    fixture.iLink.on(
+      (url) => url.endsWith("/ilink/bot/sendmessage"),
+      () => iLinkOk,
+    );
     await bindActive(fixture);
-    const row = fixture.db.prepare("SELECT bot_token_enc, ilink_bot_id, state FROM wechat_binds WHERE uid = ?").get(UID) as unknown as {
+    const row = fixture.db
+      .prepare("SELECT bot_token_enc, ilink_bot_id, state FROM wechat_binds WHERE uid = ?")
+      .get(UID) as unknown as {
       bot_token_enc: string;
       ilink_bot_id: string;
       state: string;
@@ -285,7 +387,10 @@ describe("WechatBridge（绑定 / 对话闭环 / 越权 / 过期 / 推送）", (
 
   it("对话闭环：微信文本 → 固定「微信对话」会话跑回合 → 回复带 context_token 推回", async () => {
     const fixture = makeFixture([{ kind: "text", text: "好的，记下了。" }]);
-    fixture.iLink.on((url) => url.endsWith("/ilink/bot/sendmessage"), () => iLinkOk);
+    fixture.iLink.on(
+      (url) => url.endsWith("/ilink/bot/sendmessage"),
+      () => iLinkOk,
+    );
     fixture.iLink.on(
       (url) => url.endsWith("/ilink/bot/getupdates"),
       () => ({
@@ -293,14 +398,22 @@ describe("WechatBridge（绑定 / 对话闭环 / 越权 / 过期 / 推送）", (
         errcode: 0,
         get_updates_buf: "cur-next",
         msgs: [
-          { message_id: 21, from_user_id: "wxuser-1", message_type: 1, item_list: [{ type: 1, text_item: { text: "记一下今天跑步 30 分钟" } }], context_token: "ctx-21" },
+          {
+            message_id: 21,
+            from_user_id: "wxuser-1",
+            message_type: 1,
+            item_list: [{ type: 1, text_item: { text: "记一下今天跑步 30 分钟" } }],
+            context_token: "ctx-21",
+          },
         ],
       }),
     );
     await bindActive(fixture);
     await fixture.bridge.pollOnce(UID);
 
-    const conv = fixture.db.prepare("SELECT title, pinned, uid FROM conversations WHERE cid = ?").get(WECHAT_FEED_CID(UID)) as unknown as {
+    const conv = fixture.db
+      .prepare("SELECT title, pinned, uid FROM conversations WHERE cid = ?")
+      .get(WECHAT_FEED_CID(UID)) as unknown as {
       title: string;
       pinned: number;
       uid: string;
@@ -322,27 +435,46 @@ describe("WechatBridge（绑定 / 对话闭环 / 越权 / 过期 / 推送）", (
 
   it("越权忽略：非绑定微信用户的消息不建会话、不回复", async () => {
     const fixture = makeFixture([{ kind: "text", text: "不该跑" }]);
-    fixture.iLink.on((url) => url.endsWith("/ilink/bot/sendmessage"), () => iLinkOk);
+    fixture.iLink.on(
+      (url) => url.endsWith("/ilink/bot/sendmessage"),
+      () => iLinkOk,
+    );
     fixture.iLink.on(
       (url) => url.endsWith("/ilink/bot/getupdates"),
       () => ({
         ret: 0,
         errcode: 0,
-        msgs: [{ message_id: 31, from_user_id: "别人", message_type: 1, item_list: [{ type: 1, text_item: { text: "偷聊" } }], context_token: "ctx" }],
+        msgs: [
+          {
+            message_id: 31,
+            from_user_id: "别人",
+            message_type: 1,
+            item_list: [{ type: 1, text_item: { text: "偷聊" } }],
+            context_token: "ctx",
+          },
+        ],
       }),
     );
     await bindActive(fixture);
     await fixture.bridge.pollOnce(UID);
-    expect(fixture.db.prepare("SELECT COUNT(*) AS n FROM conversations WHERE cid = ?").get(WECHAT_FEED_CID(UID))).toMatchObject({ n: 0 });
+    expect(
+      fixture.db.prepare("SELECT COUNT(*) AS n FROM conversations WHERE cid = ?").get(WECHAT_FEED_CID(UID)),
+    ).toMatchObject({ n: 0 });
     expect(fixture.iLink.calls.filter((c) => c.url.endsWith("/ilink/bot/sendmessage"))).toHaveLength(1); // 仅欢迎语
     expect(fixture.mock.requests).toHaveLength(0); // 模型一次都没被调
   });
 
   it("过期：-14 → 绑定置 expired、轮询停、站内提醒；后续 pollOnce 空转不外呼", async () => {
     const fixture = makeFixture([{ kind: "text", text: "用不到" }]);
-    fixture.iLink.on((url) => url.endsWith("/ilink/bot/sendmessage"), () => iLinkOk);
+    fixture.iLink.on(
+      (url) => url.endsWith("/ilink/bot/sendmessage"),
+      () => iLinkOk,
+    );
     await bindActive(fixture);
-    fixture.iLink.on((url) => url.endsWith("/ilink/bot/getupdates"), () => ({ ret: -1, errcode: -14 }));
+    fixture.iLink.on(
+      (url) => url.endsWith("/ilink/bot/getupdates"),
+      () => ({ ret: -1, errcode: -14 }),
+    );
     await fixture.bridge.pollOnce(UID);
     expect(fixture.bridge.status(UID)).toMatchObject({ bound: true, state: "expired" });
     const notes = await fixture.notifications.list(UID);
@@ -355,60 +487,107 @@ describe("WechatBridge（绑定 / 对话闭环 / 越权 / 过期 / 推送）", (
 
   it("pushToWechat（2026-10-06 失败可见化）：active → delivered；未绑定 → unbound；ret=-2 → stale-context；-14 → rebind；HTTP 500 → error", async () => {
     const fixture = makeFixture([{ kind: "text", text: "用不到" }]);
-    fixture.iLink.on((url) => url.endsWith("/ilink/bot/sendmessage"), () => iLinkOk);
+    fixture.iLink.on(
+      (url) => url.endsWith("/ilink/bot/sendmessage"),
+      () => iLinkOk,
+    );
     expect(await fixture.bridge.pushToWechat(UID, "先没绑定")).toEqual({ delivered: false, reason: "unbound" });
     await bindActive(fixture);
     expect(await fixture.bridge.pushToWechat(UID, "【喝水】该喝水了")).toEqual({ delivered: true });
     const last = fixture.iLink.calls.filter((c) => c.url.endsWith("/ilink/bot/sendmessage")).at(-1)!;
     expect(JSON.parse(last.init?.body ?? "{}").msg).toMatchObject({ to_user_id: "wxuser-1", context_token: "" });
     // 上下文过期（生产 2026-10-05 实锤形态：ret=-2 errmsg=prepare failed）→ stale-context
-    fixture.iLink.on((url) => url.endsWith("/ilink/bot/sendmessage"), () => ({ ret: -2, errmsg: "prepare failed" }));
-    expect(await fixture.bridge.pushToWechat(UID, "再推")).toMatchObject({ delivered: false, reason: "stale-context", message: expect.stringContaining("prepare failed") });
+    fixture.iLink.on(
+      (url) => url.endsWith("/ilink/bot/sendmessage"),
+      () => ({ ret: -2, errmsg: "prepare failed" }),
+    );
+    expect(await fixture.bridge.pushToWechat(UID, "再推")).toMatchObject({
+      delivered: false,
+      reason: "stale-context",
+      message: expect.stringContaining("prepare failed"),
+    });
     // bot_token 失效 → rebind
-    fixture.iLink.on((url) => url.endsWith("/ilink/bot/sendmessage"), () => ({ errcode: -14 }));
-    expect(await fixture.bridge.pushToWechat(UID, "再推2")).toEqual({ delivered: false, reason: "rebind", message: expect.any(String) });
+    fixture.iLink.on(
+      (url) => url.endsWith("/ilink/bot/sendmessage"),
+      () => ({ errcode: -14 }),
+    );
+    expect(await fixture.bridge.pushToWechat(UID, "再推2")).toEqual({
+      delivered: false,
+      reason: "rebind",
+      message: expect.any(String),
+    });
     // 接口级失败 → error（任务不失败）
-    fixture.iLink.on((url) => url.endsWith("/ilink/bot/sendmessage"), () => ({ __status: 500 }));
+    fixture.iLink.on(
+      (url) => url.endsWith("/ilink/bot/sendmessage"),
+      () => ({ __status: 500 }),
+    );
     expect(await fixture.bridge.pushToWechat(UID, "再推3")).toMatchObject({ delivered: false, reason: "error" });
   });
 
   it("pushToWechat：带最近入站消息的 contextToken（落库，重启不丢）——主动推送不再赌空串（2026-09-30 ret=-2 实锤）", async () => {
     const fixture = makeFixture([{ kind: "text", text: "好的。" }]);
-    fixture.iLink.on((url) => url.endsWith("/ilink/bot/sendmessage"), () => iLinkOk);
+    fixture.iLink.on(
+      (url) => url.endsWith("/ilink/bot/sendmessage"),
+      () => iLinkOk,
+    );
     fixture.iLink.on(
       (url) => url.endsWith("/ilink/bot/getupdates"),
       () => ({
         ret: 0,
         errcode: 0,
         get_updates_buf: "cur-a",
-        msgs: [{ message_id: 31, from_user_id: "wxuser-1", message_type: 1, item_list: [{ type: 1, text_item: { text: "在吗" } }], context_token: "ctx-31" }],
+        msgs: [
+          {
+            message_id: 31,
+            from_user_id: "wxuser-1",
+            message_type: 1,
+            item_list: [{ type: 1, text_item: { text: "在吗" } }],
+            context_token: "ctx-31",
+          },
+        ],
       }),
     );
     await bindActive(fixture);
     await fixture.bridge.pollOnce(UID); // 入站一条 → contextToken 落库
-    expect(fixture.db.prepare("SELECT last_context_token FROM wechat_binds WHERE uid = ?").get(UID)).toMatchObject({ last_context_token: "ctx-31" });
+    expect(fixture.db.prepare("SELECT last_context_token FROM wechat_binds WHERE uid = ?").get(UID)).toMatchObject({
+      last_context_token: "ctx-31",
+    });
 
     expect(await fixture.bridge.pushToWechat(UID, "【喝水】该喝水了")).toEqual({ delivered: true });
-    const push = JSON.parse(fixture.iLink.calls.filter((c) => c.url.endsWith("/ilink/bot/sendmessage")).at(-1)!.init?.body ?? "{}").msg;
+    const push = JSON.parse(
+      fixture.iLink.calls.filter((c) => c.url.endsWith("/ilink/bot/sendmessage")).at(-1)!.init?.body ?? "{}",
+    ).msg;
     expect(push.context_token).toBe("ctx-31"); // 任务推送挂上入站上下文，而非空串
 
     // status 带 lastMsgTs（2026-10-06 健康度数据源）：随入站消息更新，重启后同库仍在
     expect(fixture.bridge.status(UID)).toMatchObject({ bound: true, state: "active", lastMsgTs: NOW() });
 
     // 重启模拟：新桥实例同库——token 不丢，推送继续可用
-    const reborn = new WechatBridge({ env: envOf(fixture.iLink.fetch), db: fixture.db, masterKey: fixture.masterKey, conversations: fixture.conversations, notifications: fixture.notifications, now: NOW });
+    const reborn = new WechatBridge({
+      env: envOf(fixture.iLink.fetch),
+      db: fixture.db,
+      masterKey: fixture.masterKey,
+      conversations: fixture.conversations,
+      notifications: fixture.notifications,
+      now: NOW,
+    });
     expect(await reborn.pushToWechat(UID, "重启后")).toEqual({ delivered: true });
-    const push2 = JSON.parse(fixture.iLink.calls.filter((c) => c.url.endsWith("/ilink/bot/sendmessage")).at(-1)!.init?.body ?? "{}").msg;
+    const push2 = JSON.parse(
+      fixture.iLink.calls.filter((c) => c.url.endsWith("/ilink/bot/sendmessage")).at(-1)!.init?.body ?? "{}",
+    ).msg;
     expect(push2.context_token).toBe("ctx-31");
   });
 
   it("pushToWechat 超长文本分段发送（2026-11-04 截断修复）：各段 ≤4000 码点按序完整送达；第二段失败 → 分类结局，首段已发出即已发出", async () => {
     const fixture = makeFixture([{ kind: "text", text: "用不到" }]);
     const sentTexts: string[] = [];
-    fixture.iLink.on((url) => url.endsWith("/ilink/bot/sendmessage"), (call) => {
-      sentTexts.push(JSON.parse(call.init?.body ?? "{}").msg.item_list[0].text_item.text);
-      return iLinkOk;
-    });
+    fixture.iLink.on(
+      (url) => url.endsWith("/ilink/bot/sendmessage"),
+      (call) => {
+        sentTexts.push(JSON.parse(call.init?.body ?? "{}").msg.item_list[0].text_item.text);
+        return iLinkOk;
+      },
+    );
     await bindActive(fixture);
     sentTexts.length = 0; // 绑定欢迎语不计入
     const long = "字".repeat(9000);
@@ -420,10 +599,13 @@ describe("WechatBridge（绑定 / 对话闭环 / 越权 / 过期 / 推送）", (
     // 第二段失败：结局按原因分类（ret=-2 → stale-context），失败即停（剩余段不再尝试），已发段不撤回
     const fixture2 = makeFixture([{ kind: "text", text: "用不到" }]);
     let sendCount = 0;
-    fixture2.iLink.on((url) => url.endsWith("/ilink/bot/sendmessage"), () => {
-      sendCount += 1;
-      return sendCount <= 2 ? iLinkOk : { ret: -2, errmsg: "prepare failed" }; // 欢迎语 + 首段成功，第二段起失败
-    });
+    fixture2.iLink.on(
+      (url) => url.endsWith("/ilink/bot/sendmessage"),
+      () => {
+        sendCount += 1;
+        return sendCount <= 2 ? iLinkOk : { ret: -2, errmsg: "prepare failed" }; // 欢迎语 + 首段成功，第二段起失败
+      },
+    );
     await bindActive(fixture2);
     await expect(fixture2.bridge.pushToWechat(UID, "字".repeat(9000))).resolves.toMatchObject({
       delivered: false,
@@ -435,19 +617,25 @@ describe("WechatBridge（绑定 / 对话闭环 / 越权 / 过期 / 推送）", (
 
   it("startAll：重启后恢复 active 绑定轮询；expired 不启；解绑即停", async () => {
     const fixture = makeFixture([{ kind: "text", text: "用不到" }]);
-    fixture.iLink.on((url) => url.endsWith("/ilink/bot/sendmessage"), () => iLinkOk);
+    fixture.iLink.on(
+      (url) => url.endsWith("/ilink/bot/sendmessage"),
+      () => iLinkOk,
+    );
     await bindActive(fixture);
     // 第二轮 getupdates 永不返回：轮询挂起等消息，解绑后自然退场（无计时器，不阻塞测试退出）
     const first = deferred<void>();
     let polls = 0;
-    fixture.iLink.on((url) => url.endsWith("/ilink/bot/getupdates"), () => {
-      polls += 1;
-      if (polls === 1) {
-        first.resolve();
-        return { ret: 0, errcode: 0, msgs: [] };
-      }
-      return new Promise(() => undefined);
-    });
+    fixture.iLink.on(
+      (url) => url.endsWith("/ilink/bot/getupdates"),
+      () => {
+        polls += 1;
+        if (polls === 1) {
+          first.resolve();
+          return { ret: 0, errcode: 0, msgs: [] };
+        }
+        return new Promise(() => undefined);
+      },
+    );
     const revived = new WechatBridge({
       env: envOf(fixture.iLink.fetch),
       db: fixture.db,
@@ -465,18 +653,26 @@ describe("WechatBridge（绑定 / 对话闭环 / 越权 / 过期 / 推送）", (
 
   it("重绑竞态：在飞的旧轮询循环被取代后自然退场，不产生第二个循环", async () => {
     const fixture = makeFixture([{ kind: "text", text: "用不到" }]);
-    fixture.iLink.on((url) => url.endsWith("/ilink/bot/sendmessage"), () => iLinkOk);
+    fixture.iLink.on(
+      (url) => url.endsWith("/ilink/bot/sendmessage"),
+      () => iLinkOk,
+    );
     const firstArrived = deferred<void>();
     let releaseFirst: () => void = () => undefined;
     let polls = 0;
-    fixture.iLink.on((url) => url.endsWith("/ilink/bot/getupdates"), () => {
-      polls += 1;
-      if (polls === 1) {
-        firstArrived.resolve();
-        return new Promise<void>((resolve) => { releaseFirst = resolve; }).then(() => ({ ret: 0, errcode: 0, msgs: [] }));
-      }
-      return new Promise(() => undefined); // 新循环的拉取挂起（真实长轮询等消息形态）
-    });
+    fixture.iLink.on(
+      (url) => url.endsWith("/ilink/bot/getupdates"),
+      () => {
+        polls += 1;
+        if (polls === 1) {
+          firstArrived.resolve();
+          return new Promise<void>((resolve) => {
+            releaseFirst = resolve;
+          }).then(() => ({ ret: 0, errcode: 0, msgs: [] }));
+        }
+        return new Promise(() => undefined); // 新循环的拉取挂起（真实长轮询等消息形态）
+      },
+    );
     await fixture.bridge.bind(UID, CREDS); // 旧循环：挂在第 1 次拉取（35s 长轮询中）
     await firstArrived.promise;
     await fixture.bridge.unbind(UID); // 解绑时旧循环仍在飞
@@ -491,8 +687,14 @@ describe("WechatBridge（绑定 / 对话闭环 / 越权 / 过期 / 推送）", (
 
   it("qrcode 归属：newQRCode 记归属；他人/未知码轮询 → null；confirmed 用毕除名", async () => {
     const fixture = makeFixture([{ kind: "text", text: "用不到" }]);
-    fixture.iLink.on((url) => url.includes("get_bot_qrcode"), () => ({ qrcode: "qr-x", qrcode_img_content: "https://img.local/x.png" }));
-    fixture.iLink.on((url) => url.includes("qrcode=qr-x"), () => ({ status: "confirmed", bot_token: "bt2", ilink_bot_id: "ib2", ilink_user_id: "iu2" }));
+    fixture.iLink.on(
+      (url) => url.includes("get_bot_qrcode"),
+      () => ({ qrcode: "qr-x", qrcode_img_content: "https://img.local/x.png" }),
+    );
+    fixture.iLink.on(
+      (url) => url.includes("qrcode=qr-x"),
+      () => ({ status: "confirmed", bot_token: "bt2", ilink_bot_id: "ib2", ilink_user_id: "iu2" }),
+    );
     const qr = await fixture.bridge.newQRCode(UID);
     expect(qr).toEqual({ qrcode: "qr-x", content: "https://img.local/x.png" });
     expect(await fixture.bridge.pollQRStatus("别人", "qr-x")).toBeNull(); // 归属不符：劫绑拦截
@@ -513,28 +715,44 @@ describe("WechatBridge（绑定 / 对话闭环 / 越权 / 过期 / 推送）", (
         fn: async () => {
           await gate.promise; // 模拟模型在跑：第一跳挂起，等插话落进 Inbox
           return {
-            message: { role: "assistant", content: [{ type: "tool_call", id: "c1", name: "record_flow", arguments: { category: "餐饮", value: 1, unit: "¥" } }] },
+            message: {
+              role: "assistant",
+              content: [
+                {
+                  type: "tool_call",
+                  id: "c1",
+                  name: "record_flow",
+                  arguments: { category: "餐饮", value: 1, unit: "¥" },
+                },
+              ],
+            },
             finishReason: "tool-calls",
           };
         },
       },
       { kind: "text", text: "已按工作日口径统计。" },
     ]);
-    fixture.iLink.on((url) => url.endsWith("/ilink/bot/sendmessage"), () => iLinkOk);
+    fixture.iLink.on(
+      (url) => url.endsWith("/ilink/bot/sendmessage"),
+      () => iLinkOk,
+    );
     let polls = 0;
-    fixture.iLink.on((url) => url.endsWith("/ilink/bot/getupdates"), () => {
-      polls += 1;
-      const msg = (id: number, text: string, ctx: string) => ({
-        message_id: id,
-        from_user_id: "wxuser-1",
-        message_type: 1,
-        item_list: [{ type: 1, text_item: { text } }],
-        context_token: ctx,
-      });
-      return polls === 1
-        ? { ret: 0, errcode: 0, get_updates_buf: "cur-1", msgs: [msg(21, "统计这周外卖", "ctx-21")] }
-        : { ret: 0, errcode: 0, get_updates_buf: "cur-2", msgs: [msg(22, "只算工作日的", "ctx-22")] };
-    });
+    fixture.iLink.on(
+      (url) => url.endsWith("/ilink/bot/getupdates"),
+      () => {
+        polls += 1;
+        const msg = (id: number, text: string, ctx: string) => ({
+          message_id: id,
+          from_user_id: "wxuser-1",
+          message_type: 1,
+          item_list: [{ type: 1, text_item: { text } }],
+          context_token: ctx,
+        });
+        return polls === 1
+          ? { ret: 0, errcode: 0, get_updates_buf: "cur-1", msgs: [msg(21, "统计这周外卖", "ctx-21")] }
+          : { ret: 0, errcode: 0, get_updates_buf: "cur-2", msgs: [msg(22, "只算工作日的", "ctx-22")] };
+      },
+    );
     await bindActive(fixture);
     const first = fixture.bridge.pollOnce(UID); // 不 await：回合在第一跳挂起（运行中）
     while (fixture.mock.requests.length === 0) await new Promise((r) => setTimeout(r, 1));
@@ -561,14 +779,25 @@ describe("WechatBridge（绑定 / 对话闭环 / 越权 / 过期 / 推送）", (
 
   it("空闲时的纯文本照旧开新回合（steer 路由不误伤正常对话）", async () => {
     const fixture = makeFixture([{ kind: "text", text: "好的，记下了。" }]);
-    fixture.iLink.on((url) => url.endsWith("/ilink/bot/sendmessage"), () => iLinkOk);
+    fixture.iLink.on(
+      (url) => url.endsWith("/ilink/bot/sendmessage"),
+      () => iLinkOk,
+    );
     fixture.iLink.on(
       (url) => url.endsWith("/ilink/bot/getupdates"),
       () => ({
         ret: 0,
         errcode: 0,
         get_updates_buf: "cur-1",
-        msgs: [{ message_id: 41, from_user_id: "wxuser-1", message_type: 1, item_list: [{ type: 1, text_item: { text: "记一下今天跑步 30 分钟" } }], context_token: "ctx-41" }],
+        msgs: [
+          {
+            message_id: 41,
+            from_user_id: "wxuser-1",
+            message_type: 1,
+            item_list: [{ type: 1, text_item: { text: "记一下今天跑步 30 分钟" } }],
+            context_token: "ctx-41",
+          },
+        ],
       }),
     );
     await bindActive(fixture);
@@ -587,26 +816,35 @@ describe("WechatBridge（绑定 / 对话闭环 / 越权 / 过期 / 推送）", (
         kind: "fn",
         fn: async () => {
           await gate.promise; // 第一回合挂起（运行中）
-          return { message: { role: "assistant", content: [{ type: "text", text: "第一回合完成" }] }, finishReason: "stop" };
+          return {
+            message: { role: "assistant", content: [{ type: "text", text: "第一回合完成" }] },
+            finishReason: "stop",
+          };
         },
       },
       { kind: "text", text: "已载入技能" },
     ]);
-    fixture.iLink.on((url) => url.endsWith("/ilink/bot/sendmessage"), () => iLinkOk);
+    fixture.iLink.on(
+      (url) => url.endsWith("/ilink/bot/sendmessage"),
+      () => iLinkOk,
+    );
     let polls = 0;
-    fixture.iLink.on((url) => url.endsWith("/ilink/bot/getupdates"), () => {
-      polls += 1;
-      const msg = (id: number, text: string, ctx: string) => ({
-        message_id: id,
-        from_user_id: "wxuser-1",
-        message_type: 1,
-        item_list: [{ type: 1, text_item: { text } }],
-        context_token: ctx,
-      });
-      return polls === 1
-        ? { ret: 0, errcode: 0, get_updates_buf: "cur-1", msgs: [msg(51, "统计这周外卖", "ctx-51")] }
-        : { ret: 0, errcode: 0, get_updates_buf: "cur-2", msgs: [msg(52, "/技能名 看看", "ctx-52")] };
-    });
+    fixture.iLink.on(
+      (url) => url.endsWith("/ilink/bot/getupdates"),
+      () => {
+        polls += 1;
+        const msg = (id: number, text: string, ctx: string) => ({
+          message_id: id,
+          from_user_id: "wxuser-1",
+          message_type: 1,
+          item_list: [{ type: 1, text_item: { text } }],
+          context_token: ctx,
+        });
+        return polls === 1
+          ? { ret: 0, errcode: 0, get_updates_buf: "cur-1", msgs: [msg(51, "统计这周外卖", "ctx-51")] }
+          : { ret: 0, errcode: 0, get_updates_buf: "cur-2", msgs: [msg(52, "/技能名 看看", "ctx-52")] };
+      },
+    );
     await bindActive(fixture);
     const first = fixture.bridge.pollOnce(UID); // 不 await：第一回合挂起
     while (fixture.mock.requests.length === 0) await new Promise((r) => setTimeout(r, 1));

@@ -60,8 +60,7 @@ interface QqInboundLike {
 
 /** 回复目标：单聊/群聊是两个分支（判别式联合），供 handle 里收窄 */
 type QqReplyTarget =
-  | { scope: "c2c"; targetId: string; msgId?: string }
-  | { scope: "group"; targetId: string; msgId?: string };
+  { scope: "c2c"; targetId: string; msgId?: string } | { scope: "group"; targetId: string; msgId?: string };
 
 export interface QQChannelDeps {
   env: PlatformEnv;
@@ -121,15 +120,16 @@ export class QQChannel implements ImChannelAdapter {
   }
 
   private log(line: string): void {
-    this.deps.log ? this.deps.log(line) : process.stdout.write(`${line}\n`);
+    if (this.deps.log) this.deps.log(line);
+    else process.stdout.write(`${line}\n`);
   }
 
   // ── 部署级配置（AppID / AppSecret，密文落库） ─────────────
 
   private readConfig(): QqConfig | null {
-    const row = this.deps.db.prepare("SELECT config_enc FROM im_channel_config WHERE channel = ?").get(QQ_CHANNEL_ID) as unknown as
-      | { config_enc: string }
-      | undefined;
+    const row = this.deps.db
+      .prepare("SELECT config_enc FROM im_channel_config WHERE channel = ?")
+      .get(QQ_CHANNEL_ID) as unknown as { config_enc: string } | undefined;
     if (!row) return null;
     try {
       const parsed = JSON.parse(open(this.deps.masterKey, row.config_enc)) as Partial<QqConfig>;
@@ -156,9 +156,9 @@ export class QQChannel implements ImChannelAdapter {
 
   /** 只回显 AppID（Secret 永不回传，与模型 Key 同策略） */
   config(): { configured: boolean; appId?: string; updatedTs?: number } {
-    const row = this.deps.db.prepare("SELECT config_enc, updated_ts FROM im_channel_config WHERE channel = ?").get(QQ_CHANNEL_ID) as unknown as
-      | { config_enc: string; updated_ts: number }
-      | undefined;
+    const row = this.deps.db
+      .prepare("SELECT config_enc, updated_ts FROM im_channel_config WHERE channel = ?")
+      .get(QQ_CHANNEL_ID) as unknown as { config_enc: string; updated_ts: number } | undefined;
     const config = this.readConfig();
     if (!config) return { configured: false };
     return { configured: true, appId: config.appId, ...(row ? { updatedTs: row.updated_ts } : {}) };
@@ -183,7 +183,11 @@ export class QQChannel implements ImChannelAdapter {
     return new mod.QQBot({
       appId: config.appId,
       appSecret: config.appSecret,
-      logger: { info: (m: string) => this.log(`[qq] ${m}`), warn: (m: string) => this.log(`[qq] ${m}`), error: (m: string) => this.log(`[qq] ${m}`) },
+      logger: {
+        info: (m: string) => this.log(`[qq] ${m}`),
+        warn: (m: string) => this.log(`[qq] ${m}`),
+        error: (m: string) => this.log(`[qq] ${m}`),
+      },
     });
   }
 
@@ -194,7 +198,9 @@ export class QQChannel implements ImChannelAdapter {
     bot.on("disconnected", (payload) => this.log(`[qq] 连接断开：${JSON.stringify(payload)}`));
     bot.on("error", (error) => this.log(`[qq] 可恢复错误：${error instanceof Error ? error.message : String(error)}`));
     bot.on("message", (_ctx, msg) => {
-      void this.handle(msg).catch((error) => this.log(`[qq] 入站处理失败：${error instanceof Error ? error.message : String(error)}`));
+      void this.handle(msg).catch((error) =>
+        this.log(`[qq] 入站处理失败：${error instanceof Error ? error.message : String(error)}`),
+      );
     });
     this.bot = bot;
     this.abort = new AbortController();
@@ -257,7 +263,10 @@ export class QQChannel implements ImChannelAdapter {
     const boundUid = this.bindings.consumeCode(QQ_CHANNEL_ID, externalId, msg.content);
     if (boundUid !== null) {
       this.bindings.touch(QQ_CHANNEL_ID, externalId, msg.messageId, this.now());
-      await this.replyTo(anchor, "绑定成功！以后直接在这里跟我说话就行；定时任务在「IM 通道」页把通知渠道选成「QQ」即可。");
+      await this.replyTo(
+        anchor,
+        "绑定成功！以后直接在这里跟我说话就行；定时任务在「IM 通道」页把通知渠道选成「QQ」即可。",
+      );
       return;
     }
 
@@ -299,7 +308,10 @@ export class QQChannel implements ImChannelAdapter {
       const asr = item.asr_refer_text ?? "";
       if (asr !== "") parts.push(asr);
     }
-    return parts.filter((part) => part.trim() !== "").join("\n").trim();
+    return parts
+      .filter((part) => part.trim() !== "")
+      .join("\n")
+      .trim();
   }
 
   /** 入站图片 → 附件块（超限/格式不支持给面向用户的说明，不跑回合） */
@@ -311,7 +323,8 @@ export class QQChannel implements ImChannelAdapter {
       if (!item.content_type.startsWith("image/")) continue; // 文件/视频 v1 不接（说明见下）
       images += 1;
       if (images > IMAGE_MAX_COUNT) return { failure: `一条消息最多处理 ${IMAGE_MAX_COUNT} 张图片，分开发吧` };
-      if ((item.size ?? 0) > IMAGE_MAX_BYTES) return { failure: `图片超过 ${Math.round(IMAGE_MAX_BYTES / 1024 / 1024)}MB 上限，压缩后再发` };
+      if ((item.size ?? 0) > IMAGE_MAX_BYTES)
+        return { failure: `图片超过 ${Math.round(IMAGE_MAX_BYTES / 1024 / 1024)}MB 上限，压缩后再发` };
       let bytes: Uint8Array;
       try {
         const response = await this.deps.env.fetch(item.url, { method: "GET" });
@@ -319,17 +332,22 @@ export class QQChannel implements ImChannelAdapter {
         if (response.arrayBuffer === undefined) throw new Error("响应不支持二进制读取");
         bytes = new Uint8Array(await response.arrayBuffer());
       } catch (error) {
-        this.log(`[qq] 图片下载失败（messageId=${msg.messageId}）：${error instanceof Error ? error.message : String(error)}`);
+        this.log(
+          `[qq] 图片下载失败（messageId=${msg.messageId}）：${error instanceof Error ? error.message : String(error)}`,
+        );
         return { failure: "图片下载失败，稍后重发一次试试" };
       }
-      if (bytes.length > IMAGE_MAX_BYTES) return { failure: `图片超过 ${Math.round(IMAGE_MAX_BYTES / 1024 / 1024)}MB 上限，压缩后再发` };
+      if (bytes.length > IMAGE_MAX_BYTES)
+        return { failure: `图片超过 ${Math.round(IMAGE_MAX_BYTES / 1024 / 1024)}MB 上限，压缩后再发` };
       const mediaType = sniffImageType(Buffer.from(bytes));
       if (mediaType === null) return { failure: "收到不支持的图片格式（目前支持 PNG / JPEG / WebP / GIF）" };
       total += bytes.length;
       if (total > ATTACHMENT_TOTAL_MAX_BYTES) return { failure: "这条消息的附件合计过大，分开发吧" };
       blocks.push({ type: "image", mediaType, data: Buffer.from(bytes).toString("base64") });
     }
-    const files = (msg.attachments ?? []).filter((item) => !item.content_type.startsWith("image/") && (item.asr_refer_text ?? "") === "");
+    const files = (msg.attachments ?? []).filter(
+      (item) => !item.content_type.startsWith("image/") && (item.asr_refer_text ?? "") === "",
+    );
     if (files.length > 0 && blocks.length === 0) {
       return { failure: "QQ 通道目前只接文字、语音和图片；文件请到网页端上传。" };
     }
@@ -341,17 +359,32 @@ export class QQChannel implements ImChannelAdapter {
   private enqueueTurn<T>(uid: string, run: () => Promise<T>): Promise<T> {
     const prev = this.turnChains.get(uid) ?? Promise.resolve();
     const next = prev.then(run, run);
-    this.turnChains.set(uid, next.then(() => undefined, () => undefined));
+    this.turnChains.set(
+      uid,
+      next.then(
+        () => undefined,
+        () => undefined,
+      ),
+    );
     return next;
   }
 
   /** 等该用户回合链排空（测试与关停前用） */
   async idle(uid: string): Promise<void> {
     const chain = this.turnChains.get(uid);
-    if (chain !== undefined) await chain.then(() => undefined, () => undefined);
+    if (chain !== undefined)
+      await chain.then(
+        () => undefined,
+        () => undefined,
+      );
   }
 
-  private async runTurn(uid: string, anchor: { scope: "c2c"; targetId: string; msgId?: string }, text: string, attachments: ContentBlock[]): Promise<void> {
+  private async runTurn(
+    uid: string,
+    anchor: { scope: "c2c"; targetId: string; msgId?: string },
+    text: string,
+    attachments: ContentBlock[],
+  ): Promise<void> {
     await this.ensureFeed(uid);
     const cid = QQ_FEED_CID(uid);
     const agent = await this.deps.conversations.agent(uid, cid);
@@ -374,7 +407,10 @@ export class QQChannel implements ImChannelAdapter {
       .filter((event) => event.type === "assistant/message")
       .map((event) =>
         event.type === "assistant/message"
-          ? event.message.content.filter((b) => b.type === "text").map((b) => (b as { text?: string }).text ?? "").join("")
+          ? event.message.content
+              .filter((b) => b.type === "text")
+              .map((b) => (b as { text?: string }).text ?? "")
+              .join("")
           : "",
       )
       .filter((segment) => segment !== "")
@@ -425,7 +461,8 @@ export class QQChannel implements ImChannelAdapter {
       const message = error instanceof Error ? error.message : String(error);
       this.log(`[qq] 任务通知推送失败（降级站内）：${message}`);
       // 平台侧关闭「主动消息」/额度用尽时无法区分具体错误码：按文案归类，供装配层给用户可操作指引
-      if (/主动|proactive|quota|limit|11244|40054/i.test(message)) return { delivered: false, reason: "blocked", message };
+      if (/主动|proactive|quota|limit|11244|40054/i.test(message))
+        return { delivered: false, reason: "blocked", message };
       return { delivered: false, reason: "error", message };
     }
   }

@@ -7,7 +7,10 @@ export function Progress() {
   const [view, setView] = useState<ProgressLoose | null>(null);
 
   useEffect(() => {
-    void api4.progress().then(setView).catch(() => undefined);
+    void api4
+      .progress()
+      .then(setView)
+      .catch(() => undefined);
   }, []);
 
   if (!view) {
@@ -34,7 +37,7 @@ export function Progress() {
       {/* 行为模式（B4 元认知）：结论句优先于图表 */}
       <section className="mb-5 rounded-xl border border-line bg-surface p-4">
         <h2 className="mb-2 text-sm font-semibold text-ink">AI 从你的记录里看到</h2>
-        {((view.insights ?? []).length === 0) ? (
+        {(view.insights ?? []).length === 0 ? (
           <p className="text-sm text-ink3">多记几笔（≥5），这里会开始总结你的规律——时段、分类、坚持节奏</p>
         ) : (
           <ul className="space-y-1.5">
@@ -88,7 +91,10 @@ export function Progress() {
                     <span>上周 {w.lastWeek} 笔</span>
                   </div>
                   <div className="flex h-2 gap-1">
-                    <div className="rounded-full" style={{ width: `${thisPct}%`, background: down ? "var(--warm)" : "var(--accent)" }} />
+                    <div
+                      className="rounded-full"
+                      style={{ width: `${thisPct}%`, background: down ? "var(--warm)" : "var(--accent)" }}
+                    />
                     <div className="rounded-full bg-surface2" style={{ width: `${100 - thisPct}%` }} />
                   </div>
                 </div>

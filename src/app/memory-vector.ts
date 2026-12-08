@@ -67,14 +67,6 @@ function textKey(text: string): string {
   return createHash("sha1").update(text).digest("hex");
 }
 
-interface EmbeddingRow {
-  item_id: string;
-  model_id: string;
-  dims: number;
-  vector: Uint8Array;
-  source_fingerprint: string;
-}
-
 interface ItemEmbedRow {
   id: string;
   kind: string;
@@ -113,7 +105,11 @@ export function createMemoryVector(deps: MemoryVectorDeps) {
   const log = (line: string): void => deps.log?.(line);
 
   /** 单段文本 → 向量；超时/失败 → null（不抛：embedding 故障永不打断调用方链路） */
-  async function embedText(built: { adapter: LlmAdapter; model: string }, text: string, timeoutMs: number): Promise<number[] | null> {
+  async function embedText(
+    built: { adapter: LlmAdapter; model: string },
+    text: string,
+    timeoutMs: number,
+  ): Promise<number[] | null> {
     if (text.trim() === "") return null;
     if (!built.adapter.embed) return null;
     const embedPromise: Promise<number[] | null> = built.adapter
@@ -135,14 +131,16 @@ export function createMemoryVector(deps: MemoryVectorDeps) {
   ): Promise<number[] | null> {
     const tag = vectorModelTag(built.providerId, built.model);
     const key = textKey(text);
-    const row = deps.db.prepare("SELECT dims, vector FROM query_vectors WHERE uid = ? AND text_key = ? AND model_id = ?").get(uid, key, tag) as
-      | { dims: number; vector: Uint8Array }
-      | undefined;
+    const row = deps.db
+      .prepare("SELECT dims, vector FROM query_vectors WHERE uid = ? AND text_key = ? AND model_id = ?")
+      .get(uid, key, tag) as { dims: number; vector: Uint8Array } | undefined;
     if (row) return decodeVector(row.vector);
     const vector = await embedText(built, text, QUERY_EMBED_TIMEOUT_MS);
     if (vector === null) return null;
     deps.db
-      .prepare("INSERT OR REPLACE INTO query_vectors (uid, text_key, model_id, dims, vector, created_ts) VALUES (?, ?, ?, ?, ?, ?)")
+      .prepare(
+        "INSERT OR REPLACE INTO query_vectors (uid, text_key, model_id, dims, vector, created_ts) VALUES (?, ?, ?, ?, ?, ?)",
+      )
       .run(uid, key, tag, vector.length, encodeVector(vector), deps.now());
     return vector;
   }
@@ -194,7 +192,9 @@ export function createMemoryVector(deps: MemoryVectorDeps) {
         const vector = await embedText(built, text, WRITE_EMBED_TIMEOUT_MS);
         if (vector === null) continue;
         deps.db
-          .prepare("INSERT OR REPLACE INTO memory_item_embeddings (uid, item_id, model_id, dims, vector, source_fingerprint, created_ts) VALUES (?, ?, ?, ?, ?, ?, ?)")
+          .prepare(
+            "INSERT OR REPLACE INTO memory_item_embeddings (uid, item_id, model_id, dims, vector, source_fingerprint, created_ts) VALUES (?, ?, ?, ?, ?, ?, ?)",
+          )
           .run(uid, item.id, tag, vector.length, encodeVector(vector), memoryFingerprint(item.content), deps.now());
       }
     },
@@ -204,14 +204,16 @@ export function createMemoryVector(deps: MemoryVectorDeps) {
       if (item.kind !== "interest" || item.topic.trim() === "") return "";
       const key = normalizeTopicKey(item.topic);
       if (key === "") return "";
-      const row = deps.db.prepare("SELECT aliases_json FROM memory_topic_stats WHERE uid = ? AND normalized_key = ?").get(uid, key) as
-        | { aliases_json: string }
-        | undefined;
+      const row = deps.db
+        .prepare("SELECT aliases_json FROM memory_topic_stats WHERE uid = ? AND normalized_key = ?")
+        .get(uid, key) as { aliases_json: string } | undefined;
       if (!row) return "";
       try {
         const aliases = JSON.parse(row.aliases_json) as unknown;
         if (!Array.isArray(aliases)) return "";
-        const extra = aliases.filter((a): a is string => typeof a === "string" && a.trim() !== "" && a !== item.topic && a !== item.content);
+        const extra = aliases.filter(
+          (a): a is string => typeof a === "string" && a.trim() !== "" && a !== item.topic && a !== item.content,
+        );
         return extra.length > 0 ? `；${extra.join("；")}` : "";
       } catch {
         return "";
@@ -228,7 +230,9 @@ export function createMemoryVector(deps: MemoryVectorDeps) {
       const tag = vectorModelTag(built.providerId, built.model);
       const rows = candidateRows(uid, tag, "all");
       // 换过提供方/模型 → 新 tag 下全部无行 → 全量视为缺失，由限速逐轮消化
-      const missing = rows.filter((row) => row.e_vector === null || row.e_fp === null || row.e_fp !== memoryFingerprint(row.content)).slice(0, limit);
+      const missing = rows
+        .filter((row) => row.e_vector === null || row.e_fp === null || row.e_fp !== memoryFingerprint(row.content))
+        .slice(0, limit);
       let filled = 0;
       for (const row of missing) {
         const item: MemoryItem = {
@@ -247,7 +251,9 @@ export function createMemoryVector(deps: MemoryVectorDeps) {
         const vector = await embedText(built, text, WRITE_EMBED_TIMEOUT_MS);
         if (vector === null) break;
         deps.db
-          .prepare("INSERT OR REPLACE INTO memory_item_embeddings (uid, item_id, model_id, dims, vector, source_fingerprint, created_ts) VALUES (?, ?, ?, ?, ?, ?, ?)")
+          .prepare(
+            "INSERT OR REPLACE INTO memory_item_embeddings (uid, item_id, model_id, dims, vector, source_fingerprint, created_ts) VALUES (?, ?, ?, ?, ?, ?, ?)",
+          )
           .run(uid, row.id, tag, vector.length, encodeVector(vector), memoryFingerprint(row.content), deps.now());
         filled += 1;
       }

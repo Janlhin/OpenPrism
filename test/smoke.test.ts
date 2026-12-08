@@ -82,9 +82,9 @@ describe.skipIf(!enabled)("真实厂商冒烟（DeepSeek / deepseek-v4-flash）"
       const reasoning = reasoningDeltas.join("");
       expect(reasoning.length).toBeGreaterThan(0);
       expect(response.message.reasoning).toBe(reasoning);
-      // eslint-disable-next-line no-console
+
       console.log("[smoke] 文本往返:", JSON.stringify(text), "usage:", response.usage);
-      // eslint-disable-next-line no-console
+
       console.log("[smoke] 思维链(前60字):", reasoning.slice(0, 60));
     },
     TIMEOUT,
@@ -96,10 +96,17 @@ describe.skipIf(!enabled)("真实厂商冒烟（DeepSeek / deepseek-v4-flash）"
       const messages: Message[] = [
         { role: "user", content: [{ type: "text", text: 'Call the echo tool with text "smoke-ok". Then say done.' }] },
       ];
-      const first = await adapter.complete(
-        { provider: "smoke", model: model!, system: "You are a test assistant.", messages, tools: [echoTool], maxTokens: 1024 },
+      const first = await adapter.complete({
+        provider: "smoke",
+        model: model!,
+        system: "You are a test assistant.",
+        messages,
+        tools: [echoTool],
+        maxTokens: 1024,
+      });
+      const calls = first.message.content.filter(
+        (b): b is { type: "tool_call"; id: string; name: string; arguments: unknown } => b.type === "tool_call",
       );
-      const calls = first.message.content.filter((b): b is { type: "tool_call"; id: string; name: string; arguments: unknown } => b.type === "tool_call");
       expect(calls.length).toBeGreaterThan(0);
       expect(calls[0]!.name).toBe("echo");
       expect((calls[0]!.arguments as { text?: string }).text).toBe("smoke-ok");
@@ -111,15 +118,19 @@ describe.skipIf(!enabled)("真实厂商冒烟（DeepSeek / deepseek-v4-flash）"
         isError: false,
         content: [{ type: "text", text: "smoke-ok" }],
       });
-      const second = await adapter.complete(
-        { provider: "smoke", model: model!, system: "You are a test assistant.", messages, maxTokens: 512 },
-      );
+      const second = await adapter.complete({
+        provider: "smoke",
+        model: model!,
+        system: "You are a test assistant.",
+        messages,
+        maxTokens: 512,
+      });
       const answer = second.message.content
         .filter((b): b is { type: "text"; text: string } => b.type === "text")
         .map((b) => b.text)
         .join("");
       expect(answer.toLowerCase()).toContain("done");
-      // eslint-disable-next-line no-console
+
       console.log("[smoke] 工具往返最终回答:", JSON.stringify(answer));
     },
     TIMEOUT,
@@ -134,9 +145,7 @@ describe.skipIf(!enabled)("真实厂商冒烟（DeepSeek / deepseek-v4-flash）"
         provider: "smoke",
         model: model!,
         system: "直接输出内容，不要思考太久。",
-        messages: [
-          { role: "user", content: [{ type: "text", text: "从 1 数到 30，每行一个数字，直接开始输出。" }] },
-        ],
+        messages: [{ role: "user", content: [{ type: "text", text: "从 1 数到 30，每行一个数字，直接开始输出。" }] }],
         maxTokens: 1024,
       };
       let failure: unknown;

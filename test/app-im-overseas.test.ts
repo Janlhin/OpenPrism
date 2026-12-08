@@ -19,8 +19,15 @@ type Call = { url: string; body?: string; headers?: Record<string, string> };
 
 function makeFetch(overrides?: (url: string) => Resp | undefined) {
   const calls: Call[] = [];
-  const fetcher = async (url: string, init?: { method?: string; headers?: Record<string, string>; body?: string }): Promise<Resp> => {
-    calls.push({ url, ...(init?.body ? { body: init.body } : {}), ...(init?.headers ? { headers: init.headers } : {}) });
+  const fetcher = async (
+    url: string,
+    init?: { method?: string; headers?: Record<string, string>; body?: string },
+  ): Promise<Resp> => {
+    calls.push({
+      url,
+      ...(init?.body ? { body: init.body } : {}),
+      ...(init?.headers ? { headers: init.headers } : {}),
+    });
     const override = overrides?.(url);
     if (override) return override;
     if (url.includes("getUpdates")) return { ok: true, status: 200, json: async () => ({ ok: true, result: [] }) };
@@ -36,14 +43,29 @@ const notifications = {} as NotificationStore;
 describe("Telegram 通道", () => {
   it("未配置凭证：push 报 unconfigured", async () => {
     const { fetcher } = makeFetch();
-    const ch = new TelegramChannel({ env: nodeEnv, db: testDb(), masterKey: KEY, conversations, notifications, fetcher });
+    const ch = new TelegramChannel({
+      env: nodeEnv,
+      db: testDb(),
+      masterKey: KEY,
+      conversations,
+      notifications,
+      fetcher,
+    });
     expect(ch.status("u1")).toMatchObject({ configured: false, bound: false });
     expect(await ch.push("u1", "hi")).toMatchObject({ delivered: false, reason: "unconfigured" });
   });
 
   it("绑定码 → 绑定 → 主动推送 sendMessage 到 chat_id", async () => {
     const { fetcher, calls } = makeFetch();
-    const ch = new TelegramChannel({ env: nodeEnv, db: testDb(), masterKey: KEY, conversations, notifications, fetcher, log: () => {} });
+    const ch = new TelegramChannel({
+      env: nodeEnv,
+      db: testDb(),
+      masterKey: KEY,
+      conversations,
+      notifications,
+      fetcher,
+      log: () => {},
+    });
     await ch.configure({ botToken: "tg-token" });
     await ch.stop(); // 停掉长轮询，避免测试里空转
     const { code } = ch.bindCode("u1");
@@ -60,7 +82,15 @@ describe("Telegram 通道", () => {
 
   it("未绑定用户回引导；Token 不回显", async () => {
     const { fetcher, calls } = makeFetch();
-    const ch = new TelegramChannel({ env: nodeEnv, db: testDb(), masterKey: KEY, conversations, notifications, fetcher, log: () => {} });
+    const ch = new TelegramChannel({
+      env: nodeEnv,
+      db: testDb(),
+      masterKey: KEY,
+      conversations,
+      notifications,
+      fetcher,
+      log: () => {},
+    });
     await ch.configure({ botToken: "tg-token" });
     await ch.stop();
     await ch.handle({ message_id: 8, chat: { id: 1, type: "private" }, from: { id: 2 }, text: "在吗" });
@@ -72,7 +102,14 @@ describe("Telegram 通道", () => {
 describe("Discord 通道", () => {
   it("未配置凭证：push 报 unconfigured", async () => {
     const { fetcher } = makeFetch();
-    const ch = new DiscordChannel({ env: nodeEnv, db: testDb(), masterKey: KEY, conversations, notifications, fetcher });
+    const ch = new DiscordChannel({
+      env: nodeEnv,
+      db: testDb(),
+      masterKey: KEY,
+      conversations,
+      notifications,
+      fetcher,
+    });
     expect(await ch.push("u1", "hi")).toMatchObject({ delivered: false, reason: "unconfigured" });
   });
 
@@ -86,13 +123,24 @@ describe("Discord 通道", () => {
         onmessage: null as ((e: { data: unknown }) => void) | null,
         onerror: null as ((e: unknown) => void) | null,
         onclose: null as ((e: unknown) => void) | null,
-        send(data: string) { this.sent.push(data); },
+        send(data: string) {
+          this.sent.push(data);
+        },
         close() {},
       };
       sockets.push(sock);
       return sock;
     };
-    const ch = new DiscordChannel({ env: nodeEnv, db: testDb(), masterKey: KEY, conversations, notifications, fetcher, socketFactory, log: () => {} });
+    const ch = new DiscordChannel({
+      env: nodeEnv,
+      db: testDb(),
+      masterKey: KEY,
+      conversations,
+      notifications,
+      fetcher,
+      socketFactory,
+      log: () => {},
+    });
     await ch.configure({ botToken: "dc-token" });
     const sock = sockets[0]!;
     sock.onmessage!({ data: JSON.stringify({ op: 10, d: { heartbeat_interval: 60000 } }) });
@@ -113,7 +161,15 @@ describe("Discord 通道", () => {
 
   it("群消息与机器人自消息被忽略；重复事件只处理一次", async () => {
     const { fetcher, calls } = makeFetch();
-    const ch = new DiscordChannel({ env: nodeEnv, db: testDb(), masterKey: KEY, conversations, notifications, fetcher, log: () => {} });
+    const ch = new DiscordChannel({
+      env: nodeEnv,
+      db: testDb(),
+      masterKey: KEY,
+      conversations,
+      notifications,
+      fetcher,
+      log: () => {},
+    });
     await ch.configure({ botToken: "dc-token" });
     await ch.handleMessage({ id: "g1", channel_id: "c", guild_id: "g", author: { id: "u" }, content: "123456" });
     await ch.handleMessage({ id: "b1", channel_id: "c", author: { id: "u", bot: true }, content: "123456" });
@@ -126,12 +182,21 @@ describe("WhatsApp 通道", () => {
   const payload = (text: string) =>
     JSON.stringify({
       object: "whatsapp_business_account",
-      entry: [{ changes: [{ value: { messages: [{ id: "w1", from: "15551234567", type: "text", text: { body: text } }] } }] }],
+      entry: [
+        { changes: [{ value: { messages: [{ id: "w1", from: "15551234567", type: "text", text: { body: text } }] } }] },
+      ],
     });
 
   it("未配置凭证：push 报 unconfigured；挑战 token 不匹配", async () => {
     const { fetcher } = makeFetch();
-    const ch = new WhatsAppChannel({ env: nodeEnv, db: testDb(), masterKey: KEY, conversations, notifications, fetcher });
+    const ch = new WhatsAppChannel({
+      env: nodeEnv,
+      db: testDb(),
+      masterKey: KEY,
+      conversations,
+      notifications,
+      fetcher,
+    });
     expect(await ch.push("u1", "hi")).toMatchObject({ delivered: false, reason: "unconfigured" });
     expect(ch.verifyChallenge("subscribe", "wrong", "challenge-x")).toBeNull();
   });
@@ -139,8 +204,21 @@ describe("WhatsApp 通道", () => {
   it("签名错误 → 401；签名正确 → 绑定码认领 + 主动推送", async () => {
     const { fetcher, calls } = makeFetch();
     const db = testDb();
-    const ch = new WhatsAppChannel({ env: nodeEnv, db, masterKey: KEY, conversations, notifications, fetcher, log: () => {} });
-    await ch.configure({ accessToken: "wa-token", phoneNumberId: "ph-1", appSecret: "app-secret", verifyToken: "verify-1" });
+    const ch = new WhatsAppChannel({
+      env: nodeEnv,
+      db,
+      masterKey: KEY,
+      conversations,
+      notifications,
+      fetcher,
+      log: () => {},
+    });
+    await ch.configure({
+      accessToken: "wa-token",
+      phoneNumberId: "ph-1",
+      appSecret: "app-secret",
+      verifyToken: "verify-1",
+    });
     expect(ch.verifyChallenge("subscribe", "verify-1", "challenge-x")).toBe("challenge-x");
     expect(JSON.stringify(ch.configView())).not.toContain("wa-token");
     expect(JSON.stringify(ch.configView())).not.toContain("app-secret");
@@ -163,11 +241,28 @@ describe("WhatsApp 通道", () => {
   it("24 小时窗口外模板限制 → blocked（供装配层降级站内）", async () => {
     const { fetcher } = makeFetch((url) =>
       url.includes("/messages")
-        ? { ok: false, status: 400, json: async () => ({ error: { message: "re-engagement message after 24 hour window" } }) }
+        ? {
+            ok: false,
+            status: 400,
+            json: async () => ({ error: { message: "re-engagement message after 24 hour window" } }),
+          }
         : undefined,
     );
-    const ch = new WhatsAppChannel({ env: nodeEnv, db: testDb(), masterKey: KEY, conversations, notifications, fetcher, log: () => {} });
-    await ch.configure({ accessToken: "wa-token", phoneNumberId: "ph-1", appSecret: "app-secret", verifyToken: "verify-1" });
+    const ch = new WhatsAppChannel({
+      env: nodeEnv,
+      db: testDb(),
+      masterKey: KEY,
+      conversations,
+      notifications,
+      fetcher,
+      log: () => {},
+    });
+    await ch.configure({
+      accessToken: "wa-token",
+      phoneNumberId: "ph-1",
+      appSecret: "app-secret",
+      verifyToken: "verify-1",
+    });
     const code = ch.bindCode("u1").code;
     const body = payload(code);
     const sig = `sha256=${createHmac("sha256", "app-secret").update(body, "utf8").digest("hex")}`;

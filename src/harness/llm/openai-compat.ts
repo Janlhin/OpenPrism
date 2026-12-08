@@ -3,8 +3,24 @@
 // fetch 由 PlatformEnv 注入；usage 归一（prompt_tokens 为总输入，缓存命中单列 cacheRead）。
 
 import type { EnvFetchResponse, PlatformEnv } from "../env";
-import { flattenText, imageBlocksOf, plainTextOf, IMAGE_OMITTED_PLACEHOLDER, type AssistantMessage, type Message, type ToolCallBlock, type Usage } from "../types";
-import type { LlmAdapter, LlmCallOptions, LlmEmbeddingRequest, LlmEmbeddingResponse, LlmRequest, LlmResponse } from "./adapter";
+import {
+  flattenText,
+  imageBlocksOf,
+  plainTextOf,
+  IMAGE_OMITTED_PLACEHOLDER,
+  type AssistantMessage,
+  type Message,
+  type ToolCallBlock,
+  type Usage,
+} from "../types";
+import type {
+  LlmAdapter,
+  LlmCallOptions,
+  LlmEmbeddingRequest,
+  LlmEmbeddingResponse,
+  LlmRequest,
+  LlmResponse,
+} from "./adapter";
 import { isAbortLike, isLlmFailure, llmFailure, looksLikeContextOverflow, looksLikeQuota } from "./errors";
 import { IncrementalUtf8Decoder } from "./utf8";
 
@@ -173,7 +189,10 @@ export function createOpenAICompatAdapter(env: PlatformEnv, config: OpenAICompat
           throw llmFailure("TRANSPORT", `embedding transport failure: ${transportReason(error)}`);
         }
         if (!response.ok) await mapHttpError(response);
-        const json = (await response.json().catch(() => null)) as { data?: { embedding?: unknown }[]; model?: unknown } | null;
+        const json = (await response.json().catch(() => null)) as {
+          data?: { embedding?: unknown }[];
+          model?: unknown;
+        } | null;
         const vector = json?.data?.[0]?.embedding;
         if (!Array.isArray(vector) || vector.length === 0 || !vector.every((n) => typeof n === "number")) {
           throw llmFailure("EMPTY_RESPONSE", "embedding response has no numeric vector");
@@ -287,7 +306,6 @@ async function readStream(
   let finishReason: string | undefined;
   let usage: Usage | undefined;
   const toolAcc = new Map<number, { id: string; name: string; args: string }>();
-  let sawDone = false;
 
   const handleLine = (line: string) => {
     if (!line.startsWith("data:")) return;
@@ -295,7 +313,6 @@ async function readStream(
     if (payload.startsWith(" ")) payload = payload.slice(1);
     if (!payload) return;
     if (payload === "[DONE]") {
-      sawDone = true;
       return;
     }
     let parsed: any;
@@ -388,9 +405,7 @@ async function readStream(
     if (buffer) handleLine(buffer);
   } catch (error) {
     if (callerSignal?.aborted) throw llmFailure("ABORTED", "stream aborted");
-    throw isLlmFailure(error)
-      ? error
-      : llmFailure("TRANSPORT", `stream failure: ${transportReason(error)}`);
+    throw isLlmFailure(error) ? error : llmFailure("TRANSPORT", `stream failure: ${transportReason(error)}`);
   } finally {
     controller.signal.removeEventListener("abort", onControllerAbort);
     if (watchdogTimer !== undefined) clearTimeout(watchdogTimer);

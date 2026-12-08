@@ -21,9 +21,11 @@ const LANGUAGES = ["", "zh", "en"];
 /** 身份字段校验（store 层守门，路由与测试共用）；非法即抛错 */
 export function validateIdentityPatch(patch: Partial<AgentIdentity & { name?: string }>): void {
   if (patch.name !== undefined && String(patch.name).length > 64) throw new Error("name 超过 64 字上限");
-  if (patch.description !== undefined && String(patch.description).length > 500) throw new Error("description 超过 500 字上限");
+  if (patch.description !== undefined && String(patch.description).length > 500)
+    throw new Error("description 超过 500 字上限");
   if (patch.name !== undefined && String(patch.name).trim() === "") throw new Error("name 不能为空");
-  if (patch.language !== undefined && !LANGUAGES.includes(patch.language)) throw new Error("language 只能是 '' | zh | en");
+  if (patch.language !== undefined && !LANGUAGES.includes(patch.language))
+    throw new Error("language 只能是 '' | zh | en");
   validateFace(patch);
 }
 
@@ -73,7 +75,8 @@ function toIdentity(row: AgentRow): AgentIdentity {
   };
 }
 
-const IDENTITY_COLS = "id, uid, name, persona_md, bindings_json, description, emoji, color, avatar, language, model_provider_id, created_ts";
+const IDENTITY_COLS =
+  "id, uid, name, persona_md, bindings_json, description, emoji, color, avatar, language, model_provider_id, created_ts";
 
 export class AgentStore {
   constructor(private deps: AgentStoreDeps) {}
@@ -146,10 +149,18 @@ export class AgentStore {
   }
 
   /** 同步快照（systemPrompt 每步重取：身份/灵魂/绑定热更，D4.2）；agent 不存在 = null（退默认身份） */
-  snapshotSync(uid: string, aid: string): { name: string; persona: string; identity: AgentIdentity; binding: AgentBinding } | null {
+  snapshotSync(
+    uid: string,
+    aid: string,
+  ): { name: string; persona: string; identity: AgentIdentity; binding: AgentBinding } | null {
     const row = this.getRow(uid, aid);
     if (!row) return null;
-    return { name: row.name || "助手", persona: row.persona_md, identity: toIdentity(row), binding: AgentStore.toBinding(row.bindings_json) };
+    return {
+      name: row.name || "助手",
+      persona: row.persona_md,
+      identity: toIdentity(row),
+      binding: AgentStore.toBinding(row.bindings_json),
+    };
   }
 
   /** 灵魂编辑：名字不再随 H1 重推导（向导起的名字是显式资产；改名走 updateIdentity） */
@@ -161,7 +172,11 @@ export class AgentStore {
   }
 
   /** 身份补丁（向导/配置页共用）：字段级校验后落库；undefined 字段不动 */
-  async updateIdentity(uid: string, aid: string, patch: Partial<AgentIdentity & { name?: string }>): Promise<AgentEntry> {
+  async updateIdentity(
+    uid: string,
+    aid: string,
+    patch: Partial<AgentIdentity & { name?: string }>,
+  ): Promise<AgentEntry> {
     const row = this.getRow(uid, aid);
     if (!row) throw new Error(`agent "${aid}" 不存在`);
     validateIdentityPatch(patch);
@@ -172,20 +187,37 @@ export class AgentStore {
       color: patch.color ?? row.color,
       avatar: patch.avatar ?? row.avatar,
       language: patch.language ?? row.language,
-      modelProviderId: patch.modelProviderId === undefined ? row.model_provider_id : patch.modelProviderId === "" ? null : patch.modelProviderId,
+      modelProviderId:
+        patch.modelProviderId === undefined
+          ? row.model_provider_id
+          : patch.modelProviderId === ""
+            ? null
+            : patch.modelProviderId,
     };
     this.deps.db
       .prepare(
         "UPDATE agents SET name = ?, description = ?, emoji = ?, color = ?, avatar = ?, language = ?, model_provider_id = ? WHERE id = ? AND uid = ?",
       )
-      .run(next.name, next.description, next.emoji, next.color, next.avatar, next.language, next.modelProviderId, aid, uid);
+      .run(
+        next.name,
+        next.description,
+        next.emoji,
+        next.color,
+        next.avatar,
+        next.language,
+        next.modelProviderId,
+        aid,
+        uid,
+      );
     return { id: aid, name: next.name, createdTs: row.created_ts };
   }
 
   async updateBinding(uid: string, aid: string, binding: AgentBinding): Promise<void> {
     const row = this.getRow(uid, aid);
     if (!row) throw new Error(`agent "${aid}" 不存在`);
-    this.deps.db.prepare("UPDATE agents SET bindings_json = ? WHERE id = ? AND uid = ?").run(JSON.stringify(binding), aid, uid);
+    this.deps.db
+      .prepare("UPDATE agents SET bindings_json = ? WHERE id = ? AND uid = ?")
+      .run(JSON.stringify(binding), aid, uid);
   }
 
   async remove(uid: string, aid: string): Promise<void> {

@@ -81,12 +81,18 @@ export function FlowBoard({ view, reload }: { view: TodayView; reload: () => voi
   const habits = live.filter((p) => !isTimed(p));
   const done = view.plans.filter((p) => p.done);
   const list = bandsOf(timed, view.date);
-  const next = [...(list.find((b) => b.key === "overdue")?.items ?? []), ...(list.find((b) => b.key === "today")?.items ?? [])][0];
+  const next = [
+    ...(list.find((b) => b.key === "overdue")?.items ?? []),
+    ...(list.find((b) => b.key === "today")?.items ?? []),
+  ][0];
   const nextDue = next !== undefined ? dueLabel(next, view.date) : undefined;
   // 「现在做」那一张就是列表里的这一条，提到上面强调一次即可——两处都列会让人以为有两件事
-  const bands = next === undefined
-    ? list
-    : list.map((band) => ({ ...band, items: band.items.filter((p) => p.planId !== next.planId) })).filter((band) => band.items.length > 0);
+  const bands =
+    next === undefined
+      ? list
+      : list
+          .map((band) => ({ ...band, items: band.items.filter((p) => p.planId !== next.planId) }))
+          .filter((band) => band.items.length > 0);
 
   // 现在做那一条只可能是 deadline 型（bandsOf 只喂 timed），直接打卡即可
   const finishNext = async (planId: string) => {
@@ -102,7 +108,13 @@ export function FlowBoard({ view, reload }: { view: TodayView; reload: () => voi
   };
 
   const row = (plan: TodayPlanView) => (
-    <PlanRow key={plan.planId} plan={plan} viewDate={view.date} onChanged={reload} onChecked={(title, seq) => setToast({ title, seq })} />
+    <PlanRow
+      key={plan.planId}
+      plan={plan}
+      viewDate={view.date}
+      onChanged={reload}
+      onChecked={(title, seq) => setToast({ title, seq })}
+    />
   );
 
   return (
@@ -155,7 +167,7 @@ export function FlowBoard({ view, reload }: { view: TodayView; reload: () => voi
             ? "今天该做的时间线清空了——剩下的按日期排在下面"
             : habits.length > 0
               ? "没有带截止日的事，习惯按自己的节奏来"
-              : "今天没有待办——跟助手说一句（\"明天背单词\"\"周五前交报告\"），它会建好"}
+              : '今天没有待办——跟助手说一句（"明天背单词""周五前交报告"），它会建好'}
         </div>
       )}
 

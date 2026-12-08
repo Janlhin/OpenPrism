@@ -11,9 +11,7 @@ import type { DockerClient, DockerExecResult } from "../src/app/skilldocker";
 import { SkillStore } from "../src/app/skills";
 import { testDb } from "./helpers-db";
 
-const PNG_BYTES = Buffer.from([
-  0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0x0d, 0x49, 0x48, 0x44, 0x52,
-]);
+const PNG_BYTES = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0x0d, 0x49, 0x48, 0x44, 0x52]);
 
 const PKG_MD = `---
 name: 压缩图片
@@ -62,7 +60,10 @@ function fakeDocker(behavior: {
   return { docker, calls };
 }
 
-function blobsRecorder(): { blobs: { save(ref: string, mediaType: string, bytes: Buffer): void }; saved: Map<string, { mediaType: string; bytes: Buffer }> } {
+function blobsRecorder(): {
+  blobs: { save(ref: string, mediaType: string, bytes: Buffer): void };
+  saved: Map<string, { mediaType: string; bytes: Buffer }>;
+} {
   const saved = new Map<string, { mediaType: string; bytes: Buffer }>();
   return {
     blobs: {
@@ -81,7 +82,12 @@ function runsRoot(): string {
 
 async function readySkill(runs: string, withImage = true): Promise<{ store: SkillStore; sid: string }> {
   const store = new SkillStore({ db: testDb(), now: () => 1, randomUUID: () => runs });
-  const meta = await store.createFromPackage("u1", { name: "压缩图片", description: "d", pkgSha: "sha1", bodyMd: PKG_MD });
+  const meta = await store.createFromPackage("u1", {
+    name: "压缩图片",
+    description: "d",
+    pkgSha: "sha1",
+    bodyMd: PKG_MD,
+  });
   if (withImage) store.markReady("u1", meta.id, { imageTag: `openprism-skill/${runs}:sha1` });
   return { store, sid: meta.id };
 }
@@ -141,8 +147,18 @@ describe("skill_exec 工具", () => {
     try {
       const { store } = await readySkill("r2");
       const { docker } = fakeDocker({ result: { exitCode: 2, stdout: "", stderr: "Traceback ..." } });
-      const tool = createSkillExecTool({ docker, store, blobs: blobsRecorder().blobs, uid: "u1", runsRoot: root, randomUUID: () => "run-2" });
-      const value = (await tool.execute({ skill_name: "压缩图片", command: "false" }, { signal: new AbortController().signal, env: nodeEnv })) as {
+      const tool = createSkillExecTool({
+        docker,
+        store,
+        blobs: blobsRecorder().blobs,
+        uid: "u1",
+        runsRoot: root,
+        randomUUID: () => "run-2",
+      });
+      const value = (await tool.execute(
+        { skill_name: "压缩图片", command: "false" },
+        { signal: new AbortController().signal, env: nodeEnv },
+      )) as {
         exit_code: number;
         stderr: string;
       };
@@ -163,9 +179,23 @@ describe("skill_exec 工具", () => {
       disabled.store.setEnabled("u1", disabled.sid, false);
       const { docker } = fakeDocker({});
       const ctx = { signal: new AbortController().signal, env: nodeEnv };
-      const tool3 = createSkillExecTool({ docker, store: pasteStore, blobs: blobsRecorder().blobs, uid: "u1", runsRoot: root, randomUUID: () => "run-3" });
+      const tool3 = createSkillExecTool({
+        docker,
+        store: pasteStore,
+        blobs: blobsRecorder().blobs,
+        uid: "u1",
+        runsRoot: root,
+        randomUUID: () => "run-3",
+      });
       await expect(tool3.execute({ skill_name: "压缩图片", command: "x" }, ctx)).rejects.toThrow(/脚本执行环境/);
-      const tool4 = createSkillExecTool({ docker, store: disabled.store, blobs: blobsRecorder().blobs, uid: "u1", runsRoot: root, randomUUID: () => "run-4" });
+      const tool4 = createSkillExecTool({
+        docker,
+        store: disabled.store,
+        blobs: blobsRecorder().blobs,
+        uid: "u1",
+        runsRoot: root,
+        randomUUID: () => "run-4",
+      });
       await expect(tool4.execute({ skill_name: "压缩图片", command: "x" }, ctx)).rejects.toThrow(/不可用/);
     } finally {
       rmSync(root, { recursive: true, force: true });
@@ -177,12 +207,17 @@ describe("skill_exec 工具", () => {
     try {
       const { store } = await readySkill("r5");
       const { docker } = fakeDocker({ error: new Error("docker run 超时（600000ms）已终止") });
-      const tool = createSkillExecTool({ docker, store, blobs: blobsRecorder().blobs, uid: "u1", runsRoot: root, randomUUID: () => "run-5" });
+      const tool = createSkillExecTool({
+        docker,
+        store,
+        blobs: blobsRecorder().blobs,
+        uid: "u1",
+        runsRoot: root,
+        randomUUID: () => "run-5",
+      });
       const ctx = { signal: new AbortController().signal, env: nodeEnv };
       await expect(tool.execute({ skill_name: "压缩图片", command: "sleep 999" }, ctx)).rejects.toThrow(/超时/);
-      await expect(
-        tool.execute({ skill_name: "压缩图片", command: "x".repeat(8193) }, ctx),
-      ).rejects.toThrow(/8192/);
+      await expect(tool.execute({ skill_name: "压缩图片", command: "x".repeat(8193) }, ctx)).rejects.toThrow(/8192/);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -203,7 +238,10 @@ describe("skill_exec 工具", () => {
         randomUUID: () => "run-6",
         limits: { stdoutMax: 200, stderrMax: 100, totalMax: 400 },
       });
-      const value = (await tool.execute({ skill_name: "压缩图片", command: "x" }, { signal: new AbortController().signal, env: nodeEnv })) as {
+      const value = (await tool.execute(
+        { skill_name: "压缩图片", command: "x" },
+        { signal: new AbortController().signal, env: nodeEnv },
+      )) as {
         stdout: string;
       };
       expect(value.stdout).toContain("头部标记");
@@ -239,7 +277,14 @@ describe("skill_exec 工具", () => {
           return { exitCode: 0, stdout: "", stderr: "" };
         },
       };
-      const tool = createSkillExecTool({ docker, store, blobs: blobsRecorder().blobs, uid: "u1", runsRoot: root, randomUUID: () => "run-7" });
+      const tool = createSkillExecTool({
+        docker,
+        store,
+        blobs: blobsRecorder().blobs,
+        uid: "u1",
+        runsRoot: root,
+        randomUUID: () => "run-7",
+      });
       const ctx = { signal: new AbortController().signal, env: nodeEnv };
       const runs = Array.from({ length: MAX_CONCURRENT_SKILL_RUNS + 1 }, (_, i) =>
         tool.execute({ skill_name: "压缩图片", command: `job-${i}` }, ctx).catch(() => undefined),

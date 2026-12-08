@@ -4,7 +4,7 @@
 
 import { mkdir } from "node:fs/promises";
 import { existsSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { resolve } from "node:path";
 import { nodeEnv } from "./env";
 import { appPaths } from "./store";
 import { migrateInlineImages, openDb, dropLegacyTables } from "./db";
@@ -54,7 +54,9 @@ async function main(): Promise<void> {
   const masterKey = await loadOrCreateMasterKey(dataRoot, appPaths(dataRoot).secretKeyFile);
   const users = await loadUsers(db);
   if (maxUsers !== undefined && users.size >= maxUsers) {
-    process.stdout.write(`[openprism] 现有用户 ${users.size} 已达注册上限 ${maxUsers}，新注册将被拒绝（OP_MAX_USERS 可调）\n`);
+    process.stdout.write(
+      `[openprism] 现有用户 ${users.size} 已达注册上限 ${maxUsers}，新注册将被拒绝（OP_MAX_USERS 可调）\n`,
+    );
   }
   const usersByUid = new Map([...users.values()].map((u) => [u.uid, u]));
   const sessions = new SessionStore(db, () => Date.now());
@@ -75,10 +77,17 @@ async function main(): Promise<void> {
   // sessionKey = 会话稳定标识，OpenCode Go 等网关按它带 x-opencode-session（路由与 prompt 缓存）。
   const modelConfigFor = async (uid: string, providerId?: string | null): Promise<ModelConfig | null> =>
     providerId ? readModelProviderConfig(db, uid, providerId) : readModelConfig(db, uid);
-  const adapterFactory = (uid: string, providerId: string | null, config: ModelConfig, sessionKey?: string): LlmAdapter => ({
+  const adapterFactory = (
+    uid: string,
+    providerId: string | null,
+    config: ModelConfig,
+    sessionKey?: string,
+  ): LlmAdapter => ({
     name: "byok-live",
     async complete(request, options) {
-      const live = providerId ? ((await readModelProviderConfig(db, uid, providerId)) ?? config) : ((await readModelConfig(db, uid)) ?? config);
+      const live = providerId
+        ? ((await readModelProviderConfig(db, uid, providerId)) ?? config)
+        : ((await readModelConfig(db, uid)) ?? config);
       const adapter = createOpenAICompatAdapter(nodeEnv, {
         baseURL: live.baseURL,
         apiKey: live.keyEnc ? open(masterKey, live.keyEnc) : "",
@@ -161,7 +170,8 @@ async function main(): Promise<void> {
   // 回合超时看护阈值（2026-11-10 Watchdog 前半）：须大于最长工具超时（skill_exec 上限 600s）。
   // OP_TURN_MAX_MS（毫秒）可覆盖；非正数/小于 60s 一律回落缺省 20 分钟（审查：负值会把一切运行中回合当超时停掉）
   const turnDeadlineRaw = Number(process.env.OP_TURN_MAX_MS ?? "");
-  const turnDeadlineMs = Number.isFinite(turnDeadlineRaw) && turnDeadlineRaw >= 60_000 ? turnDeadlineRaw : DEFAULT_TURN_DEADLINE_MS;
+  const turnDeadlineMs =
+    Number.isFinite(turnDeadlineRaw) && turnDeadlineRaw >= 60_000 ? turnDeadlineRaw : DEFAULT_TURN_DEADLINE_MS;
 
   const conversations = new ConversationStore(
     {
@@ -209,7 +219,11 @@ async function main(): Promise<void> {
   // QQ 通道（2026-12-06）：官方开放平台 WebSocket 出站连接。凭证（AppID/AppSecret）在「IM 通道」页填、密文落库；
   // 未配置时 start() 直接返回，通道状态显示 unconfigured，不影响进程启动。
   const qq = new QQChannel({ env: nodeEnv, db, masterKey, conversations, notifications });
-  void qq.start().catch((error) => process.stdout.write(`[openprism] QQ 通道启动失败：${error instanceof Error ? error.message : String(error)}\n`));
+  void qq
+    .start()
+    .catch((error) =>
+      process.stdout.write(`[openprism] QQ 通道启动失败：${error instanceof Error ? error.message : String(error)}\n`),
+    );
 
   // 海外三通道（2026-12-06）：Telegram / Discord 为出站连接，WhatsApp 为 webhook（路由常驻，无需 start）。
   // 都遵循同一条原则：未配置凭证就静默跳过，绝不因为外接通道拖垮主进程。
@@ -239,7 +253,10 @@ async function main(): Promise<void> {
     if (!adapter) return; // 通道不在注册表（代码下线但库里仍留着该渠道）：静默退站内，任务不算失败
     const status = adapter.status(uidRun);
     // 微信要求「用户近期说过话」才允许主动推送，正文内嵌保活引导；QQ 无此约束，完整标题+正文直发
-    const body = channel === "wechat" ? withContextNudge(`【${task.title}】${text}`, status.lastMsgTs, Date.now()) : `【${task.title}】${text}`;
+    const body =
+      channel === "wechat"
+        ? withContextNudge(`【${task.title}】${text}`, status.lastMsgTs, Date.now())
+        : `【${task.title}】${text}`;
     const outcome = await adapter.push(uidRun, body);
     if (outcome.delivered || outcome.reason === "unbound") return; // 未绑定 = 用户本无期待，静默
     const key = `${uidRun}:${channel}`;
@@ -274,7 +291,10 @@ async function main(): Promise<void> {
     const last = [...events].reverse().find((e) => e.type === "assistant/message");
     const text =
       last && last.type === "assistant/message"
-        ? last.message.content.filter((b) => b.type === "text").map((b) => (b as { text?: string }).text ?? "").join("")
+        ? last.message.content
+            .filter((b) => b.type === "text")
+            .map((b) => (b as { text?: string }).text ?? "")
+            .join("")
         : "（任务已执行，无文本输出）";
     await notifications.push(uidRun, { kind: "task_message", taskId: task.id, text }); // 站内存全文（2026-11-04 截断修复，原裁 500）
     await pushToChannel(uidRun, task, text);
@@ -304,7 +324,10 @@ async function main(): Promise<void> {
     vectorCandidates: async (uid, query, limit) => {
       const hits = await memoryVector.recallHits(uid, query, { scope: "all", limit });
       if (hits === null) return null;
-      return memory.getItemsByIds(uid, hits.map((h) => h.id));
+      return memory.getItemsByIds(
+        uid,
+        hits.map((h) => h.id),
+      );
     },
     embedNewItems: (uid, items) => memoryVector.embedNewItems(uid, items),
   });
@@ -323,7 +346,7 @@ async function main(): Promise<void> {
     try {
       await adapter.embed({ model: config.model, input: "connection test" }, { signal: guard.signal });
     } catch (error) {
-      if (guard.timedOut()) throw new Error(`连接超时（${Math.round(timeoutMs / 1000)}s 无响应）`);
+      if (guard.timedOut()) throw new Error(`连接超时（${Math.round(timeoutMs / 1000)}s 无响应）`, { cause: error });
       throw error;
     } finally {
       guard.cleanup();
@@ -376,7 +399,8 @@ async function main(): Promise<void> {
     tasks,
     runTask: taskRunner,
     now: () => Date.now(),
-    logger: (line) => process.stdout.write(`${line}
+    logger: (line) =>
+      process.stdout.write(`${line}
 `),
   });
   scheduler.start();
@@ -390,21 +414,28 @@ async function main(): Promise<void> {
         for (const item of stuck) {
           const entry = (await conversations.list(item.uid)).find((c) => c.id === item.cid);
           const title = entry?.title ?? item.cid;
-          process.stdout.write(`[openprism] turn watchdog: stop ${item.uid}/${item.cid}（连续运行 ${(item.runningMs / 60000).toFixed(1)} 分钟）\n`);
+          process.stdout.write(
+            `[openprism] turn watchdog: stop ${item.uid}/${item.cid}（连续运行 ${(item.runningMs / 60000).toFixed(1)} 分钟）\n`,
+          );
           await notifications.push(item.uid, {
             kind: "system",
             text: `会话「${title}」的 AI 回合连续运行超过 ${Math.round(item.runningMs / 60000)} 分钟，已被自动停止（可能是模型卡住或任务异常）。部分已生成的内容保留在会话里，可回看或重新发送。`,
           });
         }
       })
-      .catch((error) => process.stdout.write(`[openprism] turn watchdog failed: ${String((error as Error).message)}\n`));
+      .catch((error) =>
+        process.stdout.write(`[openprism] turn watchdog failed: ${String((error as Error).message)}\n`),
+      );
   }, TURN_WATCH_CHECK_MS);
   // 记忆提取调度（2026-09-10，WeKnora 化）：10s 扫描到期用户（去抖 90s 登记的）→ 逐个串行提取；
   // 在飞超时自动判死（进程崩溃后重启即恢复），无需专门恢复逻辑
   const EXTRACT_CHECK_MS = 10 * 1000;
   const extractTimer = setInterval(() => {
     void (async () => {
-      for (const uid of memoryExtractor.dueUids([...users.values()].map((u) => u.uid), Date.now())) {
+      for (const uid of memoryExtractor.dueUids(
+        [...users.values()].map((u) => u.uid),
+        Date.now(),
+      )) {
         const summary = await memoryExtractor.runDue(uid);
         if (summary.segments > 0 || summary.skipped === "model_error") {
           process.stdout.write(
@@ -412,7 +443,9 @@ async function main(): Promise<void> {
           );
         }
       }
-    })().catch((error) => process.stdout.write(`[openprism] memory extract failed: ${String((error as Error).message)}\n`));
+    })().catch((error) =>
+      process.stdout.write(`[openprism] memory extract failed: ${String((error as Error).message)}\n`),
+    );
   }, EXTRACT_CHECK_MS);
   // 每晚整理维护（2026-09-08 引入、2026-09-10 改为只整理）：本地 2–5 点窗口 + 距上次 ≥20h → 合并冗余/过期归档/陈旧降级
   const NIGHTLY_CHECK_MS = 10 * 60 * 1000;
@@ -428,7 +461,9 @@ async function main(): Promise<void> {
   });
 
   await new Promise<void>((resolveListen) => server.listen(port, "0.0.0.0", resolveListen));
-  process.stdout.write(`[openprism] listening on http://127.0.0.1:${port} (data: ${dataRoot}${existsSync(staticDir) ? ", static: web/dist" : ""})\n`);
+  process.stdout.write(
+    `[openprism] listening on http://127.0.0.1:${port} (data: ${dataRoot}${existsSync(staticDir) ? ", static: web/dist" : ""})\n`,
+  );
 
   // 启动补跑：距上次整理超 20h 且有条目 → 后台跑一次 consolidate（不限钟点，作白天补跑）
   void runConsolidateForAll("startup");
@@ -439,7 +474,9 @@ async function main(): Promise<void> {
       const seeded = await tasks.ensureBuiltins(user.uid);
       if (seeded > 0) process.stdout.write(`[openprism] builtin tasks seeded: ${user.username} +${seeded}\n`);
     } catch (error) {
-      process.stdout.write(`[openprism] builtin tasks seed ${user.username} failed: ${String((error as Error).message)}\n`);
+      process.stdout.write(
+        `[openprism] builtin tasks seed ${user.username} failed: ${String((error as Error).message)}\n`,
+      );
     }
   }
 
@@ -459,18 +496,22 @@ async function main(): Promise<void> {
           `[openprism] memory consolidate (${reason}) ${user.username}: reviewed ${result.reviewed}, expired ${result.expired}, demoted ${result.demoted}, merged ${result.merged}\n`,
         );
       } catch (error) {
-        process.stdout.write(`[openprism] memory consolidate (${reason}) ${user.username} failed: ${String((error as Error).message)}\n`);
+        process.stdout.write(
+          `[openprism] memory consolidate (${reason}) ${user.username} failed: ${String((error as Error).message)}\n`,
+        );
       }
       // 向量回填（2026-09-18）：整理后顺带补缺失向量（每轮限速 200 条；未配置 embedding 时内部直返 0）
       try {
         const filled = await memoryVector.backfill(user.uid);
-        if (filled > 0) process.stdout.write(`[openprism] memory embeddings backfill (${reason}) ${user.username}: +${filled}\n`);
+        if (filled > 0)
+          process.stdout.write(`[openprism] memory embeddings backfill (${reason}) ${user.username}: +${filled}\n`);
       } catch (error) {
-        process.stdout.write(`[openprism] memory embeddings backfill (${reason}) ${user.username} failed: ${String((error as Error).message)}\n`);
+        process.stdout.write(
+          `[openprism] memory embeddings backfill (${reason}) ${user.username} failed: ${String((error as Error).message)}\n`,
+        );
       }
     }
   }
-
 }
 
 void main();

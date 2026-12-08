@@ -14,8 +14,12 @@ export interface FaceFields {
 
 /** 形象字段校验（undefined 字段不动）；非法即抛错 */
 export function validateFace(patch: FaceFields): void {
-  if (patch.emoji !== undefined && String(patch.emoji).length > EMOJI_MAX) throw new Error(`emoji 超过 ${EMOJI_MAX} 字上限`);
-  if (patch.avatar !== undefined && patch.avatar !== "" && !AVATAR_RE.test(patch.avatar)) throw new Error("avatar 必须是 data:image/* base64");
-  if (patch.avatar !== undefined && patch.avatar.length > AVATAR_MAX) throw new Error(`avatar 超过 ${AVATAR_MAX} 字符上限`);
-  if (patch.color !== undefined && patch.color !== "" && !COLOR_RE.test(patch.color)) throw new Error("color 需要 #rrggbb");
+  if (patch.emoji !== undefined && String(patch.emoji).length > EMOJI_MAX)
+    throw new Error(`emoji 超过 ${EMOJI_MAX} 字上限`);
+  if (patch.avatar !== undefined && patch.avatar !== "" && !AVATAR_RE.test(patch.avatar))
+    throw new Error("avatar 必须是 data:image/* base64");
+  if (patch.avatar !== undefined && patch.avatar.length > AVATAR_MAX)
+    throw new Error(`avatar 超过 ${AVATAR_MAX} 字符上限`);
+  if (patch.color !== undefined && patch.color !== "" && !COLOR_RE.test(patch.color))
+    throw new Error("color 需要 #rrggbb");
 }

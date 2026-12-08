@@ -7,8 +7,7 @@ import { composeAssistantPrompt, dateLine } from "../src/app/persona";
 import { testDb } from "./helpers-db";
 
 let aidSeq = 0; // 同一 db 内多次 create 需唯一主键
-const store = () =>
-  new AgentStore({ db: testDb(), now: () => 1000, randomUUID: () => `aid-${++aidSeq}` });
+const store = () => new AgentStore({ db: testDb(), now: () => 1000, randomUUID: () => `aid-${++aidSeq}` });
 
 describe("composeAssistantPrompt", () => {
   const NOW = () => Date.UTC(2026, 8, 3, 12, 0, 0);
@@ -99,7 +98,11 @@ describe("AgentStore", () => {
 
   it("snapshotSync：同步取人设/名字/绑定（systemPrompt 每步热读的底座）；不存在返回 null", async () => {
     const s = store();
-    const entry = await s.create("u3", { name: "学姐", persona: "# 随手标题\n温柔。", binding: { tools: ["query_ledger"], skills: ["sk-1"], mcps: [] } });
+    const entry = await s.create("u3", {
+      name: "学姐",
+      persona: "# 随手标题\n温柔。",
+      binding: { tools: ["query_ledger"], skills: ["sk-1"], mcps: [] },
+    });
     const snapshot = s.snapshotSync("u3", entry.id);
     expect(snapshot).not.toBeNull();
     expect(snapshot!.name).toBe("学姐");
@@ -110,7 +113,12 @@ describe("AgentStore", () => {
 });
 
 describe("AgentStore 身份（五步向导，2026-09-07）", () => {
-  const idStore = () => new AgentStore({ db: testDb(), now: () => 1000, randomUUID: () => `aid-${Math.random().toString(36).slice(2, 8)}` });
+  const idStore = () =>
+    new AgentStore({
+      db: testDb(),
+      now: () => 1000,
+      randomUUID: () => `aid-${Math.random().toString(36).slice(2, 8)}`,
+    });
 
   it("create 全身份往返：名字只认表单字段；list/snapshotSync 带身份", async () => {
     const s = idStore();
@@ -144,7 +152,11 @@ describe("AgentStore 身份（五步向导，2026-09-07）", () => {
 
   it("updateIdentity：补丁式更新；modelProviderId 空串清空绑定", async () => {
     const s = idStore();
-    const entry = await s.create("u2", { name: "管家", persona: "x", identity: { description: "a", emoji: "🤖", color: "", language: "", modelProviderId: "prov-9" } });
+    const entry = await s.create("u2", {
+      name: "管家",
+      persona: "x",
+      identity: { description: "a", emoji: "🤖", color: "", language: "", modelProviderId: "prov-9" },
+    });
     await s.updateIdentity("u2", entry.id, { description: "b", modelProviderId: "" });
     const identity = (await s.list("u2"))[0]!.identity;
     expect(identity.description).toBe("b");
@@ -160,7 +172,9 @@ describe("AgentStore 身份（五步向导，2026-09-07）", () => {
     expect(() => validateIdentityPatch({ language: "fr" })).toThrow();
     expect(() => validateIdentityPatch({ color: "red" })).toThrow();
     expect(() => validateIdentityPatch({ name: " " })).toThrow();
-    await expect(s.create("u3", { name: "y", persona: "y", identity: { avatar: "javascript:alert(1)" } as never })).rejects.toThrow();
+    await expect(
+      s.create("u3", { name: "y", persona: "y", identity: { avatar: "javascript:alert(1)" } as never }),
+    ).rejects.toThrow();
     await expect(s.updateIdentity("u3", entry.id, { language: "kk" })).rejects.toThrow();
   });
 });

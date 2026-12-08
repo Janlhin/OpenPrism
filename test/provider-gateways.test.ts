@@ -8,7 +8,11 @@ import { gatewayExtraHeaders, timeoutSignal } from "../src/app/provider-gateways
 
 describe("gatewayExtraHeaders（OpenCode Go 网关头）", () => {
   it("opencode.ai 与其子域带 x-opencode-session + 自报 User-Agent，sessionKey 原样透传", () => {
-    for (const baseURL of ["https://opencode.ai/zen/go/v1", "https://OPENCODE.ai/zen/go/v1", "https://go.opencode.ai/v1"]) {
+    for (const baseURL of [
+      "https://opencode.ai/zen/go/v1",
+      "https://OPENCODE.ai/zen/go/v1",
+      "https://go.opencode.ai/v1",
+    ]) {
       const headers = gatewayExtraHeaders(baseURL, "sess-1");
       expect(headers["x-opencode-session"]).toBe("sess-1");
       expect(headers["User-Agent"]).toMatch(/^OpenPrism\//);

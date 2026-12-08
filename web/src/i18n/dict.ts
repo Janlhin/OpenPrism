@@ -81,7 +81,8 @@ export const zh = {
   "im.wechat.qrScaned": "已扫码——请在微信里点确认",
   "im.wechat.qrExpired": "二维码已过期，关闭后重新获取",
   "im.wechat.qrRefresh": "重新获取二维码",
-  "im.wechat.footer": "通道走腾讯 iLink Bot 官方接口（WeKnora 同款）：扫码授权、纯出站连接（无需公网回调）。登录凭证失效时轮询自动停下，站内会收到重新绑定的提醒。微信限制：机器人的主动推送要挂在你最近的回复上，约 12 小时无回复会暂停——上方会显示通道健康度，收到提醒时随手回一个字即可保持畅通。",
+  "im.wechat.footer":
+    "通道走腾讯 iLink Bot 官方接口（WeKnora 同款）：扫码授权、纯出站连接（无需公网回调）。登录凭证失效时轮询自动停下，站内会收到重新绑定的提醒。微信限制：机器人的主动推送要挂在你最近的回复上，约 12 小时无回复会暂停——上方会显示通道健康度，收到提醒时随手回一个字即可保持畅通。",
   "im.health.never": "未对话",
   "im.health.fresh": "通道新鲜",
   "im.health.soon": "窗口将过期",
@@ -94,12 +95,14 @@ export const zh = {
   "im.qq.desc": "官方开放平台 · 纯出站连接 · 定时任务可推送到 QQ",
   "im.qq.gatewayDown": "网关未连",
   "im.qq.unconfigured": "未配置",
-  "im.qq.configHint": "到 q.qq.com 创建机器人并申请「单聊消息」权限，把 AppID / AppSecret 填在这里。凭证只以密文存在本机，接口不回传 Secret。",
+  "im.qq.configHint":
+    "到 q.qq.com 创建机器人并申请「单聊消息」权限，把 AppID / AppSecret 填在这里。凭证只以密文存在本机，接口不回传 Secret。",
   "im.qq.appId": "AppID",
   "im.qq.appSecret": "AppSecret",
   "im.qq.save": "保存并连接",
   "im.qq.codeHint": "10 分钟内有效——在 QQ 里把这个码发给机器人即完成绑定",
-  "im.qq.boundHint": "已绑定（身份尾号 {tail}）。在 QQ 里私聊机器人即可对话，内容进「QQ 对话」会话（web 端同步可见）；建定时任务时把通知渠道选成「QQ」。QQ 主动消息有每日额度，用户也可在机器人资料卡关掉「接收主动消息」——关掉后提醒只落站内。",
+  "im.qq.boundHint":
+    "已绑定（身份尾号 {tail}）。在 QQ 里私聊机器人即可对话，内容进「QQ 对话」会话（web 端同步可见）；建定时任务时把通知渠道选成「QQ」。QQ 主动消息有每日额度，用户也可在机器人资料卡关掉「接收主动消息」——关掉后提醒只落站内。",
   "im.qq.regenCode": "重新生成绑定码",
   "im.qq.genCodeCta": "生成绑定码，发给机器人完成绑定",
   "im.qq.genCode": "生成绑定码",
@@ -111,7 +114,8 @@ export const zh = {
   "im.overseas.genCode": "生成绑定码",
   "im.overseas.regenCode": "重新生成绑定码",
   "im.overseas.codeHint": "10 分钟内有效——在 {app} 里把这个码发给机器人即完成绑定",
-  "im.overseas.boundHint": "已绑定（身份尾号 {tail}）。在 {app} 里私聊机器人即可对话；建定时任务时把通知渠道选成 {app}。",
+  "im.overseas.boundHint":
+    "已绑定（身份尾号 {tail}）。在 {app} 里私聊机器人即可对话；建定时任务时把通知渠道选成 {app}。",
   "im.overseas.unboundCta": "生成绑定码，发给机器人完成绑定",
   "im.whatsapp.webhookHint": "到 Meta 应用填写 webhook：{url}（verify token 与下方一致）",
 } as const;
@@ -189,25 +193,32 @@ export const en: Record<MsgKey, string> = {
   "im.wechat.qrScaned": "Scanned — please confirm in WeChat",
   "im.wechat.qrExpired": "QR code expired, close and fetch a new one",
   "im.wechat.qrRefresh": "Fetch a new QR code",
-  "im.wechat.footer": "This channel uses Tencent's official iLink Bot API (same as WeKnora): scan to authorize, outbound-only connection, no public callback needed. If the credential expires, polling stops and you get an in-app prompt to rebind. WeChat limits proactive pushes to a recent user message — about 12 hours of silence pauses them. The channel health card above shows the current state; reply with any character to keep it alive.",
+  "im.wechat.footer":
+    "This channel uses Tencent's official iLink Bot API (same as WeKnora): scan to authorize, outbound-only connection, no public callback needed. If the credential expires, polling stops and you get an in-app prompt to rebind. WeChat limits proactive pushes to a recent user message — about 12 hours of silence pauses them. The channel health card above shows the current state; reply with any character to keep it alive.",
   "im.health.never": "No chat yet",
   "im.health.fresh": "Healthy",
   "im.health.soon": "Expiring soon",
   "im.health.stale": "Expired",
-  "im.health.neverHint": "You have never messaged the bot in WeChat. Proactive pushes attach to your message, so send one first.",
-  "im.health.freshHint": "Your last message was {h}h ago; pushes are working. Reply occasionally to keep the channel alive.",
-  "im.health.soonHint": "{h}h since your last reply (WeChat window is ~12–14h). Send a message now so reminders keep arriving.",
-  "im.health.staleHint": "No reply for about {h}h, so the bot cannot push right now. Reply in WeChat to restore it immediately.",
+  "im.health.neverHint":
+    "You have never messaged the bot in WeChat. Proactive pushes attach to your message, so send one first.",
+  "im.health.freshHint":
+    "Your last message was {h}h ago; pushes are working. Reply occasionally to keep the channel alive.",
+  "im.health.soonHint":
+    "{h}h since your last reply (WeChat window is ~12–14h). Send a message now so reminders keep arriving.",
+  "im.health.staleHint":
+    "No reply for about {h}h, so the bot cannot push right now. Reply in WeChat to restore it immediately.",
   "im.qq.name": "QQ bot",
   "im.qq.desc": "Official open platform · outbound-only · reminders can be pushed to QQ",
   "im.qq.gatewayDown": "Gateway offline",
   "im.qq.unconfigured": "Not configured",
-  "im.qq.configHint": "Create a bot at q.qq.com, request the direct-message permission, then paste AppID / AppSecret here. Credentials are stored encrypted and the secret is never returned.",
+  "im.qq.configHint":
+    "Create a bot at q.qq.com, request the direct-message permission, then paste AppID / AppSecret here. Credentials are stored encrypted and the secret is never returned.",
   "im.qq.appId": "AppID",
   "im.qq.appSecret": "AppSecret",
   "im.qq.save": "Save & connect",
   "im.qq.codeHint": "Valid for 10 minutes — send this code to the bot in QQ to finish binding",
-  "im.qq.boundHint": "Bound (id ending {tail}). Direct-message the bot in QQ; messages land in the “QQ chat” conversation and stay visible on the web. Pick “QQ” as the reminder channel when creating tasks. QQ caps proactive messages and users can disable them in the bot profile — when disabled, reminders only land in-app.",
+  "im.qq.boundHint":
+    "Bound (id ending {tail}). Direct-message the bot in QQ; messages land in the “QQ chat” conversation and stay visible on the web. Pick “QQ” as the reminder channel when creating tasks. QQ caps proactive messages and users can disable them in the bot profile — when disabled, reminders only land in-app.",
   "im.qq.regenCode": "Regenerate code",
   "im.qq.genCodeCta": "Generate a binding code and send it to the bot",
   "im.qq.genCode": "Generate code",
@@ -218,7 +229,8 @@ export const en: Record<MsgKey, string> = {
   "im.overseas.genCode": "Generate code",
   "im.overseas.regenCode": "Regenerate code",
   "im.overseas.codeHint": "Valid for 10 minutes — send this code to the bot in {app} to finish binding",
-  "im.overseas.boundHint": "Bound (id ending {tail}). Direct-message the bot in {app} and pick {app} as a task's notification channel.",
+  "im.overseas.boundHint":
+    "Bound (id ending {tail}). Direct-message the bot in {app} and pick {app} as a task's notification channel.",
   "im.overseas.unboundCta": "Generate a binding code and send it to the bot",
   "im.whatsapp.webhookHint": "Set this webhook in your Meta app: {url} (verify token must match the one below)",
 };

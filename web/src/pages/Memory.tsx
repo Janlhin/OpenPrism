@@ -1,7 +1,13 @@
 import { useCallback, useEffect, useState } from "react";
 import { api2, type MemoryItemLoose, type MemoryOverviewLoose, type MemoryTopicLoose } from "../api";
 
-const KIND_LABEL: Record<string, string> = { profile: "画像", preference: "偏好", fact: "事实", task: "任务", interest: "兴趣" };
+const KIND_LABEL: Record<string, string> = {
+  profile: "画像",
+  preference: "偏好",
+  fact: "事实",
+  task: "任务",
+  interest: "兴趣",
+};
 const ORIGIN_LABEL: Record<string, string> = { explicit: "显式", extracted: "后台", manual: "手动" };
 const STATUS_TABS: { key: string; label: string; icon: string }[] = [
   { key: "active", label: "生效中", icon: "✅" },
@@ -32,7 +38,9 @@ export function Memory() {
   const [message, setMessage] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
   const [addForm, setAddForm] = useState({ kind: "fact", content: "", importance: 3, topic: "" });
-  const [editing, setEditing] = useState<{ id: string; content: string; importance: number; topic: string } | null>(null);
+  const [editing, setEditing] = useState<{ id: string; content: string; importance: number; topic: string } | null>(
+    null,
+  );
   const [topics, setTopics] = useState<MemoryTopicLoose[]>([]);
   const [threshold, setThreshold] = useState(3);
 
@@ -63,17 +71,14 @@ export function Memory() {
       await Promise.all([reload(), reloadItems(), reloadTopics()]);
     } catch (e) {
       const msg = (e as Error).message;
-      setMessage(msg === "model_not_configured" ? "先去「模型接入」页配置模型" : msg === "已取消" ? "" : `操作失败：${msg}`);
+      setMessage(
+        msg === "model_not_configured" ? "先去「模型接入」页配置模型" : msg === "已取消" ? "" : `操作失败：${msg}`,
+      );
     } finally {
       setBusy(false);
     }
   };
 
-  const extract = act(async () => {
-    const r = await api2.extractMemory();
-    if (r.skipped === "no_new_input") return "没有新内容可提取";
-    return `提取完成：处理 ${r.segments} 段，+${r.added} 新增 / ~${r.updated} 更新 / -${r.deleted} 删除${r.skipped === "model_error" ? "（部分段失败，稍后自动重试）" : ""}`;
-  });
   const consolidate = act(async () => {
     const r = await api2.consolidateMemory();
     if (r.skipped === "too_soon") return "整理太频繁，稍后再试";
@@ -173,7 +178,8 @@ export function Memory() {
                     disabled={busy}
                     onClick={() =>
                       void act(async () => {
-                        if (!window.confirm(`不再追踪「${topic.topic}」？此后不会再自动计数或晋升。`)) throw new Error("已取消");
+                        if (!window.confirm(`不再追踪「${topic.topic}」？此后不会再自动计数或晋升。`))
+                          throw new Error("已取消");
                         await api2.forgetMemoryTopic(topic.id);
                         return "已不再追踪";
                       })()
@@ -277,7 +283,9 @@ export function Memory() {
       {items.length === 0 ? (
         <div className="rounded-xl border border-line bg-surface px-4 py-12 text-center">
           <p className="text-sm font-medium text-ink">还没有记忆</p>
-          <p className="mt-1 text-xs text-ink3">和伙伴聊天时多说说自己，记忆会自动积累；也可以点右上角「添加」手动记一条。</p>
+          <p className="mt-1 text-xs text-ink3">
+            和伙伴聊天时多说说自己，记忆会自动积累；也可以点右上角「添加」手动记一条。
+          </p>
         </div>
       ) : (
         <ul className="space-y-2">
@@ -335,13 +343,22 @@ export function Memory() {
                 <>
                   <div className="text-[15px] leading-relaxed text-ink">{item.content}</div>
                   <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-ink3">
-                    <span className="rounded-full border border-line px-1.5 py-0.5">{KIND_LABEL[item.kind] ?? item.kind}</span>
-                    {item.topic !== "" && <span className="rounded-full bg-accent3 px-1.5 py-0.5 text-accent">{item.topic}</span>}
-                    <span>{"●".repeat(item.importance)}{"○".repeat(5 - item.importance)}</span>
+                    <span className="rounded-full border border-line px-1.5 py-0.5">
+                      {KIND_LABEL[item.kind] ?? item.kind}
+                    </span>
+                    {item.topic !== "" && (
+                      <span className="rounded-full bg-accent3 px-1.5 py-0.5 text-accent">{item.topic}</span>
+                    )}
+                    <span>
+                      {"●".repeat(item.importance)}
+                      {"○".repeat(5 - item.importance)}
+                    </span>
                     <span>{ORIGIN_LABEL[item.origin] ?? item.origin}</span>
                     <span>{fmtTime(item.validFrom)}</span>
                     {item.status === "pending" && <span className="font-medium text-warm">待你确认</span>}
-                    {item.status === "superseded" && <span>已被更新于 {item.invalidAt ? fmtTime(item.invalidAt) : "—"}</span>}
+                    {item.status === "superseded" && (
+                      <span>已被更新于 {item.invalidAt ? fmtTime(item.invalidAt) : "—"}</span>
+                    )}
                     {item.status === "archived" && <span>已归档</span>}
                     <span className="ml-auto flex gap-2">
                       {item.status === "pending" && (
@@ -349,20 +366,24 @@ export function Memory() {
                           <button
                             className="text-accent hover:underline disabled:opacity-60"
                             disabled={busy}
-                            onClick={() => void act(async () => {
-                              await api2.confirmMemoryItem(item.id);
-                              return "已确认，开始生效";
-                            })()}
+                            onClick={() =>
+                              void act(async () => {
+                                await api2.confirmMemoryItem(item.id);
+                                return "已确认，开始生效";
+                              })()
+                            }
                           >
                             确认
                           </button>
                           <button
                             className="text-warm hover:underline disabled:opacity-60"
                             disabled={busy}
-                            onClick={() => void act(async () => {
-                              await api2.rejectMemoryItem(item.id);
-                              return "已拒绝（不会再学回来）";
-                            })()}
+                            onClick={() =>
+                              void act(async () => {
+                                await api2.rejectMemoryItem(item.id);
+                                return "已拒绝（不会再学回来）";
+                              })()
+                            }
                           >
                             拒绝
                           </button>
@@ -372,11 +393,22 @@ export function Memory() {
                         <>
                           <button
                             className="hover:text-accent hover:underline"
-                            onClick={() => setEditing({ id: item.id, content: item.content, importance: item.importance, topic: item.topic })}
+                            onClick={() =>
+                              setEditing({
+                                id: item.id,
+                                content: item.content,
+                                importance: item.importance,
+                                topic: item.topic,
+                              })
+                            }
                           >
                             编辑
                           </button>
-                          <button className="text-warm hover:underline" disabled={busy} onClick={() => removeItem(item.id)}>
+                          <button
+                            className="text-warm hover:underline"
+                            disabled={busy}
+                            onClick={() => removeItem(item.id)}
+                          >
                             删除
                           </button>
                         </>

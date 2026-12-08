@@ -139,21 +139,27 @@ export async function compactConversation(deps: CompactDeps, options: CompactOpt
   const surface = projectSurface(events);
 
   // 阶段一（裁剪）恒在投影里生效，这里直接按投影后的压力判断
-  const pressure = heuristicRequestTokens(deps.system, deps.tools, surface.map((it) => it.message));
+  const pressure = heuristicRequestTokens(
+    deps.system,
+    deps.tools,
+    surface.map((it) => it.message),
+  );
   const threshold = deps.config.thresholdRatio * deps.config.contextWindow;
   if (!options.force && pressure < threshold) {
     return { changed: false, generation: generationBefore };
   }
 
-  const retainTokens =
-    options.retainTokens ?? Math.round(deps.config.retainRatio * deps.config.contextWindow);
+  const retainTokens = options.retainTokens ?? Math.round(deps.config.retainRatio * deps.config.contextWindow);
   const interval = selectShadowInterval(surface, retainTokens);
   if (!interval) {
     throw new Error("compaction: nothing compressible (surface too small or retention consumes all)");
   }
 
   // 阶段二：摘要（此期间日志可能继续增长）
-  const summary = await requestSummary(deps, interval.items.map((it) => it.message));
+  const summary = await requestSummary(
+    deps,
+    interval.items.map((it) => it.message),
+  );
 
   // 稳定性检查：摘要期间 Surface 变更则放弃提交（事务，设计 §5.4）
   const eventsNow = deps.sessionLog.readAll();
@@ -166,9 +172,7 @@ export async function compactConversation(deps: CompactDeps, options: CompactOpt
   const intervalTokens = interval.items.reduce((sum, it) => sum + heuristicMessageTokens(it.message), 0);
   const summaryTokens = heuristicMessageTokens(summaryCheckpoint(summary));
   if (summaryTokens >= intervalTokens) {
-    throw new Error(
-      `compaction: shrink validation failed (summary ${summaryTokens} >= shadowed ${intervalTokens})`,
-    );
+    throw new Error(`compaction: shrink validation failed (summary ${summaryTokens} >= shadowed ${intervalTokens})`);
   }
 
   // 提交：compaction/summary 事件 + checkpoint 整体替换遮蔽区间

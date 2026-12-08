@@ -23,8 +23,16 @@ function makeStore(db: DatabaseSync): MemoryStore {
   return new MemoryStore({ db, now: () => clock, randomUUID: () => `x${(uidSeq += 1)}` });
 }
 
-function seedChat(db: DatabaseSync, uid: string, cid: string, msgs: { role: string; text: string; ts?: number; eid?: number }[]): void {
-  db.prepare("INSERT OR IGNORE INTO conversations (cid, uid, title, created_ts) VALUES (?, ?, '测试会话', 1)").run(cid, uid);
+function seedChat(
+  db: DatabaseSync,
+  uid: string,
+  cid: string,
+  msgs: { role: string; text: string; ts?: number; eid?: number }[],
+): void {
+  db.prepare("INSERT OR IGNORE INTO conversations (cid, uid, title, created_ts) VALUES (?, ?, '测试会话', 1)").run(
+    cid,
+    uid,
+  );
   let seq = 0;
   let eid = 0;
   for (const m of msgs) {
@@ -44,7 +52,7 @@ function seedChat(db: DatabaseSync, uid: string, cid: string, msgs: { role: stri
 describe("解析与纯函数", () => {
   it("parseDecisionsJson：容忍围栏/杂文；坏 JSON 返回 null", () => {
     expect(parseDecisionsJson('```json\n{"memories":[{"action":"add"}]}\n```')?.memories.length).toBe(1);
-    expect(parseDecisionsJson("前置说明 {\"memories\":[]} 后置")?.memories.length).toBe(0);
+    expect(parseDecisionsJson('前置说明 {"memories":[]} 后置')?.memories.length).toBe(0);
     expect(parseDecisionsJson("完全没有 JSON")).toBeNull();
   });
 
@@ -78,13 +86,23 @@ describe("extractOnce：三 surface 检测 + 决策落库", () => {
         fn: async () => ({
           message: {
             role: "assistant" as const,
-            content: [{ type: "text" as const, text: '{"memories":[{"action":"add","target":null,"kind":"profile","topic":"职业","content":"在医疗影像公司做后端","importance":4,"source":1,"expires_at":null}]}' }],
+            content: [
+              {
+                type: "text" as const,
+                text: '{"memories":[{"action":"add","target":null,"kind":"profile","topic":"职业","content":"在医疗影像公司做后端","importance":4,"source":1,"expires_at":null}]}',
+              },
+            ],
           },
           finishReason: "stop" as string,
         }),
       },
     ]);
-    const extractor = new MemoryExtractor({ db, now: () => clock, memory, adapterFor: async () => ({ adapter: mock.adapter, model: "m" }) });
+    const extractor = new MemoryExtractor({
+      db,
+      now: () => clock,
+      memory,
+      adapterFor: async () => ({ adapter: mock.adapter, model: "m" }),
+    });
     const summary = await extractor.extractOnce("u1", mock.adapter, "m");
     expect(summary.added).toBe(1);
     expect(summary.skipped).toBeUndefined();
@@ -113,13 +131,21 @@ describe("extractOnce：三 surface 检测 + 决策落库", () => {
         fn: async (req: LlmRequest) => {
           prompts.push(JSON.stringify(req.messages));
           return {
-            message: { role: "assistant" as const, content: [{ type: "text" as const, text: '{"memories":[],"topics":[]}' }] },
+            message: {
+              role: "assistant" as const,
+              content: [{ type: "text" as const, text: '{"memories":[],"topics":[]}' }],
+            },
             finishReason: "stop" as string,
           };
         },
       },
     ]);
-    const extractor = new MemoryExtractor({ db, now: () => clock, memory, adapterFor: async () => ({ adapter: mock.adapter, model: "m" }) });
+    const extractor = new MemoryExtractor({
+      db,
+      now: () => clock,
+      memory,
+      adapterFor: async () => ({ adapter: mock.adapter, model: "m" }),
+    });
     const summary = await extractor.extractOnce("u1", mock.adapter, "m");
     expect(summary.skipped).toBe("no_new_input");
     expect(prompts).toHaveLength(0);
@@ -128,12 +154,18 @@ describe("extractOnce：三 surface 检测 + 决策落库", () => {
   it("决策 update：target 索引有效 → 旧条 superseded、新条 active", async () => {
     const db = testDb();
     const memory = makeStore(db);
-    const created = memory.insertItem("u1", { kind: "fact", content: "生产库用的是 MySQL", topic: "数据库", origin: "extracted", importance: 4 });
+    const created = memory.insertItem("u1", {
+      kind: "fact",
+      content: "生产库用的是 MySQL",
+      topic: "数据库",
+      origin: "extracted",
+      importance: 4,
+    });
     seedChat(db, "u1", "c1", [{ role: "user", text: "我们上周把生产库迁到 PostgreSQL 了", ts: 1000 }]);
     const mock = createMockLlmAdapter([
       {
         kind: "fn",
-        fn: async (req: LlmRequest) => ({
+        fn: async (_req: LlmRequest) => ({
           message: {
             role: "assistant" as const,
             content: [
@@ -147,7 +179,12 @@ describe("extractOnce：三 surface 检测 + 决策落库", () => {
         }),
       },
     ]);
-    const extractor = new MemoryExtractor({ db, now: () => clock, memory, adapterFor: async () => ({ adapter: mock.adapter, model: "m" }) });
+    const extractor = new MemoryExtractor({
+      db,
+      now: () => clock,
+      memory,
+      adapterFor: async () => ({ adapter: mock.adapter, model: "m" }),
+    });
     const summary = await extractor.extractOnce("u1", mock.adapter, "m");
     expect(summary.updated).toBe(1);
     expect(memory.getItem("u1", created.item!.id)?.status).toBe("superseded");
@@ -157,7 +194,13 @@ describe("extractOnce：三 surface 检测 + 决策落库", () => {
   it("update 决策内容与旧条相同 → 无操作（旧条不得被自己取代而失效）", async () => {
     const db = testDb();
     const memory = makeStore(db);
-    const created = memory.insertItem("u1", { kind: "fact", content: "生产库用的是 MySQL", topic: "数据库", origin: "extracted", importance: 4 });
+    const created = memory.insertItem("u1", {
+      kind: "fact",
+      content: "生产库用的是 MySQL",
+      topic: "数据库",
+      origin: "extracted",
+      importance: 4,
+    });
     seedChat(db, "u1", "c1", [{ role: "user", text: "生产库还是 MySQL 没变", ts: 1000 }]);
     const mock = createMockLlmAdapter([
       {
@@ -165,13 +208,23 @@ describe("extractOnce：三 surface 检测 + 决策落库", () => {
         fn: async () => ({
           message: {
             role: "assistant" as const,
-            content: [{ type: "text" as const, text: '{"memories":[{"action":"update","target":0,"kind":"fact","topic":"数据库","content":"生产库用的是 MySQL","importance":4,"source":1,"expires_at":null}]}' }],
+            content: [
+              {
+                type: "text" as const,
+                text: '{"memories":[{"action":"update","target":0,"kind":"fact","topic":"数据库","content":"生产库用的是 MySQL","importance":4,"source":1,"expires_at":null}]}',
+              },
+            ],
           },
           finishReason: "stop" as string,
         }),
       },
     ]);
-    const extractor = new MemoryExtractor({ db, now: () => clock, memory, adapterFor: async () => ({ adapter: mock.adapter, model: "m" }) });
+    const extractor = new MemoryExtractor({
+      db,
+      now: () => clock,
+      memory,
+      adapterFor: async () => ({ adapter: mock.adapter, model: "m" }),
+    });
     const summary = await extractor.extractOnce("u1", mock.adapter, "m");
     expect(summary.updated).toBe(0);
     expect(summary.added).toBe(0);
@@ -184,8 +237,16 @@ describe("extractOnce：三 surface 检测 + 决策落库", () => {
     const db = testDb();
     const memory = makeStore(db);
     seedChat(db, "u1", "c1", [{ role: "user", text: "重要的事", ts: 1000 }]);
-    const mock = createMockLlmAdapter([{ kind: "failure", failure: llmFailure("RATE_LIMIT", "mock 限流") }, { kind: "failure", failure: llmFailure("RATE_LIMIT", "mock 限流") }]);
-    const extractor = new MemoryExtractor({ db, now: () => clock, memory, adapterFor: async () => ({ adapter: mock.adapter, model: "m" }) });
+    const mock = createMockLlmAdapter([
+      { kind: "failure", failure: llmFailure("RATE_LIMIT", "mock 限流") },
+      { kind: "failure", failure: llmFailure("RATE_LIMIT", "mock 限流") },
+    ]);
+    const extractor = new MemoryExtractor({
+      db,
+      now: () => clock,
+      memory,
+      adapterFor: async () => ({ adapter: mock.adapter, model: "m" }),
+    });
     const summary = await extractor.extractOnce("u1", mock.adapter, "m");
     expect(summary.skipped).toBe("model_error");
     expect(memory.metaRow("u1").extractCursor).toBeUndefined();
@@ -199,7 +260,12 @@ describe("extractOnce：三 surface 检测 + 决策落库", () => {
       { kind: "text", text: "这不是 JSON" },
       { kind: "text", text: "重试也不是 {坏了" },
     ]);
-    const extractor = new MemoryExtractor({ db, now: () => clock, memory, adapterFor: async () => ({ adapter: mock.adapter, model: "m" }) });
+    const extractor = new MemoryExtractor({
+      db,
+      now: () => clock,
+      memory,
+      adapterFor: async () => ({ adapter: mock.adapter, model: "m" }),
+    });
     const summary = await extractor.extractOnce("u1", mock.adapter, "m");
     expect(summary.added).toBe(0);
     expect(memory.metaRow("u1").extractCursor).toBeGreaterThan(0); // 推进了
@@ -215,14 +281,39 @@ describe("extractOnce：三 surface 检测 + 决策落库", () => {
     ins.run("u1", 0, "event", 999, "餐饮", "早餐", 12, "¥", 999); // 首笔 seq=0：水位线起点必须包含（cursor??0 会永久漏掉它）
     ins.run("u1", 1, "event", 1000, "餐饮", "午餐", 28, "¥", 1000);
     ins.run("u1", 2, "event", 1001, "餐饮", "晚餐", 35, "¥", 1001);
-    db.prepare("INSERT INTO tasks (id, uid, title, instruction, trigger_json, enabled, tz_offset_minutes, created_ts) VALUES ('t1', 'u1', '喝水提醒', '提醒我喝水', '{}', 1, 0, 1)").run();
+    db.prepare(
+      "INSERT INTO tasks (id, uid, title, instruction, trigger_json, enabled, tz_offset_minutes, created_ts) VALUES ('t1', 'u1', '喝水提醒', '提醒我喝水', '{}', 1, 0, 1)",
+    ).run();
 
     const requests: LlmRequest[] = [];
     const mock = createMockLlmAdapter([
-      { kind: "fn", fn: async (req) => { requests.push(req); return { message: { role: "assistant" as const, content: [{ type: "text" as const, text: '{"memories":[]}' }] }, finishReason: "stop" as string }; } },
-      { kind: "fn", fn: async (req) => { requests.push(req); return { message: { role: "assistant" as const, content: [{ type: "text" as const, text: '{"memories":[]}' }] }, finishReason: "stop" as string }; } },
+      {
+        kind: "fn",
+        fn: async (req) => {
+          requests.push(req);
+          return {
+            message: { role: "assistant" as const, content: [{ type: "text" as const, text: '{"memories":[]}' }] },
+            finishReason: "stop" as string,
+          };
+        },
+      },
+      {
+        kind: "fn",
+        fn: async (req) => {
+          requests.push(req);
+          return {
+            message: { role: "assistant" as const, content: [{ type: "text" as const, text: '{"memories":[]}' }] },
+            finishReason: "stop" as string,
+          };
+        },
+      },
     ]);
-    const extractor = new MemoryExtractor({ db, now: () => clock, memory, adapterFor: async () => ({ adapter: mock.adapter, model: "m" }) });
+    const extractor = new MemoryExtractor({
+      db,
+      now: () => clock,
+      memory,
+      adapterFor: async () => ({ adapter: mock.adapter, model: "m" }),
+    });
     const summary = await extractor.extractOnce("u1", mock.adapter, "m");
     expect(summary.segments).toBeGreaterThanOrEqual(2); // ledger + tasks
     const ledgerPrompt = requests[0] ? [requests[0]!.system, JSON.stringify(requests[0]!.messages)].join("\n") : "";
@@ -232,12 +323,28 @@ describe("extractOnce：三 surface 检测 + 决策落库", () => {
     expect(memory.metaRow("u1").tasksFingerprint).toBeDefined();
 
     // void 行也要渲染（作废是记忆事件）
-    db.prepare("INSERT INTO ledger_entries (uid, seq, kind, ts, source, target_seq, reason) VALUES ('u1', 3, 'void', 1002, 'ui', 0, '记错了')").run();
+    db.prepare(
+      "INSERT INTO ledger_entries (uid, seq, kind, ts, source, target_seq, reason) VALUES ('u1', 3, 'void', 1002, 'ui', 0, '记错了')",
+    ).run();
     requests.length = 0;
     const mock2 = createMockLlmAdapter([
-      { kind: "fn", fn: async (req) => { requests.push(req); return { message: { role: "assistant" as const, content: [{ type: "text" as const, text: '{"memories":[]}' }] }, finishReason: "stop" as string }; } },
+      {
+        kind: "fn",
+        fn: async (req) => {
+          requests.push(req);
+          return {
+            message: { role: "assistant" as const, content: [{ type: "text" as const, text: '{"memories":[]}' }] },
+            finishReason: "stop" as string,
+          };
+        },
+      },
     ]);
-    const extractor2 = new MemoryExtractor({ db, now: () => clock, memory, adapterFor: async () => ({ adapter: mock2.adapter, model: "m" }) });
+    const extractor2 = new MemoryExtractor({
+      db,
+      now: () => clock,
+      memory,
+      adapterFor: async () => ({ adapter: mock2.adapter, model: "m" }),
+    });
     await extractor2.extractOnce("u1", mock2.adapter, "m");
     const voidPrompt = requests[0] ? JSON.stringify(requests[0]!.messages) : "";
     expect(voidPrompt).toContain("作废");
@@ -251,9 +358,23 @@ describe("extractOnce：三 surface 检测 + 决策落库", () => {
     seedChat(db, "u1", "c1", [{ role: "user", text: "新话题", ts: 1000 }]);
     const requests: LlmRequest[] = [];
     const mock = createMockLlmAdapter([
-      { kind: "fn", fn: async (req) => { requests.push(req); return { message: { role: "assistant" as const, content: [{ type: "text" as const, text: '{"memories":[]}' }] }, finishReason: "stop" as string }; } },
+      {
+        kind: "fn",
+        fn: async (req) => {
+          requests.push(req);
+          return {
+            message: { role: "assistant" as const, content: [{ type: "text" as const, text: '{"memories":[]}' }] },
+            finishReason: "stop" as string,
+          };
+        },
+      },
     ]);
-    const extractor = new MemoryExtractor({ db, now: () => clock, memory, adapterFor: async () => ({ adapter: mock.adapter, model: "m" }) });
+    const extractor = new MemoryExtractor({
+      db,
+      now: () => clock,
+      memory,
+      adapterFor: async () => ({ adapter: mock.adapter, model: "m" }),
+    });
     await extractor.extractOnce("u1", mock.adapter, "m");
     expect(JSON.stringify(requests[0]!.messages)).toContain("旧主题");
   });
@@ -320,7 +441,12 @@ describe("consolidate", () => {
     const db = testDb();
     const memory = makeStore(db);
     const mock = createMockLlmAdapter([]);
-    const extractor = new MemoryExtractor({ db, now: () => clock, memory, adapterFor: async () => ({ adapter: mock.adapter, model: "m" }) });
+    const extractor = new MemoryExtractor({
+      db,
+      now: () => clock,
+      memory,
+      adapterFor: async () => ({ adapter: mock.adapter, model: "m" }),
+    });
     memory.insertItem("u1", { kind: "fact", content: "只有一条", origin: "extracted" });
     const r = await extractor.consolidate("u1", mock.adapter, "m");
     expect(r.skipped).toBe("too_few_items");
@@ -333,14 +459,34 @@ describe("consolidate", () => {
   it("近重复合并：词重叠组 → LLM 裁决合并为一条，旧条 superseded", async () => {
     const db = testDb();
     const memory = makeStore(db);
-    memory.insertItem("u1", { kind: "preference", content: "喜欢简洁的回复风格", topic: "回复风格", origin: "extracted" });
+    memory.insertItem("u1", {
+      kind: "preference",
+      content: "喜欢简洁的回复风格",
+      topic: "回复风格",
+      origin: "extracted",
+    });
     memory.insertItem("u1", { kind: "preference", content: "偏好简洁的回复", topic: "回答风格", origin: "extracted" }); // 不同 topic 避免同键取代
     const mock = createMockLlmAdapter([
-      { kind: "fn", fn: async () => ({ message: { role: "assistant" as const, content: [{ type: "text" as const, text: '{"merged":"偏好简洁的回复风格"}' }] }, finishReason: "stop" as string }) },
+      {
+        kind: "fn",
+        fn: async () => ({
+          message: {
+            role: "assistant" as const,
+            content: [{ type: "text" as const, text: '{"merged":"偏好简洁的回复风格"}' }],
+          },
+          finishReason: "stop" as string,
+        }),
+      },
     ]);
-    const extractor = new MemoryExtractor({ db, now: () => clock, memory, adapterFor: async () => ({ adapter: mock.adapter, model: "m" }) });
+    const extractor = new MemoryExtractor({
+      db,
+      now: () => clock,
+      memory,
+      adapterFor: async () => ({ adapter: mock.adapter, model: "m" }),
+    });
     // 造满 6 条触发整理（两条近似 + 四条其他）
-    for (const t of ["事实A", "事实B", "事实C", "事实D"]) memory.insertItem("u1", { kind: "fact", content: t, origin: "extracted" });
+    for (const t of ["事实A", "事实B", "事实C", "事实D"])
+      memory.insertItem("u1", { kind: "fact", content: t, origin: "extracted" });
     const result = await extractor.consolidate("u1", mock.adapter, "m", true);
     expect(result.merged).toBe(1);
     expect(memory.listItems("u1", { status: "active", kind: "preference" }).length).toBe(1);
@@ -351,14 +497,22 @@ describe("migrateLegacyMemory", () => {
   it("l2/槽 → 条目；水位线初始化=现状；幂等", () => {
     const db = testDb();
     // 模拟 schema v1 老库（DDL 已不再建这两张表，2026-10-01 删）
-    db.exec("CREATE TABLE l2_entries (uid TEXT NOT NULL, surface TEXT NOT NULL, id TEXT NOT NULL, section TEXT NOT NULL DEFAULT '', text TEXT NOT NULL, refs_json TEXT NOT NULL DEFAULT '[]', created_ts INTEGER NOT NULL, updated_ts INTEGER, PRIMARY KEY (uid, surface, id))");
-    db.exec("CREATE TABLE memory_slots (uid TEXT NOT NULL, slot TEXT NOT NULL, content_md TEXT NOT NULL DEFAULT '', updated_ts INTEGER, PRIMARY KEY (uid, slot))");
-    db.prepare("INSERT INTO conversations (cid, uid, title, created_ts) VALUES ('c1', 'u1', '旧会话', 1)").run();
-    db.prepare("INSERT INTO conversation_events (cid, seq, type, ts, role, event_json) VALUES ('c1', 0, 'user/message', 1, 'user', ?)").run(
-      JSON.stringify({ message: { role: "user", content: [{ type: "text", text: "历史消息" }] } }),
+    db.exec(
+      "CREATE TABLE l2_entries (uid TEXT NOT NULL, surface TEXT NOT NULL, id TEXT NOT NULL, section TEXT NOT NULL DEFAULT '', text TEXT NOT NULL, refs_json TEXT NOT NULL DEFAULT '[]', created_ts INTEGER NOT NULL, updated_ts INTEGER, PRIMARY KEY (uid, surface, id))",
     );
-    db.prepare("INSERT INTO l2_entries (uid, surface, id, section, text, refs_json, created_ts) VALUES ('u1', 'chat', 'old1', '话题', '用户在测试旧链', '[\"chat:c1\"]', 100)").run();
-    db.prepare("INSERT INTO memory_slots (uid, slot, content_md, updated_ts) VALUES ('u1', 'profile', '旧画像工程师[^1]。\\n\\n[^1]: chat', 200)").run();
+    db.exec(
+      "CREATE TABLE memory_slots (uid TEXT NOT NULL, slot TEXT NOT NULL, content_md TEXT NOT NULL DEFAULT '', updated_ts INTEGER, PRIMARY KEY (uid, slot))",
+    );
+    db.prepare("INSERT INTO conversations (cid, uid, title, created_ts) VALUES ('c1', 'u1', '旧会话', 1)").run();
+    db.prepare(
+      "INSERT INTO conversation_events (cid, seq, type, ts, role, event_json) VALUES ('c1', 0, 'user/message', 1, 'user', ?)",
+    ).run(JSON.stringify({ message: { role: "user", content: [{ type: "text", text: "历史消息" }] } }));
+    db.prepare(
+      "INSERT INTO l2_entries (uid, surface, id, section, text, refs_json, created_ts) VALUES ('u1', 'chat', 'old1', '话题', '用户在测试旧链', '[\"chat:c1\"]', 100)",
+    ).run();
+    db.prepare(
+      "INSERT INTO memory_slots (uid, slot, content_md, updated_ts) VALUES ('u1', 'profile', '旧画像工程师[^1]。\\n\\n[^1]: chat', 200)",
+    ).run();
     migrateLegacyMemory(db, { now: () => 1000, randomUUID: () => "r1" });
 
     const memory = makeStore(db);
@@ -382,7 +536,8 @@ describe("migrateLegacyMemory", () => {
   it("无旧表的新库：不抛，直接落标记（schema v2 起不再建旧表）", () => {
     const db = testDb();
     expect(() => migrateLegacyMemory(db, { now: () => 1000, randomUUID: () => "r1" })).not.toThrow();
-    const flag = db.prepare("SELECT value FROM meta WHERE key = 'memory_v2_migrated'").get() as { value: string } | undefined;
+    const flag = db.prepare("SELECT value FROM meta WHERE key = 'memory_v2_migrated'").get() as
+      { value: string } | undefined;
     expect(flag?.value).toBe("1000");
     // 重跑：标记已存在，直接返回
     expect(() => migrateLegacyMemory(db, { now: () => 2000, randomUUID: () => "r2" })).not.toThrow();
@@ -404,7 +559,12 @@ describe("主题计数与语义候选（2026-09-18）", () => {
     const memory = makeStore(db);
     seedChat(db, "u1", "c1", [{ role: "user", text: "最近在弄门店排班管理", ts: 1000 }]);
     let call = 0;
-    const output = (): string => ['{"memories":[],"topics":["门店排班管理"]}', '{"memories":[],"topics":["店排班管理"]}', '{"memories":[],"topics":[" 门店排班管理 "]}'][Math.min(call, 2)]!;
+    const output = (): string =>
+      [
+        '{"memories":[],"topics":["门店排班管理"]}',
+        '{"memories":[],"topics":["店排班管理"]}',
+        '{"memories":[],"topics":[" 门店排班管理 "]}',
+      ][Math.min(call, 2)]!;
     const step = (): MockScriptStep => ({
       kind: "fn",
       fn: async () => ({
@@ -444,16 +604,34 @@ describe("主题计数与语义候选（2026-09-18）", () => {
     const db = testDb();
     const memory = makeStore(db);
     for (let i = 0; i < 20; i++) {
-      memory.insertItem("u1", { kind: "fact", content: `填充条目内容编号 ${i} 号`, topic: `填充主题${i}`, origin: "extracted" });
+      memory.insertItem("u1", {
+        kind: "fact",
+        content: `填充条目内容编号 ${i} 号`,
+        topic: `填充主题${i}`,
+        origin: "extracted",
+      });
     }
-    const target = memory.insertItem("u1", { kind: "fact", content: "用户正在减脂控制饮食", topic: "身体状况", origin: "extracted" });
+    const target = memory.insertItem("u1", {
+      kind: "fact",
+      content: "用户正在减脂控制饮食",
+      topic: "身体状况",
+      origin: "extracted",
+    });
     seedChat(db, "u1", "c1", [{ role: "user", text: "帮我看看这周吃了什么", ts: 1000 }]);
     let capturedPrompt = "";
     const captureStep: MockScriptStep = {
       kind: "fn",
       fn: async (req: LlmRequest) => {
-        capturedPrompt = req.messages[0]!.content.filter((b): b is { type: "text"; text: string } => b.type === "text").map((b) => b.text).join("");
-        return { message: { role: "assistant" as const, content: [{ type: "text" as const, text: '{"memories":[],"topics":[]}' }] }, finishReason: "stop" as string };
+        capturedPrompt = req.messages[0]!.content.filter((b): b is { type: "text"; text: string } => b.type === "text")
+          .map((b) => b.text)
+          .join("");
+        return {
+          message: {
+            role: "assistant" as const,
+            content: [{ type: "text" as const, text: '{"memories":[],"topics":[]}' }],
+          },
+          finishReason: "stop" as string,
+        };
       },
     };
     const mock = createMockLlmAdapter([captureStep, captureStep]);
@@ -489,7 +667,15 @@ describe("主题计数与语义候选（2026-09-18）", () => {
       {
         kind: "fn",
         fn: async () => ({
-          message: { role: "assistant" as const, content: [{ type: "text" as const, text: '{"memories":[{"action":"add","target":null,"kind":"fact","topic":"爱好","content":"用户在学钢琴","importance":3,"source":1,"expires_at":null}],"topics":["乐器学习"]}' }] },
+          message: {
+            role: "assistant" as const,
+            content: [
+              {
+                type: "text" as const,
+                text: '{"memories":[{"action":"add","target":null,"kind":"fact","topic":"爱好","content":"用户在学钢琴","importance":3,"source":1,"expires_at":null}],"topics":["乐器学习"]}',
+              },
+            ],
+          },
           finishReason: "stop" as string,
         }),
       },
@@ -513,7 +699,12 @@ describe("主题计数与语义候选（2026-09-18）", () => {
     const db = testDb();
     const memory = makeStore(db);
     memory.insertItem("u1", { kind: "interest", content: "门店排班管理", topic: "门店排班管理", origin: "extracted" });
-    const f1 = memory.insertItem("u1", { kind: "fact", content: "用户偏好靠窗座位", topic: "出行", origin: "extracted" });
+    const f1 = memory.insertItem("u1", {
+      kind: "fact",
+      content: "用户偏好靠窗座位",
+      topic: "出行",
+      origin: "extracted",
+    });
     const f2 = memory.insertItem("u1", { kind: "fact", content: "用户对花生过敏", topic: "饮食", origin: "extracted" });
     seedChat(db, "u1", "c1", [{ role: "user", text: "聊聊出行和饮食吧", ts: 1000 }]);
     let capturedPrompt = "";
@@ -521,18 +712,32 @@ describe("主题计数与语义候选（2026-09-18）", () => {
       {
         kind: "fn",
         fn: async (req: LlmRequest) => {
-          capturedPrompt = req.messages[0]!.content.filter((b): b is { type: "text"; text: string } => b.type === "text").map((b) => b.text).join("");
+          capturedPrompt = req.messages[0]!.content.filter(
+            (b): b is { type: "text"; text: string } => b.type === "text",
+          )
+            .map((b) => b.text)
+            .join("");
           return {
             message: {
               role: "assistant" as const,
-              content: [{ type: "text" as const, text: '{"memories":[{"action":"update","target":0,"kind":"fact","topic":"出行","content":"用户坐高铁只买靠窗座位","importance":3,"source":1,"expires_at":null},{"action":"delete","target":1}]}' }],
+              content: [
+                {
+                  type: "text" as const,
+                  text: '{"memories":[{"action":"update","target":0,"kind":"fact","topic":"出行","content":"用户坐高铁只买靠窗座位","importance":3,"source":1,"expires_at":null},{"action":"delete","target":1}]}',
+                },
+              ],
             },
             finishReason: "stop" as string,
           };
         },
       },
     ]);
-    const extractor = new MemoryExtractor({ db, now: () => clock, memory, adapterFor: async () => ({ adapter: mock.adapter, model: "m" }) });
+    const extractor = new MemoryExtractor({
+      db,
+      now: () => clock,
+      memory,
+      adapterFor: async () => ({ adapter: mock.adapter, model: "m" }),
+    });
     await extractor.extractOnce("u1", mock.adapter, "m");
     expect(capturedPrompt).toContain("用户偏好靠窗座位"); // 非 interest 条目照常进候选
     expect(capturedPrompt).not.toContain("门店排班管理"); // interest 对模型不可见

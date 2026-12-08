@@ -67,7 +67,9 @@ async function fileAttachment(file: File): Promise<PendingAttachment> {
   if (file.size > TEXT_MAX_BYTES) throw new Error(`文件「${file.name}」超过 2MB——请截取需要的部分再上传`);
   const bytes = new Uint8Array(await file.arrayBuffer());
   if (bytes.subarray(0, 8000).includes(0)) {
-    throw new Error(`文件「${file.name}」是二进制格式（PDF / Office / 压缩包等），暂不解析——请上传文本（.md/.txt/.csv/.json/代码）或直接截图`);
+    throw new Error(
+      `文件「${file.name}」是二进制格式（PDF / Office / 压缩包等），暂不解析——请上传文本（.md/.txt/.csv/.json/代码）或直接截图`,
+    );
   }
   let text: string;
   try {
@@ -197,9 +199,17 @@ export function AttachmentTray({
       </button>
       {!allowImages && <span className="text-xs text-ink3">{imageHint}</span>}
       {blocked.map((item) => (
-        <span key={item.id} className="flex items-center gap-1.5 rounded-lg border border-dashed border-warm bg-warm2/40 px-1.5 py-1">
+        <span
+          key={item.id}
+          className="flex items-center gap-1.5 rounded-lg border border-dashed border-warm bg-warm2/40 px-1.5 py-1"
+        >
           {item.preview && (
-            <button type="button" title="点击看大图" className="cursor-zoom-in" onClick={() => openImage({ src: item.preview!, name: item.name })}>
+            <button
+              type="button"
+              title="点击看大图"
+              className="cursor-zoom-in"
+              onClick={() => openImage({ src: item.preview!, name: item.name })}
+            >
               <img src={item.preview} alt={item.name} className="h-10 w-10 rounded object-cover opacity-70" />
             </button>
           )}
@@ -226,7 +236,11 @@ export function AttachmentTray({
               className="block cursor-zoom-in transition hover:opacity-90"
               onClick={() => item.preview && openImage({ src: item.preview, name: item.name })}
             >
-              <img src={item.preview} alt={item.name} className="h-14 w-14 rounded-lg border border-line object-cover" />
+              <img
+                src={item.preview}
+                alt={item.name}
+                className="h-14 w-14 rounded-lg border border-line object-cover"
+              />
             </button>
             <button
               type="button"
@@ -238,12 +252,20 @@ export function AttachmentTray({
             </button>
           </span>
         ) : (
-          <span key={item.id} className="flex items-center gap-1.5 rounded-lg border border-line bg-surface2 px-2.5 py-1.5 text-xs text-ink2">
+          <span
+            key={item.id}
+            className="flex items-center gap-1.5 rounded-lg border border-line bg-surface2 px-2.5 py-1.5 text-xs text-ink2"
+          >
             <span className="max-w-40 truncate" title={item.name}>
               {item.name}
             </span>
             <span className="text-ink3">{formatBytes(item.bytes)}</span>
-            <button type="button" title="移除" className="font-bold text-warm" onClick={() => onChange(items.filter((each) => each.id !== item.id))}>
+            <button
+              type="button"
+              title="移除"
+              className="font-bold text-warm"
+              onClick={() => onChange(items.filter((each) => each.id !== item.id))}
+            >
               ×
             </button>
           </span>

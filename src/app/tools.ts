@@ -94,7 +94,7 @@ export function createLedgerTools(deps: LedgerToolsDeps): AppTool[] {
         scope: {
           type: "string",
           description:
-            "day | week | month | year | ndays | deadline。周期习惯（每天/每周…重复做的事）用 day/week/month/year 并带 timesPerPeriod（如\"每天背单词\"=day+timesPerPeriod 1、\"每周运动三天\"=week+timesPerPeriod 3）——跨周期自动续期，配额达成才算完成。不带 timesPerPeriod 的 day/week/month/year 是只覆盖创建所在那个周期的一次性计划（\"今天要做的\"=day、\"这周目标\"=week），周期过了就淡出，不要拿它装习惯。ndays=最近 N 天窗口内的一次性冲刺；一次性带截止日的事用 deadline 并填 due（打过一次就算完成，如\"周五前交报告\"）。用户话里没有明确周期也没有截止日就先问一句要哪种，不要猜。",
+            'day | week | month | year | ndays | deadline。周期习惯（每天/每周…重复做的事）用 day/week/month/year 并带 timesPerPeriod（如"每天背单词"=day+timesPerPeriod 1、"每周运动三天"=week+timesPerPeriod 3）——跨周期自动续期，配额达成才算完成。不带 timesPerPeriod 的 day/week/month/year 是只覆盖创建所在那个周期的一次性计划（"今天要做的"=day、"这周目标"=week），周期过了就淡出，不要拿它装习惯。ndays=最近 N 天窗口内的一次性冲刺；一次性带截止日的事用 deadline 并填 due（打过一次就算完成，如"周五前交报告"）。用户话里没有明确周期也没有截止日就先问一句要哪种，不要猜。',
         },
         due: {
           type: "string",
@@ -105,12 +105,12 @@ export function createLedgerTools(deps: LedgerToolsDeps): AppTool[] {
         timesPerPeriod: {
           type: "integer",
           description:
-            "每周期目标数（≥1 整数，仅 day/week/month/year）：周期习惯必带。day=每天打卡几次（\"每天喝8杯水\"=8）；week/month/year=每期要覆盖几个不同日子（\"每周运动三天\"=3，同一天打两卡只算 1 天）。",
+            '每周期目标数（≥1 整数，仅 day/week/month/year）：周期习惯必带。day=每天打卡几次（"每天喝8杯水"=8）；week/month/year=每期要覆盖几个不同日子（"每周运动三天"=3，同一天打两卡只算 1 天）。',
         },
         details: {
           type: "string",
           description:
-            "执行内容（可选，≤8000 字自由文本）：具体步骤/组数×次数/发力要点/配方/流程等。用户给了具体做法就存进来——之后问\"这个怎么做/今天练什么\"会按它指导执行。改用 update_plan。",
+            '执行内容（可选，≤8000 字自由文本）：具体步骤/组数×次数/发力要点/配方/流程等。用户给了具体做法就存进来——之后问"这个怎么做/今天练什么"会按它指导执行。改用 update_plan。',
         },
       },
     },
@@ -118,30 +118,55 @@ export function createLedgerTools(deps: LedgerToolsDeps): AppTool[] {
       schema: {
         type: "object",
         required: ["planId", "title"],
-        properties: { planId: { type: "string" }, title: { type: "string" }, scope: { type: "string" }, timesPerPeriod: { type: "integer" } },
+        properties: {
+          planId: { type: "string" },
+          title: { type: "string" },
+          scope: { type: "string" },
+          timesPerPeriod: { type: "integer" },
+        },
       },
       render: (_args, value) => {
         const v = value as { title: string; scope?: string; timesPerPeriod?: number; hasDetails?: boolean };
-        const quota = v.timesPerPeriod !== undefined ? `（习惯：${{ day: "每天", week: "每周", month: "每月", year: "每年" }[v.scope ?? "day"] ?? "每期"} ${v.timesPerPeriod}${v.scope === "day" ? " 次" : " 天"}）` : "";
-        return [{ type: "text", text: `已建计划「${v.title}」${quota}${v.hasDetails === true ? "（已存执行内容）" : ""}` }];
+        const quota =
+          v.timesPerPeriod !== undefined
+            ? `（习惯：${{ day: "每天", week: "每周", month: "每月", year: "每年" }[v.scope ?? "day"] ?? "每期"} ${v.timesPerPeriod}${v.scope === "day" ? " 次" : " 天"}）`
+            : "";
+        return [
+          { type: "text", text: `已建计划「${v.title}」${quota}${v.hasDetails === true ? "（已存执行内容）" : ""}` },
+        ];
       },
     },
     async execute(args) {
-      const input = (args ?? {}) as { title?: string; scope?: string; due?: string; ndays?: number; timesPerPeriod?: number; details?: string; goalId?: string };
-      if (input.goalId !== undefined) throw new Error("目标层级（方向/阶段/项目）已下线，计划都是独立待办，不要传 goalId");
+      const input = (args ?? {}) as {
+        title?: string;
+        scope?: string;
+        due?: string;
+        ndays?: number;
+        timesPerPeriod?: number;
+        details?: string;
+        goalId?: string;
+      };
+      if (input.goalId !== undefined)
+        throw new Error("目标层级（方向/阶段/项目）已下线，计划都是独立待办，不要传 goalId");
       if (typeof input.title !== "string" || input.title.trim() === "") throw new Error("title 必填");
       if (input.title.trim().length > 200) throw new Error("title 过长（≤200 字）");
       const details = typeof input.details === "string" ? input.details.trim() : undefined; // 非 string（null/number）视为未提供，与 mergePlanUpdate/HTTP 同口径
-      if (details !== undefined && details.length > PLAN_DETAILS_MAX_CHARS) throw new Error(`details 过长（≤${PLAN_DETAILS_MAX_CHARS} 字），精简或分条存放`);
+      if (details !== undefined && details.length > PLAN_DETAILS_MAX_CHARS)
+        throw new Error(`details 过长（≤${PLAN_DETAILS_MAX_CHARS} 字），精简或分条存放`);
       const scopes = ["day", "week", "month", "year", "ndays", "deadline"] as const;
       const scope = scopes.find((s) => s === input.scope);
       if (!scope) throw new Error(`scope 必须是 ${scopes.join(" | ")}`);
-      if (scope === "deadline" && typeof input.due !== "string") throw new Error("scope=deadline 需要 due（YYYY-MM-DD）");
-      if (scope === "ndays" && (typeof input.ndays !== "number" || input.ndays < 1)) throw new Error("scope=ndays 需要 ndays ≥ 1");
+      if (scope === "deadline" && typeof input.due !== "string")
+        throw new Error("scope=deadline 需要 due（YYYY-MM-DD）");
+      if (scope === "ndays" && (typeof input.ndays !== "number" || input.ndays < 1))
+        throw new Error("scope=ndays 需要 ndays ≥ 1");
       if (input.timesPerPeriod !== undefined && (!Number.isInteger(input.timesPerPeriod) || input.timesPerPeriod < 1)) {
         throw new Error("timesPerPeriod 需为 ≥1 的整数");
       }
-      if (input.timesPerPeriod !== undefined && !(scope === "day" || scope === "week" || scope === "month" || scope === "year")) {
+      if (
+        input.timesPerPeriod !== undefined &&
+        !(scope === "day" || scope === "week" || scope === "month" || scope === "year")
+      ) {
         throw new Error("timesPerPeriod 只支持 day | week | month | year（deadline/ndays 是一次性计划，没有每期配额）");
       }
       const planId = `plan-${randomUUID().slice(0, 8)}`;
@@ -157,7 +182,13 @@ export function createLedgerTools(deps: LedgerToolsDeps): AppTool[] {
         ...(input.timesPerPeriod !== undefined ? { timesPerPeriod: input.timesPerPeriod } : {}),
         ...(details !== undefined && details !== "" ? { details } : {}),
       });
-      return { planId, title: input.title.trim(), scope, ...(input.timesPerPeriod !== undefined ? { timesPerPeriod: input.timesPerPeriod } : {}), ...(details !== undefined && details !== "" ? { hasDetails: true } : {}) };
+      return {
+        planId,
+        title: input.title.trim(),
+        scope,
+        ...(input.timesPerPeriod !== undefined ? { timesPerPeriod: input.timesPerPeriod } : {}),
+        ...(details !== undefined && details !== "" ? { hasDetails: true } : {}),
+      };
     },
     isConcurrencySafe: () => false,
   };
@@ -165,23 +196,32 @@ export function createLedgerTools(deps: LedgerToolsDeps): AppTool[] {
   const updatePlan: AppTool = {
     name: "update_plan",
     domain: "ledger",
-    description: "修改计划：标题/截止日/周期/每期配额/执行内容，只传要改的字段，未提供的保持原值。比取消重建好——planId 不变，已打的卡都还在。",
+    description:
+      "修改计划：标题/截止日/周期/每期配额/执行内容，只传要改的字段，未提供的保持原值。比取消重建好——planId 不变，已打的卡都还在。",
     parameters: {
       type: "object",
       required: ["planId"],
       properties: {
         planId: { type: "string", description: "要改的计划 planId（query_ledger 的 plans 里有）" },
         title: { type: "string" },
-        scope: { type: "string", description: "day | week | month | year | ndays | deadline；周期换了就改成用户最新说法" },
-        due: { type: "string", description: "截止日 YYYY-MM-DD（scope=deadline 必有）；相对期限换算规则同 create_plan" },
+        scope: {
+          type: "string",
+          description: "day | week | month | year | ndays | deadline；周期换了就改成用户最新说法",
+        },
+        due: {
+          type: "string",
+          description: "截止日 YYYY-MM-DD（scope=deadline 必有）；相对期限换算规则同 create_plan",
+        },
         ndays: { type: "integer", description: "最近 N 天（scope=ndays 必填）" },
         timesPerPeriod: {
           type: "integer",
-          description: "改每周期目标数（≥1 整数，仅 day/week/month/year）：把普通计划升级成习惯（带上即跨周期续期），或改习惯配额（\"每周改成 4 天\"）。scope 换到 deadline/ndays 时不可带。",
+          description:
+            '改每周期目标数（≥1 整数，仅 day/week/month/year）：把普通计划升级成习惯（带上即跨周期续期），或改习惯配额（"每周改成 4 天"）。scope 换到 deadline/ndays 时不可带。',
         },
         details: {
           type: "string",
-          description: "执行内容（≤8000 字自由文本）：组数×次数/步骤/要点。传了就整体替换；传空串 = 清除；不传 = 保持。",
+          description:
+            "执行内容（≤8000 字自由文本）：组数×次数/步骤/要点。传了就整体替换；传空串 = 清除；不传 = 保持。",
         },
       },
     },
@@ -189,7 +229,12 @@ export function createLedgerTools(deps: LedgerToolsDeps): AppTool[] {
       schema: {
         type: "object",
         required: ["planId", "title"],
-        properties: { planId: { type: "string" }, title: { type: "string" }, hasDetails: { type: "boolean" }, detailsCleared: { type: "boolean" } },
+        properties: {
+          planId: { type: "string" },
+          title: { type: "string" },
+          hasDetails: { type: "boolean" },
+          detailsCleared: { type: "boolean" },
+        },
       },
       render: (_args, value) => {
         const v = value as { title: string; hasDetails?: boolean; detailsCleared?: boolean };
@@ -198,9 +243,20 @@ export function createLedgerTools(deps: LedgerToolsDeps): AppTool[] {
       },
     },
     async execute(args) {
-      const input = (args ?? {}) as { planId?: string; title?: string; scope?: string; due?: string; ndays?: number; timesPerPeriod?: number; details?: string; goalId?: string };
-      if (input.goalId !== undefined) throw new Error("目标层级（方向/阶段/项目）已下线，计划都是独立待办，不要传 goalId");
-      if (typeof input.planId !== "string" || input.planId === "") throw new Error("planId 必填（query_ledger 的 plans 里有）");
+      const input = (args ?? {}) as {
+        planId?: string;
+        title?: string;
+        scope?: string;
+        due?: string;
+        ndays?: number;
+        timesPerPeriod?: number;
+        details?: string;
+        goalId?: string;
+      };
+      if (input.goalId !== undefined)
+        throw new Error("目标层级（方向/阶段/项目）已下线，计划都是独立待办，不要传 goalId");
+      if (typeof input.planId !== "string" || input.planId === "")
+        throw new Error("planId 必填（query_ledger 的 plans 里有）");
       const hit = ledger.activeRecords().find((r) => r.kind === "plan" && (r as PlanRecord).planId === input.planId);
       if (!hit) throw new Error(`planId "${input.planId}" 不存在，先用 query_ledger 查`);
       const cur = hit as PlanRecord;
@@ -225,7 +281,8 @@ export function createLedgerTools(deps: LedgerToolsDeps): AppTool[] {
   const checkinPlan: AppTool = {
     name: "checkin_plan",
     domain: "ledger",
-    description: "打卡：认证某个计划做了/没做。只基于用户明确说出的完成事实打卡（用户说「练完了/做了/打一下卡」才算）；定时提醒、状态播报里不得凭历史推断替用户打卡，没听到用户确认就先问。planId 从 query_ledger 的结果里拿。昨天做了忘了打，带 date 补卡；打错了用 void_flow 撤——刚打的 seq 在回执里，历史打卡的 seq 从 query_ledger what=today 该计划的 checkins 里拿。",
+    description:
+      "打卡：认证某个计划做了/没做。只基于用户明确说出的完成事实打卡（用户说「练完了/做了/打一下卡」才算）；定时提醒、状态播报里不得凭历史推断替用户打卡，没听到用户确认就先问。planId 从 query_ledger 的结果里拿。昨天做了忘了打，带 date 补卡；打错了用 void_flow 撤——刚打的 seq 在回执里，历史打卡的 seq 从 query_ledger what=today 该计划的 checkins 里拿。",
     parameters: {
       type: "object",
       required: ["planId"],
@@ -240,7 +297,12 @@ export function createLedgerTools(deps: LedgerToolsDeps): AppTool[] {
       schema: {
         type: "object",
         required: ["planId", "done", "at", "seq"],
-        properties: { planId: { type: "string" }, done: { type: "boolean" }, at: { type: "integer" }, seq: { type: "integer" } },
+        properties: {
+          planId: { type: "string" },
+          done: { type: "boolean" },
+          at: { type: "integer" },
+          seq: { type: "integer" },
+        },
       },
       render: (_args, value) => {
         const v = value as { done: boolean };
@@ -278,9 +340,29 @@ export function createLedgerTools(deps: LedgerToolsDeps): AppTool[] {
       date?: string;
       streakDays?: number;
       flows?: { category: string }[];
-      plans?: { planId?: string; title: string; state?: string; due?: string; doneToday?: boolean; doneAt?: number; checkins?: { seq: number }[]; scope?: string; timesPerPeriod?: number; periodCount?: number; hasDetails?: boolean }[];
+      plans?: {
+        planId?: string;
+        title: string;
+        state?: string;
+        due?: string;
+        doneToday?: boolean;
+        doneAt?: number;
+        checkins?: { seq: number }[];
+        scope?: string;
+        timesPerPeriod?: number;
+        periodCount?: number;
+        hasDetails?: boolean;
+      }[];
       top3?: { kind: string; title: string; planId?: string; due?: string; progress?: string; hasDetails?: boolean }[];
-      plan?: { planId: string; title: string; scope: string; details?: string; due?: string; ndays?: number; timesPerPeriod?: number };
+      plan?: {
+        planId: string;
+        title: string;
+        scope: string;
+        details?: string;
+        due?: string;
+        ndays?: number;
+        timesPerPeriod?: number;
+      };
       total?: number;
       truncated?: boolean;
     };
@@ -288,7 +370,12 @@ export function createLedgerTools(deps: LedgerToolsDeps): AppTool[] {
       // 单查（2026-10-17）：details 全文原样输出——模型照此指导用户执行
       const p = v.plan;
       const head = `计划「${p.title}」(${p.planId}, ${p.scope}${p.due !== undefined ? `, 截止 ${p.due}` : ""}${p.ndays !== undefined ? `, ${p.ndays} 天窗口` : ""}${p.timesPerPeriod !== undefined ? `, 每期 ${p.timesPerPeriod}` : ""})`;
-      return [{ type: "text", text: p.details !== undefined ? `${head} 执行内容：\n${p.details}` : `${head}\n（未存执行内容）` }];
+      return [
+        {
+          type: "text",
+          text: p.details !== undefined ? `${head} 执行内容：\n${p.details}` : `${head}\n（未存执行内容）`,
+        },
+      ];
     }
     if (v.date !== undefined) {
       const undone = (v.plans ?? []).filter((p) => p.state !== "done");
@@ -297,14 +384,19 @@ export function createLedgerTools(deps: LedgerToolsDeps): AppTool[] {
         `${v.date}：${(v.flows ?? []).length} 笔流水、${(v.plans ?? []).length} 个计划（${undone.length} 个未完成）、连续记录 ${v.streakDays} 天`,
       ];
       if ((v.top3 ?? []).length > 0) {
-        lines.push(`今日必做：${v.top3!.map((t) => `${t.title}${t.progress !== undefined ? ` ${t.progress}` : ""}${t.hasDetails ? " 有详情" : ""}${t.planId !== undefined ? `(${t.planId})` : ""}`).join("；")}`);
+        lines.push(
+          `今日必做：${v.top3!.map((t) => `${t.title}${t.progress !== undefined ? ` ${t.progress}` : ""}${t.hasDetails ? " 有详情" : ""}${t.planId !== undefined ? `(${t.planId})` : ""}`).join("；")}`,
+        );
       }
       if (undone.length > 0) {
         lines.push(
           `未完成计划：${undone
             .slice(0, 10)
             .map((p) => {
-              const seqs = (p.checkins ?? []).slice(0, 2).map((c) => c.seq).join("/"); // 撤历史卡凭据（作废走 void_flow）
+              const seqs = (p.checkins ?? [])
+                .slice(0, 2)
+                .map((c) => c.seq)
+                .join("/"); // 撤历史卡凭据（作废走 void_flow）
               // 习惯计划显示本期进度（本周 2/3）替代 state 词——模型/用户据此判断还差几次
               const stateText =
                 p.timesPerPeriod !== undefined
@@ -317,31 +409,54 @@ export function createLedgerTools(deps: LedgerToolsDeps): AppTool[] {
       }
       const doneTodayList = (v.plans ?? []).filter((p) => p.doneToday === true);
       if (doneTodayList.length > 0) {
-        lines.push(`今日完成：${doneTodayList.slice(0, 10).map((p) => p.title).join("、")}${doneTodayList.length > 10 ? ` 等 ${doneTodayList.length} 个` : ""}`);
+        lines.push(
+          `今日完成：${doneTodayList
+            .slice(0, 10)
+            .map((p) => p.title)
+            .join("、")}${doneTodayList.length > 10 ? ` 等 ${doneTodayList.length} 个` : ""}`,
+        );
       }
       // 完成存档行（评审 2026-09-30 W1）：模型只看得见回执，每周复盘按 doneAt 归类自然周全靠这行（载荷窗口 30 天）
       const archive = (v.plans ?? [])
         .filter((p) => p.state === "done" && p.doneAt !== undefined)
         .sort((a, b) => (b.doneAt ?? 0) - (a.doneAt ?? 0));
       if (archive.length > 0) {
-        const shown = archive.slice(0, 20).map((p) => `${p.title}(${new Date(p.doneAt!).toISOString().slice(5, 10)})`).join("、");
-        lines.push(`近 30 天完成 ${archive.length} 条：${shown}${archive.length > 20 ? ` 等 ${archive.length} 条` : ""}`);
+        const shown = archive
+          .slice(0, 20)
+          .map((p) => `${p.title}(${new Date(p.doneAt!).toISOString().slice(5, 10)})`)
+          .join("、");
+        lines.push(
+          `近 30 天完成 ${archive.length} 条：${shown}${archive.length > 20 ? ` 等 ${archive.length} 条` : ""}`,
+        );
       }
       return [{ type: "text", text: lines.join("\n") }];
     }
     if (v.plans !== undefined) {
       const names = v.plans
         .slice(0, 10)
-        .map((p) => `${p.title}(${p.planId ?? "?"}${p.timesPerPeriod !== undefined ? `, 习惯${p.timesPerPeriod}` : ""}${p.due !== undefined ? `, 截止 ${p.due}` : ""}${p.hasDetails ? ", 有详情可查(what=plan)" : ""})`)
+        .map(
+          (p) =>
+            `${p.title}(${p.planId ?? "?"}${p.timesPerPeriod !== undefined ? `, 习惯${p.timesPerPeriod}` : ""}${p.due !== undefined ? `, 截止 ${p.due}` : ""}${p.hasDetails ? ", 有详情可查(what=plan)" : ""})`,
+        )
         .join("；");
       const more = (v.total ?? v.plans.length) - Math.min(10, v.plans.length);
-      return [{ type: "text", text: `共 ${v.total} 个计划${v.truncated ? `（列表截断为前 ${v.plans.length} 个）` : ""}：${names}${more > 0 ? ` 等 ${more} 个未列出` : ""}` }];
+      return [
+        {
+          type: "text",
+          text: `共 ${v.total} 个计划${v.truncated ? `（列表截断为前 ${v.plans.length} 个）` : ""}：${names}${more > 0 ? ` 等 ${more} 个未列出` : ""}`,
+        },
+      ];
     }
     if (v.flows !== undefined) {
       const byCategory = new Map<string, number>();
       for (const f of v.flows) byCategory.set(f.category, (byCategory.get(f.category) ?? 0) + 1);
       const parts = [...byCategory.entries()].map(([category, count]) => `${category}×${count}`).join("、");
-      return [{ type: "text", text: `共 ${v.total} 笔流水（${parts}）${v.truncated ? `，列表截断为前 ${v.flows.length} 条` : ""}` }];
+      return [
+        {
+          type: "text",
+          text: `共 ${v.total} 笔流水（${parts}）${v.truncated ? `，列表截断为前 ${v.flows.length} 条` : ""}`,
+        },
+      ];
     }
     return [{ type: "text", text: JSON.stringify(value) }];
   };
@@ -365,7 +480,14 @@ export function createLedgerTools(deps: LedgerToolsDeps): AppTool[] {
     },
     output: { schema: { type: "object" }, render: renderQuery },
     async execute(args) {
-      const input = (args ?? {}) as { what?: string; planId?: string; category?: string; from?: string; to?: string; limit?: number };
+      const input = (args ?? {}) as {
+        what?: string;
+        planId?: string;
+        category?: string;
+        from?: string;
+        to?: string;
+        limit?: number;
+      };
       const limit = input.limit ?? 200;
       if (!Number.isInteger(limit) || limit < 1) throw new Error("limit 需为 ≥1 的整数");
       const active = ledger.activeRecords();
@@ -377,7 +499,9 @@ export function createLedgerTools(deps: LedgerToolsDeps): AppTool[] {
         const all = active
           .filter((r): r is PlanRecord => r.kind === "plan")
           .map(({ planId, title, scope, due, timesPerPeriod, details }) => ({
-            planId, title, scope,
+            planId,
+            title,
+            scope,
             ...(due !== undefined ? { due } : {}),
             ...(timesPerPeriod !== undefined ? { timesPerPeriod } : {}),
             ...(details !== undefined ? { hasDetails: true } : {}), // 全文走 what=plan 单查，列表不膨胀
@@ -386,7 +510,8 @@ export function createLedgerTools(deps: LedgerToolsDeps): AppTool[] {
       }
       if (input.what === "plan") {
         // 单查（2026-10-17 计划执行内容存储与AI读取）：details 全文 + 骨架字段——"怎么执行"的权威数据源
-        if (typeof input.planId !== "string" || input.planId === "") throw new Error("what=plan 需要 planId（query_ledger 的 plans 里有）");
+        if (typeof input.planId !== "string" || input.planId === "")
+          throw new Error("what=plan 需要 planId（query_ledger 的 plans 里有）");
         const hit = active.find((r): r is PlanRecord => r.kind === "plan" && r.planId === input.planId);
         if (!hit) throw new Error(`planId "${input.planId}" 不存在，先用 query_ledger what=plans 查`);
         return {
@@ -404,11 +529,19 @@ export function createLedgerTools(deps: LedgerToolsDeps): AppTool[] {
       if (input.what === "flows") {
         // from/to 过滤按用户档案当地日近似（与 today 同钟面；粗粒度够用）
         const dayKey = (ts: number) => Math.floor((ts + tzMin * 60000) / 86400000);
-        const fromKey = input.from !== undefined ? Math.floor((Date.parse(input.from + "T00:00:00Z") + tzMin * 60000) / 86400000) : -Infinity;
-        const toKey = input.to !== undefined ? Math.floor((Date.parse(input.to + "T00:00:00Z") + tzMin * 60000) / 86400000) + 1 : Infinity;
+        const fromKey =
+          input.from !== undefined
+            ? Math.floor((Date.parse(input.from + "T00:00:00Z") + tzMin * 60000) / 86400000)
+            : -Infinity;
+        const toKey =
+          input.to !== undefined
+            ? Math.floor((Date.parse(input.to + "T00:00:00Z") + tzMin * 60000) / 86400000) + 1
+            : Infinity;
         const filtered = active
           .filter((r) => r.kind === "event")
-          .map((r) => r as { seq: number; time: number; category: string; note?: string; value?: number; unit?: string })
+          .map(
+            (r) => r as { seq: number; time: number; category: string; note?: string; value?: number; unit?: string },
+          )
           .filter((r) => dayKey(r.time) >= fromKey && dayKey(r.time) < toKey)
           .filter((r) => input.category === undefined || r.category === input.category)
           .sort((a, b) => b.time - a.time || b.seq - a.seq); // 时间倒序，同刻按后记优先（limit 截断稳定）
@@ -469,12 +602,17 @@ export function createLedgerTools(deps: LedgerToolsDeps): AppTool[] {
       },
     },
     output: {
-      schema: { type: "object", required: ["planId", "title"], properties: { planId: { type: "string" }, title: { type: "string" } } },
+      schema: {
+        type: "object",
+        required: ["planId", "title"],
+        properties: { planId: { type: "string" }, title: { type: "string" } },
+      },
       render: (_args, value) => [{ type: "text", text: `已取消计划「${(value as { title: string }).title}」` }],
     },
     async execute(args) {
       const input = (args ?? {}) as { planId?: string; reason?: string };
-      if (typeof input.planId !== "string" || input.planId === "") throw new Error("planId 必填（query_ledger 的 plans 里有）");
+      if (typeof input.planId !== "string" || input.planId === "")
+        throw new Error("planId 必填（query_ledger 的 plans 里有）");
       const hit = ledger.activeRecords().find((r) => r.kind === "plan" && (r as PlanRecord).planId === input.planId);
       if (!hit) throw new Error(`planId "${input.planId}" 不存在，先用 query_ledger 查`);
       await append({

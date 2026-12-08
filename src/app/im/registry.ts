@@ -59,7 +59,11 @@ export class ImChannelRegistry {
 }
 
 /** 装配期便利构造：微信 + QQ，外加后续通道（Telegram / Discord / WhatsApp） */
-export function createImRegistry(deps: { wechat: WechatBridge; qq: QQChannel; extras?: ImChannelAdapter[] }): ImChannelRegistry {
+export function createImRegistry(deps: {
+  wechat: WechatBridge;
+  qq: QQChannel;
+  extras?: ImChannelAdapter[];
+}): ImChannelRegistry {
   const registry = new ImChannelRegistry();
   registry.register(wechatAdapter(deps.wechat));
   registry.register(deps.qq);

@@ -2,12 +2,7 @@
 // 以及文本投影 flattenText（界面显示、会话标题、召回 query、记忆提取共用同一套语义）。
 
 import { describe, expect, it } from "vitest";
-import {
-  ATTACHMENT_MAX_COUNT,
-  FILE_MAX_CHARS,
-  IMAGE_MAX_COUNT,
-  parseAttachments,
-} from "../src/app/attachments";
+import { ATTACHMENT_MAX_COUNT, FILE_MAX_CHARS, IMAGE_MAX_COUNT, parseAttachments } from "../src/app/attachments";
 import { fileBlocksOf, flattenText, hasImageBlocks, imageBlocksOf, type UserMessage } from "../src/harness/index";
 
 /** 最小 PNG 头（签名校验只看前几字节，测试不依赖真实图片解码） */
@@ -58,15 +53,21 @@ describe("parseAttachments", () => {
     expect(() => parseAttachments({})).toThrow(/attachments 需要数组/);
     expect(() => parseAttachments([{ kind: "video", name: "a.mp4" }])).toThrow(/kind 只支持/);
     expect(() => parseAttachments([imageInput(pngBytes(1), { mediaType: "image/tiff" })])).toThrow(/只支持 PNG/);
-    expect(() => parseAttachments([imageInput(pngBytes(1), { dataBase64: "!!!not base64!!!" })])).toThrow(/不是合法 base64/);
+    expect(() => parseAttachments([imageInput(pngBytes(1), { dataBase64: "!!!not base64!!!" })])).toThrow(
+      /不是合法 base64/,
+    );
     expect(() => parseAttachments([imageInput(pngBytes(1), { dataBase64: "" })])).toThrow(/没有数据/);
   });
 
   it("拒绝：空文本文件、超长文本文件、附件个数上限、图片张数上限", () => {
     expect(() => parseAttachments([fileInput("   ")])).toThrow(/内容为空/);
     expect(() => parseAttachments([fileInput("字".repeat(FILE_MAX_CHARS + 1))])).toThrow(/字上限/);
-    expect(() => parseAttachments(Array.from({ length: ATTACHMENT_MAX_COUNT + 1 }, () => fileInput("x")))).toThrow(/最多 6 个附件/);
-    expect(() => parseAttachments(Array.from({ length: IMAGE_MAX_COUNT + 1 }, () => imageInput()))).toThrow(/最多 4 张图片/);
+    expect(() => parseAttachments(Array.from({ length: ATTACHMENT_MAX_COUNT + 1 }, () => fileInput("x")))).toThrow(
+      /最多 6 个附件/,
+    );
+    expect(() => parseAttachments(Array.from({ length: IMAGE_MAX_COUNT + 1 }, () => imageInput()))).toThrow(
+      /最多 4 张图片/,
+    );
   });
 });
 
@@ -84,7 +85,9 @@ describe("flattenText（文本投影）", () => {
     expect(text).toBe("看看这个\n【附件 数据.csv】\n" + "a,b\n1,2" + "\n【图片 image/webp】");
     expect(hasImageBlocks(message([{ type: "image", mediaType: "image/png", data: "x" }]))).toBe(true);
     expect(hasImageBlocks(message([{ type: "text", text: "纯文字" }]))).toBe(false);
-    expect(fileBlocksOf(message([{ type: "file", name: "a.txt", mediaType: "text/plain", text: "x" }]))).toHaveLength(1);
+    expect(fileBlocksOf(message([{ type: "file", name: "a.txt", mediaType: "text/plain", text: "x" }]))).toHaveLength(
+      1,
+    );
     expect(imageBlocksOf(message([{ type: "image", mediaType: "image/png", data: "x" }]))).toHaveLength(1);
   });
 });

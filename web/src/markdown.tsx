@@ -29,11 +29,19 @@ const components: Components = {
   h1: ({ node: _node, ...props }) => <h1 className="mb-2 mt-4 text-[17px] font-semibold first:mt-0" {...props} />,
   h2: ({ node: _node, ...props }) => <h2 className="mb-2 mt-4 text-[16px] font-semibold first:mt-0" {...props} />,
   h3: ({ node: _node, ...props }) => <h3 className="mb-1.5 mt-3 text-[15px] font-semibold first:mt-0" {...props} />,
-  h4: ({ node: _node, ...props }) => <h4 className="mb-1.5 mt-3 text-[15px] font-semibold text-ink2 first:mt-0" {...props} />,
-  h5: ({ node: _node, ...props }) => <h5 className="mb-1 mt-2 text-[14px] font-semibold text-ink2 first:mt-0" {...props} />,
-  h6: ({ node: _node, ...props }) => <h6 className="mb-1 mt-2 text-[14px] font-semibold text-ink3 first:mt-0" {...props} />,
+  h4: ({ node: _node, ...props }) => (
+    <h4 className="mb-1.5 mt-3 text-[15px] font-semibold text-ink2 first:mt-0" {...props} />
+  ),
+  h5: ({ node: _node, ...props }) => (
+    <h5 className="mb-1 mt-2 text-[14px] font-semibold text-ink2 first:mt-0" {...props} />
+  ),
+  h6: ({ node: _node, ...props }) => (
+    <h6 className="mb-1 mt-2 text-[14px] font-semibold text-ink3 first:mt-0" {...props} />
+  ),
   ul: ({ node: _node, ...props }) => <ul className="my-2 list-disc space-y-1 pl-5 first:mt-0 last:mb-0" {...props} />,
-  ol: ({ node: _node, ...props }) => <ol className="my-2 list-decimal space-y-1 pl-5 first:mt-0 last:mb-0" {...props} />,
+  ol: ({ node: _node, ...props }) => (
+    <ol className="my-2 list-decimal space-y-1 pl-5 first:mt-0 last:mb-0" {...props} />
+  ),
   li: ({ node: _node, className, ...props }) => (
     <li
       className={`leading-relaxed [&>ol]:my-1 [&>ul]:my-1 ${className?.includes("task-list-item") ? "list-none" : ""} ${className ?? ""}`}
@@ -56,7 +64,9 @@ const components: Components = {
       {...props}
     />
   ),
-  a: ({ node: _node, ...props }) => <a className="text-accent underline underline-offset-2" target="_blank" rel="noreferrer" {...props} />,
+  a: ({ node: _node, ...props }) => (
+    <a className="text-accent underline underline-offset-2" target="_blank" rel="noreferrer" {...props} />
+  ),
   img: ({ node: _node, src, alt }) => <MarkdownImage src={src} alt={alt} />,
   table: ({ node: _node, ...props }) => (
     <div className="my-2 overflow-x-auto">

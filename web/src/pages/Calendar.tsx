@@ -76,13 +76,19 @@ export function Calendar() {
       </header>
 
       <div className="mb-2 flex items-center justify-between px-1">
-        <button className="rounded-lg px-2 py-1 text-sm text-ink2 transition hover:bg-surface" onClick={() => setCursor((c) => shiftMonth(c, -1))}>
+        <button
+          className="rounded-lg px-2 py-1 text-sm text-ink2 transition hover:bg-surface"
+          onClick={() => setCursor((c) => shiftMonth(c, -1))}
+        >
           ‹ 上个月
         </button>
         <div className="num text-[15px] font-medium text-ink">
           {Number(year)} 年 {Number(month)} 月
         </div>
-        <button className="rounded-lg px-2 py-1 text-sm text-ink2 transition hover:bg-surface" onClick={() => setCursor((c) => shiftMonth(c, 1))}>
+        <button
+          className="rounded-lg px-2 py-1 text-sm text-ink2 transition hover:bg-surface"
+          onClick={() => setCursor((c) => shiftMonth(c, 1))}
+        >
           下个月 ›
         </button>
       </div>
@@ -105,7 +111,13 @@ export function Calendar() {
                 key={cell.date}
                 onClick={() => setSel(cell.date)}
                 className={`flex h-14 flex-col items-center justify-center rounded-xl transition ${
-                  isSel ? "bg-accent2 text-white" : isToday ? "bg-surface2 text-ink" : cell.inMonth ? "text-ink2 hover:bg-surface2" : "text-ink3 opacity-40"
+                  isSel
+                    ? "bg-accent2 text-white"
+                    : isToday
+                      ? "bg-surface2 text-ink"
+                      : cell.inMonth
+                        ? "text-ink2 hover:bg-surface2"
+                        : "text-ink3 opacity-40"
                 }`}
               >
                 <span className={`num text-[13px] ${isToday && !isSel ? "font-semibold" : ""}`}>{cell.day}</span>
@@ -132,7 +144,9 @@ export function Calendar() {
           <span className="num font-normal text-ink3">{selPlans.length}</span>
         </div>
         {selPlans.length === 0 ? (
-          <div className="rounded-2xl border border-dashed border-line px-4 py-6 text-center text-sm text-ink3">这天没有截止的事</div>
+          <div className="rounded-2xl border border-dashed border-line px-4 py-6 text-center text-sm text-ink3">
+            这天没有截止的事
+          </div>
         ) : (
           <div className="nt-group">
             {selPlans.map((plan) => (

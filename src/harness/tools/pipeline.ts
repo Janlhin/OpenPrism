@@ -88,7 +88,13 @@ function armTimeout(parent: AbortSignal, timeoutMs: number | undefined) {
     parent.removeEventListener("abort", onParentAbort);
     if (timer !== undefined) clearTimeout(timer);
   };
-  return { signal: controller.signal, race, cleanup, isTimeout: (error: unknown) => error === timeoutSentinel || timedOut, isAbort: (error: unknown) => error === abortSentinel };
+  return {
+    signal: controller.signal,
+    race,
+    cleanup,
+    isTimeout: (error: unknown) => error === timeoutSentinel || timedOut,
+    isAbort: (error: unknown) => error === abortSentinel,
+  };
 }
 
 async function runOne(call: ToolCallBlock, deps: RunToolCallsDeps): Promise<RunOneResult> {
@@ -109,11 +115,7 @@ async function runOne(call: ToolCallBlock, deps: RunToolCallsDeps): Promise<RunO
       value = await Promise.race([def.execute(call.arguments, { signal, env: deps.env }), race]);
     } catch (error) {
       if (isTimeout(error) && !deps.signal.aborted) {
-        return errorOutcome(
-          call.id,
-          "TOOL_TIMEOUT",
-          `Error: tool call timed out after ${def.timeoutMs}ms`,
-        );
+        return errorOutcome(call.id, "TOOL_TIMEOUT", `Error: tool call timed out after ${def.timeoutMs}ms`);
       }
       if (isAbort(error) || deps.signal.aborted) {
         return errorOutcome(call.id, "ABORTED", "Error: tool call aborted");
@@ -132,7 +134,11 @@ async function runOne(call: ToolCallBlock, deps: RunToolCallsDeps): Promise<RunO
     try {
       blocks = def.output.render(call.arguments, value);
     } catch (error) {
-      return errorOutcome(call.id, "TOOL_RENDER_FAILED", `Error: tool render failed: ${String((error as Error)?.message ?? error)}`);
+      return errorOutcome(
+        call.id,
+        "TOOL_RENDER_FAILED",
+        `Error: tool render failed: ${String((error as Error)?.message ?? error)}`,
+      );
     }
     let concluded = false;
     try {
@@ -148,7 +154,11 @@ async function runOne(call: ToolCallBlock, deps: RunToolCallsDeps): Promise<RunO
     };
   } catch (error) {
     // 管线自身抛错（含 onToolCall 钩子失败）
-    return errorOutcome(call.id, "TOOL_PIPELINE_ERROR", `Error: tool pipeline failure: ${String((error as Error)?.message ?? error)}`);
+    return errorOutcome(
+      call.id,
+      "TOOL_PIPELINE_ERROR",
+      `Error: tool pipeline failure: ${String((error as Error)?.message ?? error)}`,
+    );
   }
 }
 

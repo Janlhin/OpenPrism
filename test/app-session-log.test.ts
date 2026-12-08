@@ -8,8 +8,11 @@ import { SqliteSessionLog } from "../src/app/session-log";
 import { migrateInlineImages } from "../src/app/db";
 import { testDb } from "./helpers-db";
 
-const PAYLOAD = (n: number): SessionEventPayload =>
-  ({ type: "user/message", channel: "followup", message: { role: "user", content: [{ type: "text", text: `消息${n}` }] } });
+const PAYLOAD = (n: number): SessionEventPayload => ({
+  type: "user/message",
+  channel: "followup",
+  message: { role: "user", content: [{ type: "text", text: `消息${n}` }] },
+});
 
 /** 内存 FileIO（JsonlSessionLog 参考实现用） */
 function memoryFileIO(): FileIO {
@@ -81,21 +84,34 @@ describe("图片分离：append 抽图与存量迁移", () => {
     await log.append({
       type: "user/message",
       channel: "followup",
-      message: { role: "user", content: [{ type: "text", text: "看图" }, { type: "image", mediaType: "image/png", data: PNG }] },
+      message: {
+        role: "user",
+        content: [
+          { type: "text", text: "看图" },
+          { type: "image", mediaType: "image/png", data: PNG },
+        ],
+      },
     });
 
     const events = log.readAll();
-    const imageBlock = (events[0] as unknown as { message: { content: Array<Record<string, unknown>> } }).message.content[1]!;
+    const imageBlock = (events[0] as unknown as { message: { content: Array<Record<string, unknown>> } }).message
+      .content[1]!;
     expect(imageBlock["type"]).toBe("image");
     expect(imageBlock["data"]).toBeUndefined();
     expect(typeof imageBlock["blobRef"]).toBe("string");
 
     const disk = JSON.parse(
-      (db.prepare("SELECT event_json FROM conversation_events WHERE cid = ?").get("c-img") as unknown as { event_json: string }).event_json,
+      (
+        db.prepare("SELECT event_json FROM conversation_events WHERE cid = ?").get("c-img") as unknown as {
+          event_json: string;
+        }
+      ).event_json,
     ) as { message: { content: Array<Record<string, unknown>> } };
     expect(disk.message.content[1]).toEqual(imageBlock); // 磁盘与内存同形态
 
-    const blob = db.prepare("SELECT media_type, data FROM conversation_blobs WHERE ref = ?").get(imageBlock["blobRef"] as string) as unknown as { media_type: string; data: Uint8Array };
+    const blob = db
+      .prepare("SELECT media_type, data FROM conversation_blobs WHERE ref = ?")
+      .get(imageBlock["blobRef"] as string) as unknown as { media_type: string; data: Uint8Array };
     expect(blob.media_type).toBe("image/png");
     expect(Buffer.from(blob.data).toString("base64")).toBe(PNG);
   });
@@ -103,10 +119,19 @@ describe("图片分离：append 抽图与存量迁移", () => {
   it("同图两次 append 只存一份 blob（内容寻址去重）；文本附件不受影响", async () => {
     const db = testDb();
     const log = SqliteSessionLog.open(db, "c-dedup");
-    await log.append({ type: "user/message", channel: "followup", message: { role: "user", content: [{ type: "image", mediaType: "image/png", data: PNG }] } });
-    await log.append({ type: "user/message", channel: "followup", message: { role: "user", content: [{ type: "file", name: "a.md", mediaType: "text/markdown", text: "正文" }] } });
+    await log.append({
+      type: "user/message",
+      channel: "followup",
+      message: { role: "user", content: [{ type: "image", mediaType: "image/png", data: PNG }] },
+    });
+    await log.append({
+      type: "user/message",
+      channel: "followup",
+      message: { role: "user", content: [{ type: "file", name: "a.md", mediaType: "text/markdown", text: "正文" }] },
+    });
     expect((db.prepare("SELECT COUNT(*) AS n FROM conversation_blobs").get() as unknown as { n: number }).n).toBe(1);
-    const fileBlock = (log.readAll()[1] as unknown as { message: { content: Array<Record<string, unknown>> } }).message.content[0]!;
+    const fileBlock = (log.readAll()[1] as unknown as { message: { content: Array<Record<string, unknown>> } }).message
+      .content[0]!;
     expect(fileBlock["text"]).toBe("正文");
   });
 
@@ -119,23 +144,44 @@ describe("图片分离：append 抽图与存量迁移", () => {
       "user/message",
       0,
       "user",
-      JSON.stringify({ type: "user/message", channel: "followup", seq: 0, ts: 0, message: { role: "user", content: [{ type: "image", mediaType: "image/png", data: PNG }] } }),
+      JSON.stringify({
+        type: "user/message",
+        channel: "followup",
+        seq: 0,
+        ts: 0,
+        message: { role: "user", content: [{ type: "image", mediaType: "image/png", data: PNG }] },
+      }),
     );
     migrateInlineImages(db);
 
-    const row = JSON.parse((db.prepare("SELECT event_json FROM conversation_events WHERE cid = ?").get("c-legacy") as unknown as { event_json: string }).event_json) as {
+    const row = JSON.parse(
+      (
+        db.prepare("SELECT event_json FROM conversation_events WHERE cid = ?").get("c-legacy") as unknown as {
+          event_json: string;
+        }
+      ).event_json,
+    ) as {
       message: { content: Array<Record<string, unknown>> };
     };
     const block = row.message.content[0]!;
     expect(block["data"]).toBeUndefined();
     const ref = block["blobRef"] as string;
     expect((db.prepare("SELECT COUNT(*) AS n FROM conversation_blobs").get() as unknown as { n: number }).n).toBe(1);
-    expect(Buffer.from((db.prepare("SELECT data FROM conversation_blobs WHERE ref = ?").get(ref) as unknown as { data: Uint8Array }).data).toString("base64")).toBe(PNG);
+    expect(
+      Buffer.from(
+        (db.prepare("SELECT data FROM conversation_blobs WHERE ref = ?").get(ref) as unknown as { data: Uint8Array })
+          .data,
+      ).toString("base64"),
+    ).toBe(PNG);
 
     // 幂等：再跑无内联可搬
-    const before = db.prepare("SELECT event_json FROM conversation_events WHERE cid = ?").get("c-legacy") as unknown as { event_json: string };
+    const before = db
+      .prepare("SELECT event_json FROM conversation_events WHERE cid = ?")
+      .get("c-legacy") as unknown as { event_json: string };
     migrateInlineImages(db);
-    const after = db.prepare("SELECT event_json FROM conversation_events WHERE cid = ?").get("c-legacy") as unknown as { event_json: string };
+    const after = db.prepare("SELECT event_json FROM conversation_events WHERE cid = ?").get("c-legacy") as unknown as {
+      event_json: string;
+    };
     expect(after.event_json).toBe(before.event_json);
     expect((db.prepare("SELECT COUNT(*) AS n FROM conversation_blobs").get() as unknown as { n: number }).n).toBe(1);
   });

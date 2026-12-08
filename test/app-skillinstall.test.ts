@@ -101,11 +101,11 @@ function fakeEnv(handler: (url: string) => { ok: boolean; status: number; bytes?
   } as unknown as PlatformEnv;
 }
 
-function makeInstaller(overrides?: {
-  docker?: DockerClient;
-  env?: PlatformEnv;
-  adapter?: LlmAdapter;
-}): { installer: SkillInstaller; store: SkillStore; filesRoot: string } {
+function makeInstaller(overrides?: { docker?: DockerClient; env?: PlatformEnv; adapter?: LlmAdapter }): {
+  installer: SkillInstaller;
+  store: SkillStore;
+  filesRoot: string;
+} {
   const filesRoot = mkdtempSync(join(process.cwd(), ".cache", "skillfiles-"));
   const db = testDb();
   const store = new SkillStore({ db, now: () => 1, randomUUID: () => `sid-${Math.random().toString(36).slice(2, 8)}` });
@@ -151,9 +151,7 @@ describe("SkillInstaller 安装流水线", () => {
       expect(row.version).toBe("1.2.0");
       // 容器生命周期：起容器 → 注入文件 → agent 装依赖 + 验证门命令 → commit → 清理
       expect(ops[0]).toBe("ensureBaseImage");
-      expect(ops).toEqual(
-        expect.arrayContaining(["run", "copyIn", `commit:${row.imageTag}`, "rm"]),
-      );
+      expect(ops).toEqual(expect.arrayContaining(["run", "copyIn", `commit:${row.imageTag}`, "rm"]));
       expect(copyInFiles[0]!.get("SKILL.md")!.toString()).toContain("压缩图片");
       expect(copyInFiles[0]!.get("scripts/compress.py")!.toString()).toContain("requests");
       expect(execLog.join("\n")).toContain("pip install requests");
@@ -235,7 +233,12 @@ describe("SkillInstaller 安装流水线", () => {
   it("onBootRecover 把 installing 行标为失败（服务重启中断）", async () => {
     const { installer, store, filesRoot } = makeInstaller();
     try {
-      const meta = await store.createFromPackage("u1", { name: "中断技能", description: "d", pkgSha: "p", bodyMd: SKILL_MD });
+      const meta = await store.createFromPackage("u1", {
+        name: "中断技能",
+        description: "d",
+        pkgSha: "p",
+        bodyMd: SKILL_MD,
+      });
       installer.onBootRecover();
       const row = (await store.list("u1")).find((s) => s.id === meta.id)!;
       expect(row.status).toBe("failed");
@@ -252,17 +255,25 @@ describe("SkillInstaller 安装流水线", () => {
     });
     const { docker, ops } = fakeDocker({
       copyInGate: () => gate,
-      execFor: (command) => (command.includes("install-report.json") ? { code: 0, stdout: GOOD_REPORT } : { code: 0, stdout: "" }),
+      execFor: (command) =>
+        command.includes("install-report.json") ? { code: 0, stdout: GOOD_REPORT } : { code: 0, stdout: "" },
     });
     const { installer, filesRoot } = makeInstaller({ docker });
     try {
       const first = await installer.installFromZip("u1", "a.zip", ZIP_BYTES);
-      const second = await installer.installFromZip("u1", "b.zip", zipOf({ "SKILL.md": "---\nname: 另一技能\ndescription: d\n---\n正文" }));
+      const second = await installer.installFromZip(
+        "u1",
+        "b.zip",
+        zipOf({ "SKILL.md": "---\nname: 另一技能\ndescription: d\n---\n正文" }),
+      );
       await new Promise((resolve) => setTimeout(resolve, 20));
       // 第一个卡在 copyIn，第二个不得起容器
       expect(ops.filter((op) => op === "run")).toHaveLength(1);
       releaseFirst!();
-      const [finalA, finalB] = await Promise.all([installer.settled("u1", first.id), installer.settled("u1", second.id)]);
+      const [finalA, finalB] = await Promise.all([
+        installer.settled("u1", first.id),
+        installer.settled("u1", second.id),
+      ]);
       expect(finalA.phase).toBe("done");
       expect(finalB.phase).toBe("done");
       expect(ops.filter((op) => op === "run")).toHaveLength(2);
@@ -277,7 +288,8 @@ describe("SkillInstaller 安装流水线", () => {
       return { ok: true, status: 200, bytes: ZIP_BYTES };
     });
     const { docker } = fakeDocker({
-      execFor: (command) => (command.includes("install-report.json") ? { code: 0, stdout: GOOD_REPORT } : { code: 0, stdout: "" }),
+      execFor: (command) =>
+        command.includes("install-report.json") ? { code: 0, stdout: GOOD_REPORT } : { code: 0, stdout: "" },
     });
     const { installer, store, filesRoot } = makeInstaller({ docker, env });
     try {
@@ -294,7 +306,8 @@ describe("SkillInstaller 安装流水线", () => {
     const MD_ONLY = "---\nname: 单文件技能\ndescription: d\n---\n\n正文";
     const env = fakeEnv(() => ({ ok: true, status: 200, bytes: Buffer.from(MD_ONLY) }));
     const { docker, copyInFiles } = fakeDocker({
-      execFor: (command) => (command.includes("install-report.json") ? { code: 0, stdout: GOOD_REPORT } : { code: 0, stdout: "" }),
+      execFor: (command) =>
+        command.includes("install-report.json") ? { code: 0, stdout: GOOD_REPORT } : { code: 0, stdout: "" },
     });
     const { installer, store, filesRoot } = makeInstaller({ docker, env });
     try {

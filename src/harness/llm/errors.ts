@@ -69,9 +69,5 @@ export function looksLikeQuota(text: string): boolean {
 }
 
 export function isAbortLike(error: unknown): boolean {
-  return (
-    typeof error === "object" &&
-    error !== null &&
-    (error as { name?: unknown }).name === "AbortError"
-  );
+  return typeof error === "object" && error !== null && (error as { name?: unknown }).name === "AbortError";
 }

@@ -3,7 +3,19 @@
 
 import { describe, expect, it } from "vitest";
 import { nodeEnv } from "../src/app/env";
-import { createTaskTools, builtinTaskTemplates, cronMatches, describeTrigger, nextDue, Scheduler, taskTriggerMessage, TaskStore, type TaskDef, type TaskRunTrigger, type TaskTrigger } from "../src/app/tasks";
+import {
+  createTaskTools,
+  builtinTaskTemplates,
+  cronMatches,
+  describeTrigger,
+  nextDue,
+  Scheduler,
+  taskTriggerMessage,
+  TaskStore,
+  type TaskDef,
+  type TaskRunTrigger,
+  type TaskTrigger,
+} from "../src/app/tasks";
 import { testDb } from "./helpers-db";
 import { deferred, sleep } from "./helpers";
 
@@ -55,17 +67,37 @@ describe("nextDue", () => {
     expect(w1).toBe(T("2026-09-08T01:00:00Z"));
     // endTs = 当地 9-5 当天末尾：9-3 视角下一次（9-5）当天仍可；9-5 20:00 视角下一次（9-7）越界 → null
     const endTs = T("2026-09-05T15:59:59.999Z");
-    expect(nextDue({ kind: "interval", every: 2, unit: "day", time: "09:00", startTs, endTs }, from, TZ)).toBe(T("2026-09-05T01:00:00Z"));
-    expect(nextDue({ kind: "interval", every: 2, unit: "day", time: "09:00", startTs, endTs }, T("2026-09-05T12:00:00Z"), TZ)).toBeNull();
+    expect(nextDue({ kind: "interval", every: 2, unit: "day", time: "09:00", startTs, endTs }, from, TZ)).toBe(
+      T("2026-09-05T01:00:00Z"),
+    );
+    expect(
+      nextDue(
+        { kind: "interval", every: 2, unit: "day", time: "09:00", startTs, endTs },
+        T("2026-09-05T12:00:00Z"),
+        TZ,
+      ),
+    ).toBeNull();
   });
 
   it("interval month：月末截断（1-31 → 2-28 → 3-31），year 步进 12 个月", () => {
     const startTs = T("2026-01-31T02:00:00Z"); // 当地 1-31 10:00
-    const m1 = nextDue({ kind: "interval", every: 1, unit: "month", time: "10:00", startTs }, T("2026-02-20T00:00:00Z"), TZ)!;
+    const m1 = nextDue(
+      { kind: "interval", every: 1, unit: "month", time: "10:00", startTs },
+      T("2026-02-20T00:00:00Z"),
+      TZ,
+    )!;
     expect(m1).toBe(T("2026-02-28T02:00:00Z")); // 2 月无 31 号 → 28
-    const m2 = nextDue({ kind: "interval", every: 1, unit: "month", time: "10:00", startTs }, T("2026-03-01T00:00:00Z"), TZ)!;
+    const m2 = nextDue(
+      { kind: "interval", every: 1, unit: "month", time: "10:00", startTs },
+      T("2026-03-01T00:00:00Z"),
+      TZ,
+    )!;
     expect(m2).toBe(T("2026-03-31T02:00:00Z")); // 3 月回 31
-    const y1 = nextDue({ kind: "interval", every: 1, unit: "year", time: "10:00", startTs }, T("2026-02-20T00:00:00Z"), TZ)!;
+    const y1 = nextDue(
+      { kind: "interval", every: 1, unit: "year", time: "10:00", startTs },
+      T("2026-02-20T00:00:00Z"),
+      TZ,
+    )!;
     expect(y1).toBe(T("2027-01-31T02:00:00Z"));
   });
 
@@ -86,9 +118,15 @@ describe("nextDue", () => {
     await store.create("u1", { title: "x", instruction: "y", trigger: ok });
     await expect(store.create("u1", { title: "x", instruction: "y", trigger: { ...ok, every: 0 } })).rejects.toThrow();
     await expect(
-      store.create("u1", { title: "x", instruction: "y", trigger: { ...ok, unit: "century" } as unknown as TaskTrigger }),
+      store.create("u1", {
+        title: "x",
+        instruction: "y",
+        trigger: { ...ok, unit: "century" } as unknown as TaskTrigger,
+      }),
     ).rejects.toThrow();
-    await expect(store.create("u1", { title: "x", instruction: "y", trigger: { ...ok, time: "9:00" } })).rejects.toThrow();
+    await expect(
+      store.create("u1", { title: "x", instruction: "y", trigger: { ...ok, time: "9:00" } }),
+    ).rejects.toThrow();
     await expect(
       store.create("u1", { title: "x", instruction: "y", trigger: { ...ok, endTs: T("2026-08-31T00:00:00Z") } }),
     ).rejects.toThrow();
@@ -106,9 +144,15 @@ describe("TaskStore", () => {
     });
     expect(task.id).toBe("tid-1");
     expect(task.enabled).toBe(true);
-    await expect(store.create("u1", { title: "x", instruction: "y", trigger: { kind: "daily", time: "25:00" } })).rejects.toThrow();
-    await expect(store.create("u1", { title: "x", instruction: "y", trigger: { kind: "weekly", days: [9], time: "08:00" } })).rejects.toThrow();
-    await expect(store.create("u1", { title: "x", instruction: "y", trigger: { kind: "cron", expr: "oops" } })).rejects.toThrow();
+    await expect(
+      store.create("u1", { title: "x", instruction: "y", trigger: { kind: "daily", time: "25:00" } }),
+    ).rejects.toThrow();
+    await expect(
+      store.create("u1", { title: "x", instruction: "y", trigger: { kind: "weekly", days: [9], time: "08:00" } }),
+    ).rejects.toThrow();
+    await expect(
+      store.create("u1", { title: "x", instruction: "y", trigger: { kind: "cron", expr: "oops" } }),
+    ).rejects.toThrow();
 
     const updated = await store.update("u1", task.id, { enabled: false });
     expect(updated.enabled).toBe(false);
@@ -137,7 +181,9 @@ describe("TaskStore", () => {
 
   it("内置三件套（2026-09-29）：种三件时刻/tz/渠道正确、幂等、删除不复活（种子一次性）、未知 uid 不种", async () => {
     const db = testDb();
-    db.prepare("INSERT INTO users (uid, username, salt, pwd_hash, created_ts) VALUES ('u1', 'alice', 's', 'h', 1)").run();
+    db.prepare(
+      "INSERT INTO users (uid, username, salt, pwd_hash, created_ts) VALUES ('u1', 'alice', 's', 'h', 1)",
+    ).run();
     let seq = 0;
     const store = new TaskStore({ db, now: () => 1, randomUUID: () => `tid-b${++seq}` });
 
@@ -146,7 +192,11 @@ describe("TaskStore", () => {
     expect(list.map((t) => t.builtin).sort()).toEqual(["daily-brief", "daily-report", "weekly-review"]);
     expect(list.find((t) => t.builtin === "daily-brief")!.trigger).toEqual({ kind: "daily", time: "08:30" });
     expect(list.find((t) => t.builtin === "daily-report")!.trigger).toEqual({ kind: "daily", time: "20:00" });
-    expect(list.find((t) => t.builtin === "weekly-review")!.trigger).toEqual({ kind: "weekly", days: [7], time: "21:00" });
+    expect(list.find((t) => t.builtin === "weekly-review")!.trigger).toEqual({
+      kind: "weekly",
+      days: [7],
+      time: "21:00",
+    });
     expect(list.every((t) => t.tzOffsetMinutes === 480 && (t.notifyChannel ?? "inapp") === "inapp")).toBe(true);
     expect(list.every((t) => t.enabled)).toBe(true);
 
@@ -164,7 +214,9 @@ describe("TaskStore", () => {
 
     // 部分种子自愈（评审 2026-09-29）：中途失败留下的行不撞主键，重入补齐并置标记
     db.prepare("DELETE FROM users WHERE uid = 'u1'").run();
-    db.prepare("INSERT INTO users (uid, username, salt, pwd_hash, created_ts) VALUES ('u1', 'alice', 's', 'h', 1)").run();
+    db.prepare(
+      "INSERT INTO users (uid, username, salt, pwd_hash, created_ts) VALUES ('u1', 'alice', 's', 'h', 1)",
+    ).run();
     db.prepare(
       "INSERT INTO tasks (id, uid, title, instruction, trigger_json, enabled, tz_offset_minutes, created_ts, last_run_ts, notify_channel, builtin) VALUES ('builtin-daily-brief-u1', 'u1', 'x', 'y', ?, 1, 480, 1, NULL, NULL, 'daily-brief')",
     ).run(JSON.stringify({ kind: "daily", time: "08:30" }));
@@ -176,7 +228,9 @@ describe("TaskStore", () => {
 
   it("指令单源同步（评审 2026-09-30 种子楔子）：已种子用户的旧口径指令被 DEFS 就地更新；新指令零 goal 残留", async () => {
     const db = testDb();
-    db.prepare("INSERT INTO users (uid, username, salt, pwd_hash, created_ts) VALUES ('u1', 'alice', 's', 'h', 1)").run();
+    db.prepare(
+      "INSERT INTO users (uid, username, salt, pwd_hash, created_ts) VALUES ('u1', 'alice', 's', 'h', 1)",
+    ).run();
     const store = new TaskStore({ db, now: () => 1, randomUUID: () => "tid-sync" });
     await store.ensureBuiltins("u1");
     // 模拟旧版本种下的口径（目标层级时代的 what=goals/goalCard 话术）
@@ -195,13 +249,20 @@ describe("TaskStore", () => {
   it("create 的 builtin 值受白名单校验", async () => {
     const store = new TaskStore({ db: testDb(), now: () => 1, randomUUID: () => "tid-bv" });
     await expect(
-      store.create("u1", { title: "x", instruction: "y", trigger: { kind: "daily", time: "09:00" }, builtin: "daily-nope" as never }),
+      store.create("u1", {
+        title: "x",
+        instruction: "y",
+        trigger: { kind: "daily", time: "09:00" },
+        builtin: "daily-nope" as never,
+      }),
     ).rejects.toThrow();
   });
 
   it("任务编辑与 customized 标记（2026-09-30 任务编辑入口，AC5/AC6）：改文案不被启动同步覆盖，恢复默认一键还原", async () => {
     const db = testDb();
-    db.prepare("INSERT INTO users (uid, username, salt, pwd_hash, created_ts) VALUES ('u1', 'alice', 's', 'h', 1)").run();
+    db.prepare(
+      "INSERT INTO users (uid, username, salt, pwd_hash, created_ts) VALUES ('u1', 'alice', 's', 'h', 1)",
+    ).run();
     const store = new TaskStore({ db, now: () => 1, randomUUID: () => "tid-edit" });
     await store.ensureBuiltins("u1");
     const brief = (await store.list("u1")).find((t) => t.builtin === "daily-brief")!;
@@ -231,7 +292,11 @@ describe("TaskStore", () => {
     expect((await store.get("u1", brief.id))!.customized).toBeUndefined();
 
     // 非内置任务 resetInstruction 明确报错；非内置改指令不置 customized
-    const custom = await store.create("u1", { title: "x", instruction: "y", trigger: { kind: "daily", time: "09:00" } });
+    const custom = await store.create("u1", {
+      title: "x",
+      instruction: "y",
+      trigger: { kind: "daily", time: "09:00" },
+    });
     await expect(store.update("u1", custom.id, { resetInstruction: true })).rejects.toThrow("只适用于内置任务");
     expect((await store.update("u1", custom.id, { instruction: "z" })).customized).toBeUndefined();
 
@@ -262,7 +327,11 @@ describe("TaskStore", () => {
 
 describe("Scheduler", () => {
   function makeWorld(db: ReturnType<typeof testDb>, uid: string, nowTs: number) {
-    const store = new TaskStore({ db, now: () => nowTs, randomUUID: () => `tid-${Math.random().toString(36).slice(2, 8)}` });
+    const store = new TaskStore({
+      db,
+      now: () => nowTs,
+      randomUUID: () => `tid-${Math.random().toString(36).slice(2, 8)}`,
+    });
     const ran: { uid: string; id: string; run: TaskRunTrigger }[] = [];
     const scheduler = new Scheduler({
       uids: () => [uid],
@@ -278,7 +347,12 @@ describe("Scheduler", () => {
   it("到点即跑；再 tick 不重复", async () => {
     const db = testDb();
     const create = makeWorld(db, "u-due", T("2026-09-03T00:00:00Z")); // 当地 9-3 08:00 建任务
-    await create.store.create("u-due", { title: "睡", instruction: "去睡", trigger: { kind: "daily", time: "23:00" }, tzOffsetMinutes: TZ });
+    await create.store.create("u-due", {
+      title: "睡",
+      instruction: "去睡",
+      trigger: { kind: "daily", time: "23:00" },
+      tzOffsetMinutes: TZ,
+    });
     const run = makeWorld(db, "u-due", T("2026-09-03T15:01:00Z")); // 当地 23:01，到期 1 分钟
     expect(await run.scheduler.tick()).toBe(1);
     expect(run.ran).toHaveLength(1);
@@ -290,7 +364,12 @@ describe("Scheduler", () => {
   it("错过 <24h 补跑一次（ran）；≥24h 记 skipped 不跑", async () => {
     const db = testDb();
     const create = makeWorld(db, "u-miss", T("2026-09-03T00:00:00Z")); // due = 当地 9-3 09:00
-    const task = await create.store.create("u-miss", { title: "x", instruction: "x", trigger: { kind: "daily", time: "09:00" }, tzOffsetMinutes: TZ });
+    const task = await create.store.create("u-miss", {
+      title: "x",
+      instruction: "x",
+      trigger: { kind: "daily", time: "09:00" },
+      tzOffsetMinutes: TZ,
+    });
 
     const soon = makeWorld(db, "u-miss", T("2026-09-03T02:00:00Z")); // 当地 10:00，错过 1h
     expect(await soon.scheduler.tick()).toBe(1);
@@ -298,7 +377,12 @@ describe("Scheduler", () => {
 
     // 另一任务：错过 26h → skipped
     const create2 = makeWorld(db, "u-stale", T("2026-09-03T00:00:00Z"));
-    const stale = await create2.store.create("u-stale", { title: "y", instruction: "y", trigger: { kind: "daily", time: "09:00" }, tzOffsetMinutes: TZ });
+    const stale = await create2.store.create("u-stale", {
+      title: "y",
+      instruction: "y",
+      trigger: { kind: "daily", time: "09:00" },
+      tzOffsetMinutes: TZ,
+    });
     const late = makeWorld(db, "u-stale", T("2026-09-04T03:00:00Z")); // 当地 9-4 11:00，due 9-3 09:00 → 26h
     expect(await late.scheduler.tick()).toBe(0);
     expect((await late.store.runs("u-stale", stale.id)).at(-1)).toMatchObject({ status: "skipped" });
@@ -309,14 +393,23 @@ describe("Scheduler", () => {
   it("禁用不跑；once 到期跑一次后不再跑", async () => {
     const db = testDb();
     const create = makeWorld(db, "u-off", T("2026-09-03T00:00:00Z"));
-    const off = await create.store.create("u-off", { title: "关", instruction: "x", trigger: { kind: "daily", time: "09:00" }, tzOffsetMinutes: TZ });
+    const off = await create.store.create("u-off", {
+      title: "关",
+      instruction: "x",
+      trigger: { kind: "daily", time: "09:00" },
+      tzOffsetMinutes: TZ,
+    });
     await create.store.update("u-off", off.id, { enabled: false });
     const world = makeWorld(db, "u-off", T("2026-09-03T02:00:00Z"));
     await world.scheduler.tick();
     expect(world.ran).toHaveLength(0);
 
     const createOnce = makeWorld(db, "u-once", T("2026-09-03T00:00:00Z"));
-    await createOnce.store.create("u-once", { title: "单次", instruction: "x", trigger: { kind: "once", at: T("2026-09-03T01:30:00Z") } });
+    await createOnce.store.create("u-once", {
+      title: "单次",
+      instruction: "x",
+      trigger: { kind: "once", at: T("2026-09-03T01:30:00Z") },
+    });
     const first = makeWorld(db, "u-once", T("2026-09-03T02:00:00Z"));
     expect(await first.scheduler.tick()).toBe(1);
     const second = makeWorld(db, "u-once", T("2026-09-03T12:00:00Z"));
@@ -387,10 +480,15 @@ describe("任务工具四件套（双入口之二；2026-09-04 补 CRUD）", () 
 
   it("create 落任务；坏 trigger 抛错（isError 化）；写工具 exclusive、查询 parallel", async () => {
     const { store, by } = makeTools("u-create");
-    const value = (await by("create_task").execute({ title: "喝水", instruction: "提醒喝水", trigger: { kind: "daily", time: "10:00" } }, ctx)) as { taskId: string };
+    const value = (await by("create_task").execute(
+      { title: "喝水", instruction: "提醒喝水", trigger: { kind: "daily", time: "10:00" } },
+      ctx,
+    )) as { taskId: string };
     expect(value.taskId).toBe("tid-tool");
     expect(await store.list("u-create")).toHaveLength(1);
-    await expect(by("create_task").execute({ title: "x", instruction: "y", trigger: { kind: "daily", time: "99:00" } }, ctx)).rejects.toThrow();
+    await expect(
+      by("create_task").execute({ title: "x", instruction: "y", trigger: { kind: "daily", time: "99:00" } }, ctx),
+    ).rejects.toThrow();
     expect(by("create_task").isConcurrencySafe?.({})).toBeFalsy();
     expect(by("query_tasks").isConcurrencySafe?.({})).toBe(true);
   });
@@ -399,15 +497,25 @@ describe("任务工具四件套（双入口之二；2026-09-04 补 CRUD）", () 
     const store = new TaskStore({ db: testDb(), now: () => 1, randomUUID: () => "tid-tz" });
     const tools = createTaskTools({ store, uid: "u-tz", now: () => NOW, tzOffsetMinutes: TZ });
     const by = (name: string) => tools.find((t) => t.name === name)!;
-    await by("create_task").execute({ title: "明早八点叫我", instruction: "x", trigger: { kind: "daily", time: "08:00" } }, ctx);
+    await by("create_task").execute(
+      { title: "明早八点叫我", instruction: "x", trigger: { kind: "daily", time: "08:00" } },
+      ctx,
+    );
     const task = (await store.list("u-tz"))[0]!;
     expect(task.tzOffsetMinutes).toBe(TZ); // 08:00 按用户当地解释，不再是 UTC 的 16:00
   });
 
   it("query_tasks：列出 id/触发/启用态，nextDueAt 按任务时区算；enabled 过滤", async () => {
     const { store, by } = makeTools("u-query");
-    await store.create("u-query", { title: "睡觉", instruction: "x", trigger: { kind: "daily", time: "23:00" }, tzOffsetMinutes: TZ });
-    const result = (await by("query_tasks").execute({}, ctx)) as { tasks: { id: string; title: string; enabled: boolean; nextDueAt: number }[] };
+    await store.create("u-query", {
+      title: "睡觉",
+      instruction: "x",
+      trigger: { kind: "daily", time: "23:00" },
+      tzOffsetMinutes: TZ,
+    });
+    const result = (await by("query_tasks").execute({}, ctx)) as {
+      tasks: { id: string; title: string; enabled: boolean; nextDueAt: number }[];
+    };
     expect(result.tasks).toHaveLength(1);
     expect(result.tasks[0]!.title).toBe("睡觉");
     expect(result.tasks[0]!.enabled).toBe(true);
@@ -422,9 +530,18 @@ describe("任务工具四件套（双入口之二；2026-09-04 补 CRUD）", () 
     const store = new TaskStore({ db: testDb(), now: () => 1, randomUUID: () => `tid-bq-${++seq}` });
     const tools = createTaskTools({ store, uid: "u-bq", now: () => NOW });
     const by = (name: string) => tools.find((t) => t.name === name)!;
-    await store.create("u-bq", { title: "每日简报", instruction: "x", trigger: { kind: "daily", time: "08:30" }, builtin: "daily-brief", tzOffsetMinutes: 480, notifyChannel: "wechat" });
+    await store.create("u-bq", {
+      title: "每日简报",
+      instruction: "x",
+      trigger: { kind: "daily", time: "08:30" },
+      builtin: "daily-brief",
+      tzOffsetMinutes: 480,
+      notifyChannel: "wechat",
+    });
     await store.create("u-bq", { title: "喝水", instruction: "x", trigger: { kind: "daily", time: "10:00" } });
-    const result = (await by("query_tasks").execute({}, ctx)) as { tasks: { title: string; builtin?: string; notifyChannel?: string }[] };
+    const result = (await by("query_tasks").execute({}, ctx)) as {
+      tasks: { title: string; builtin?: string; notifyChannel?: string }[];
+    };
     expect(result.tasks.find((t) => t.title === "每日简报")!.builtin).toBe("daily-brief");
     expect(result.tasks.find((t) => t.title === "喝水")!.builtin).toBeUndefined();
     const blocks = by("query_tasks").output.render!({}, result) as { text: string }[];
@@ -435,18 +552,28 @@ describe("任务工具四件套（双入口之二；2026-09-04 补 CRUD）", () 
 
   it("update_task：停用/改触发；坏 trigger 拒绝；空 patch 拒绝", async () => {
     const { store, by } = makeTools("u-update");
-    const task = await store.create("u-update", { title: "晨跑", instruction: "x", trigger: { kind: "daily", time: "07:00" } });
+    const task = await store.create("u-update", {
+      title: "晨跑",
+      instruction: "x",
+      trigger: { kind: "daily", time: "07:00" },
+    });
     const updated = (await by("update_task").execute({ taskId: task.id, enabled: false }, ctx)) as { enabled: boolean };
     expect(updated.enabled).toBe(false);
     expect((await store.list("u-update"))[0]!.trigger).toEqual({ kind: "daily", time: "07:00" });
-    await expect(by("update_task").execute({ taskId: task.id, trigger: { kind: "cron", expr: "oops" } }, ctx)).rejects.toThrow();
+    await expect(
+      by("update_task").execute({ taskId: task.id, trigger: { kind: "cron", expr: "oops" } }, ctx),
+    ).rejects.toThrow();
     await expect(by("update_task").execute({ taskId: task.id }, ctx)).rejects.toThrow();
     await expect(by("update_task").execute({ taskId: "nope", enabled: true }, ctx)).rejects.toThrow();
   });
 
   it("delete_task：删除后列表为空；不存在抛错", async () => {
     const { store, by } = makeTools("u-delete");
-    const task = await store.create("u-delete", { title: "23:30 那个", instruction: "x", trigger: { kind: "daily", time: "23:30" } });
+    const task = await store.create("u-delete", {
+      title: "23:30 那个",
+      instruction: "x",
+      trigger: { kind: "daily", time: "23:30" },
+    });
     const value = (await by("delete_task").execute({ taskId: task.id }, ctx)) as { deleted: string };
     expect(value.deleted).toBe("23:30 那个");
     expect(await store.list("u-delete")).toHaveLength(0);
@@ -468,13 +595,24 @@ describe("TaskStore（任务级通知渠道，2026-09-27）", () => {
     expect(task.notifyChannel).toBe("wechat");
     expect((await store.list("u1"))[0]!.notifyChannel).toBe("wechat");
 
-    const plain = await store.create("u1", { title: "默认站内", instruction: "x", trigger: { kind: "daily", time: "11:00" } });
+    const plain = await store.create("u1", {
+      title: "默认站内",
+      instruction: "x",
+      trigger: { kind: "daily", time: "11:00" },
+    });
     expect(plain.notifyChannel).toBeUndefined();
-    const raw = db.prepare("SELECT notify_channel FROM tasks WHERE id = ?").get(plain.id) as unknown as { notify_channel: string | null };
+    const raw = db.prepare("SELECT notify_channel FROM tasks WHERE id = ?").get(plain.id) as unknown as {
+      notify_channel: string | null;
+    };
     expect(raw.notify_channel).toBeNull();
 
     await expect(
-      store.create("u1", { title: "x", instruction: "y", trigger: { kind: "daily", time: "12:00" }, notifyChannel: "sms" as never }),
+      store.create("u1", {
+        title: "x",
+        instruction: "y",
+        trigger: { kind: "daily", time: "12:00" },
+        notifyChannel: "sms" as never,
+      }),
     ).rejects.toThrow("notifyChannel");
     await expect(store.update("u1", task.id, { notifyChannel: "email" as never })).rejects.toThrow("notifyChannel");
 
@@ -490,16 +628,31 @@ describe("微信绑定真相回报（A4，2026-10-06）+ 内置保活文案（C�
   const ctx = { signal: new AbortController().signal, env: nodeEnv };
 
   it("create_task 设 wechat 渠道：结果回报 wechatBind（active 带 lastMsgMinutesAgo / unbound / expired）；未注入状态源不带字段；inapp 渠道不查", async () => {
-    const mk = (channelStatus?: () => { bound: boolean; state: "active" | "expired" | "blocked"; lastMsgTs?: number }) => {
+    const mk = (
+      channelStatus?: () => { bound: boolean; state: "active" | "expired" | "blocked"; lastMsgTs?: number },
+    ) => {
       let seq = 0;
       const store = new TaskStore({ db: testDb(), now: () => 1, randomUUID: () => `tid-wb-${++seq}` });
-      const tools = createTaskTools({ store, uid: "u-wb", now: () => NOW, ...(channelStatus ? { channelStatus } : {}) });
+      const tools = createTaskTools({
+        store,
+        uid: "u-wb",
+        now: () => NOW,
+        ...(channelStatus ? { channelStatus } : {}),
+      });
       return { store, by: (name: string) => tools.find((t) => t.name === name)! };
     };
-    const args = { title: "喝水", instruction: "x", trigger: { kind: "daily", time: "10:00" }, notifyChannel: "wechat" };
+    const args = {
+      title: "喝水",
+      instruction: "x",
+      trigger: { kind: "daily", time: "10:00" },
+      notifyChannel: "wechat",
+    };
     // 已绑定 + 2 小时前回过消息（NOW=10-6 00:00 UTC）
     const ok = mk(() => ({ bound: true, state: "active" as const, lastMsgTs: NOW - 2 * 3600_000 }));
-    const r1 = (await ok.by("create_task").execute(args, ctx)) as { taskId: string; wechatBind?: { state: string; lastMsgMinutesAgo?: number; note: string } };
+    const r1 = (await ok.by("create_task").execute(args, ctx)) as {
+      taskId: string;
+      wechatBind?: { state: string; lastMsgMinutesAgo?: number; note: string };
+    };
     expect(r1.wechatBind).toMatchObject({ state: "active", lastMsgMinutesAgo: 120 });
     expect(r1.wechatBind!.note).toContain("已绑定");
     // 未绑定 → unbound + 引导扫码
@@ -516,18 +669,33 @@ describe("微信绑定真相回报（A4，2026-10-06）+ 内置保活文案（C�
     const r4 = (await legacy.by("create_task").execute(args, ctx)) as { wechatBind?: unknown };
     expect(r4.wechatBind).toBeUndefined();
     // inapp 渠道不查状态
-    const r5 = (await ok.by("create_task").execute({ ...args, notifyChannel: "inapp" }, ctx)) as { wechatBind?: unknown };
+    const r5 = (await ok.by("create_task").execute({ ...args, notifyChannel: "inapp" }, ctx)) as {
+      wechatBind?: unknown;
+    };
     expect(r5.wechatBind).toBeUndefined();
   });
 
   it("update_task 改 wechat 渠道：同样回报 wechatBind（改 inapp / 其他字段不查）", async () => {
     const store = new TaskStore({ db: testDb(), now: () => 1, randomUUID: () => "tid-wb2" });
-    const tools = createTaskTools({ store, uid: "u-wb2", now: () => NOW, channelStatus: () => ({ bound: false, state: "active" }) });
+    const tools = createTaskTools({
+      store,
+      uid: "u-wb2",
+      now: () => NOW,
+      channelStatus: () => ({ bound: false, state: "active" }),
+    });
     const by = (name: string) => tools.find((t) => t.name === name)!;
-    const task = await store.create("u-wb2", { title: "T", instruction: "x", trigger: { kind: "daily", time: "09:00" } });
-    const r1 = (await by("update_task").execute({ taskId: task.id, notifyChannel: "wechat" }, ctx)) as { wechatBind?: { state: string } };
+    const task = await store.create("u-wb2", {
+      title: "T",
+      instruction: "x",
+      trigger: { kind: "daily", time: "09:00" },
+    });
+    const r1 = (await by("update_task").execute({ taskId: task.id, notifyChannel: "wechat" }, ctx)) as {
+      wechatBind?: { state: string };
+    };
     expect(r1.wechatBind).toMatchObject({ state: "unbound" });
-    const r2 = (await by("update_task").execute({ taskId: task.id, notifyChannel: "inapp" }, ctx)) as { wechatBind?: unknown };
+    const r2 = (await by("update_task").execute({ taskId: task.id, notifyChannel: "inapp" }, ctx)) as {
+      wechatBind?: unknown;
+    };
     expect(r2.wechatBind).toBeUndefined();
     const r3 = (await by("update_task").execute({ taskId: task.id, enabled: false }, ctx)) as { wechatBind?: unknown };
     expect(r3.wechatBind).toBeUndefined();
@@ -551,9 +719,23 @@ describe("Scheduler 分组并发（2026-11-10）", () => {
   /** 建两用户各一个到点任务（daily 23:00 当地 → 15:01Z 到点） */
   const makeDue = async () => {
     const db = testDb();
-    const createStore = new TaskStore({ db, now: () => T("2026-09-03T00:00:00Z"), randomUUID: () => `tid-${Math.random().toString(36).slice(2, 8)}` });
-    const a = await createStore.create("u-a", { title: "A", instruction: "a", trigger: { kind: "daily", time: "23:00" }, tzOffsetMinutes: TZ });
-    const b = await createStore.create("u-b", { title: "B", instruction: "b", trigger: { kind: "daily", time: "23:00" }, tzOffsetMinutes: TZ });
+    const createStore = new TaskStore({
+      db,
+      now: () => T("2026-09-03T00:00:00Z"),
+      randomUUID: () => `tid-${Math.random().toString(36).slice(2, 8)}`,
+    });
+    const a = await createStore.create("u-a", {
+      title: "A",
+      instruction: "a",
+      trigger: { kind: "daily", time: "23:00" },
+      tzOffsetMinutes: TZ,
+    });
+    const b = await createStore.create("u-b", {
+      title: "B",
+      instruction: "b",
+      trigger: { kind: "daily", time: "23:00" },
+      tzOffsetMinutes: TZ,
+    });
     return { db, store: createStore, a, b };
   };
 
@@ -585,9 +767,23 @@ describe("Scheduler 分组并发（2026-11-10）", () => {
 
   it("组内串行 + 挂起期间重复 tick 不重发", async () => {
     const db = testDb();
-    const store = new TaskStore({ db, now: () => T("2026-09-03T00:00:00Z"), randomUUID: () => `tid-${Math.random().toString(36).slice(2, 8)}` });
-    const t1 = await store.create("u-1", { title: "T1", instruction: "1", trigger: { kind: "daily", time: "23:00" }, tzOffsetMinutes: TZ });
-    const t2 = await store.create("u-1", { title: "T2", instruction: "2", trigger: { kind: "daily", time: "23:00" }, tzOffsetMinutes: TZ });
+    const store = new TaskStore({
+      db,
+      now: () => T("2026-09-03T00:00:00Z"),
+      randomUUID: () => `tid-${Math.random().toString(36).slice(2, 8)}`,
+    });
+    const t1 = await store.create("u-1", {
+      title: "T1",
+      instruction: "1",
+      trigger: { kind: "daily", time: "23:00" },
+      tzOffsetMinutes: TZ,
+    });
+    const t2 = await store.create("u-1", {
+      title: "T2",
+      instruction: "2",
+      trigger: { kind: "daily", time: "23:00" },
+      tzOffsetMinutes: TZ,
+    });
     const seen: string[] = [];
     const gate = deferred<void>();
     const scheduler = new Scheduler({
@@ -629,7 +825,12 @@ describe("Scheduler 分组并发（2026-11-10）", () => {
     await sleep(5); // 已分发（lastRun 已推）
     expect((await store.get("u-a", a.id))?.lastRunTs).toBe(T("2026-09-03T15:01:00Z"));
     // 真实"重启"：新调度器实例、锚点已推进 → 不再触发
-    const after = new Scheduler({ uids: () => ["u-a"], tasks: store, runTask: async () => undefined, now: () => T("2026-09-03T15:02:00Z") });
+    const after = new Scheduler({
+      uids: () => ["u-a"],
+      tasks: store,
+      runTask: async () => undefined,
+      now: () => T("2026-09-03T15:02:00Z"),
+    });
     expect(await after.tick()).toBe(0);
     gateA.resolve();
     expect(await ticking).toBe(1);

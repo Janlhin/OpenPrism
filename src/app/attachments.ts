@@ -37,10 +37,17 @@ export interface ParsedAttachments {
 
 /** 图片字节签名与声明的 MIME 是否一致（防错标类型） */
 function matchesSignature(mediaType: string, bytes: Buffer): boolean {
-  if (mediaType === "image/png") return bytes.length > 8 && bytes[0] === 0x89 && bytes.subarray(1, 4).toString("latin1") === "PNG";
-  if (mediaType === "image/jpeg") return bytes.length > 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
+  if (mediaType === "image/png")
+    return bytes.length > 8 && bytes[0] === 0x89 && bytes.subarray(1, 4).toString("latin1") === "PNG";
+  if (mediaType === "image/jpeg")
+    return bytes.length > 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
   if (mediaType === "image/gif") return bytes.length > 6 && bytes.subarray(0, 4).toString("latin1") === "GIF8";
-  if (mediaType === "image/webp") return bytes.length > 12 && bytes.subarray(0, 4).toString("latin1") === "RIFF" && bytes.subarray(8, 12).toString("latin1") === "WEBP";
+  if (mediaType === "image/webp")
+    return (
+      bytes.length > 12 &&
+      bytes.subarray(0, 4).toString("latin1") === "RIFF" &&
+      bytes.subarray(8, 12).toString("latin1") === "WEBP"
+    );
   return false;
 }
 
@@ -56,10 +63,15 @@ export function parseAttachments(input: unknown): ParsedAttachments {
   let totalBytes = 0;
   for (const raw of list) {
     const item = raw as AttachmentInput | null;
-    const name = String(item?.name ?? "").trim().slice(0, FILE_NAME_MAX) || "附件";
+    const name =
+      String(item?.name ?? "")
+        .trim()
+        .slice(0, FILE_NAME_MAX) || "附件";
     const kind = String(item?.kind ?? "");
     if (kind === "image") {
-      const mediaType = String(item?.mediaType ?? "").trim().toLowerCase();
+      const mediaType = String(item?.mediaType ?? "")
+        .trim()
+        .toLowerCase();
       if (!(IMAGE_TYPES as readonly string[]).includes(mediaType)) {
         throw new Error(`图片「${name}」类型是 ${mediaType || "未知"}，只支持 PNG / JPEG / WebP / GIF`);
       }
@@ -68,7 +80,8 @@ export function parseAttachments(input: unknown): ParsedAttachments {
       if (!/^[A-Za-z0-9+/]+={0,2}$/.test(data)) throw new Error(`图片「${name}」不是合法 base64`);
       const bytes = Buffer.from(data, "base64");
       if (bytes.length === 0) throw new Error(`图片「${name}」不是合法 base64`);
-      if (bytes.length > IMAGE_MAX_BYTES) throw new Error(`图片「${name}」超过 ${Math.round(IMAGE_MAX_BYTES / 1024 / 1024)}MB`);
+      if (bytes.length > IMAGE_MAX_BYTES)
+        throw new Error(`图片「${name}」超过 ${Math.round(IMAGE_MAX_BYTES / 1024 / 1024)}MB`);
       if (!matchesSignature(mediaType, bytes)) throw new Error(`图片「${name}」的内容与类型 ${mediaType} 不符`);
       imageCount += 1;
       if (imageCount > IMAGE_MAX_COUNT) throw new Error(`一条消息最多 ${IMAGE_MAX_COUNT} 张图片`);

@@ -8,8 +8,7 @@ export type ImConfig = Record<string, string>;
 
 export function readImConfig(db: DatabaseSync, masterKey: Buffer, channel: string): ImConfig | null {
   const row = db.prepare("SELECT config_enc FROM im_channel_config WHERE channel = ?").get(channel) as unknown as
-    | { config_enc: string }
-    | undefined;
+    { config_enc: string } | undefined;
   if (!row) return null;
   try {
     const parsed = JSON.parse(open(masterKey, row.config_enc)) as ImConfig;
@@ -20,7 +19,13 @@ export function readImConfig(db: DatabaseSync, masterKey: Buffer, channel: strin
   }
 }
 
-export function writeImConfig(db: DatabaseSync, masterKey: Buffer, channel: string, config: ImConfig, now: number): void {
+export function writeImConfig(
+  db: DatabaseSync,
+  masterKey: Buffer,
+  channel: string,
+  config: ImConfig,
+  now: number,
+): void {
   db.prepare(
     "INSERT INTO im_channel_config (channel, config_enc, updated_ts) VALUES (?, ?, ?) ON CONFLICT(channel) DO UPDATE SET config_enc = excluded.config_enc, updated_ts = excluded.updated_ts",
   ).run(channel, seal(masterKey, JSON.stringify(config)), now);

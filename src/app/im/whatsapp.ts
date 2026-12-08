@@ -23,7 +23,10 @@ interface FetchResponseLike {
   status: number;
   json(): Promise<unknown>;
 }
-type FetchLike = (url: string, init?: { method?: string; headers?: Record<string, string>; body?: string }) => Promise<FetchResponseLike>;
+type FetchLike = (
+  url: string,
+  init?: { method?: string; headers?: Record<string, string>; body?: string },
+) => Promise<FetchResponseLike>;
 
 interface WaMessage {
   id: string;
@@ -61,14 +64,21 @@ export class WhatsAppChannel implements ImChannelAdapter {
   }
 
   private log(line: string): void {
-    this.deps.log ? this.deps.log(line) : process.stdout.write(`${line}\n`);
+    if (this.deps.log) this.deps.log(line);
+    else process.stdout.write(`${line}\n`);
   }
 
   private fetcher(): FetchLike {
     return this.deps.fetcher ?? (this.deps.env.fetch as unknown as FetchLike);
   }
 
-  private config(): { accessToken: string; phoneNumberId: string; appSecret: string; verifyToken: string; apiVersion: string } | null {
+  private config(): {
+    accessToken: string;
+    phoneNumberId: string;
+    appSecret: string;
+    verifyToken: string;
+    apiVersion: string;
+  } | null {
     const raw = readImConfig(this.deps.db, this.deps.masterKey, WHATSAPP_CHANNEL_ID);
     if (raw === null) return null;
     const accessToken = raw.accessToken?.trim() ?? "";
@@ -82,13 +92,19 @@ export class WhatsAppChannel implements ImChannelAdapter {
   configView(): { configured: boolean; public: Record<string, string>; updatedTs?: number } {
     const raw = readImConfig(this.deps.db, this.deps.masterKey, WHATSAPP_CHANNEL_ID);
     if (raw === null) return { configured: false, public: {} };
-    const row = this.deps.db.prepare("SELECT updated_ts FROM im_channel_config WHERE channel = ?").get(WHATSAPP_CHANNEL_ID) as unknown as
-      | { updated_ts: number }
-      | undefined;
+    const row = this.deps.db
+      .prepare("SELECT updated_ts FROM im_channel_config WHERE channel = ?")
+      .get(WHATSAPP_CHANNEL_ID) as unknown as { updated_ts: number } | undefined;
     return { configured: true, public: publicImConfig(raw), ...(row ? { updatedTs: row.updated_ts } : {}) };
   }
 
-  async configure(input: { accessToken: string; phoneNumberId: string; appSecret: string; verifyToken: string; apiVersion?: string }): Promise<void> {
+  async configure(input: {
+    accessToken: string;
+    phoneNumberId: string;
+    appSecret: string;
+    verifyToken: string;
+    apiVersion?: string;
+  }): Promise<void> {
     for (const [key, value] of Object.entries(input)) {
       if (typeof value !== "string" || value.trim() === "") throw new Error(`${key} 不能为空`);
     }
@@ -151,7 +167,8 @@ export class WhatsAppChannel implements ImChannelAdapter {
 
   private extractMessages(payload: unknown): WaMessage[] {
     const out: WaMessage[] = [];
-    const entries = (payload as { entry?: Array<{ changes?: Array<{ value?: { messages?: WaMessage[] } }> }> }).entry ?? [];
+    const entries =
+      (payload as { entry?: Array<{ changes?: Array<{ value?: { messages?: WaMessage[] } }> }> }).entry ?? [];
     for (const entry of entries) {
       for (const change of entry.changes ?? []) {
         for (const msg of change.value?.messages ?? []) {
@@ -183,8 +200,17 @@ export class WhatsAppChannel implements ImChannelAdapter {
     }
     if (text.trim() === "") return;
     const prev = this.turnChains.get(bind.uid) ?? Promise.resolve();
-    const next = prev.then(() => this.runTurn(bind.uid, externalId, text), () => this.runTurn(bind.uid, externalId, text));
-    this.turnChains.set(bind.uid, next.then(() => undefined, () => undefined));
+    const next = prev.then(
+      () => this.runTurn(bind.uid, externalId, text),
+      () => this.runTurn(bind.uid, externalId, text),
+    );
+    this.turnChains.set(
+      bind.uid,
+      next.then(
+        () => undefined,
+        () => undefined,
+      ),
+    );
     await next;
   }
 
@@ -201,7 +227,10 @@ export class WhatsAppChannel implements ImChannelAdapter {
       .filter((event) => event.type === "assistant/message")
       .map((event) =>
         event.type === "assistant/message"
-          ? event.message.content.filter((b) => b.type === "text").map((b) => (b as { text?: string }).text ?? "").join("")
+          ? event.message.content
+              .filter((b) => b.type === "text")
+              .map((b) => (b as { text?: string }).text ?? "")
+              .join("")
           : "",
       )
       .filter((part) => part !== "")
@@ -229,7 +258,13 @@ export class WhatsAppChannel implements ImChannelAdapter {
       const response = await this.fetcher()(`${GRAPH}/${cfg.apiVersion}/${cfg.phoneNumberId}/messages`, {
         method: "POST",
         headers: { "content-type": "application/json", authorization: `Bearer ${cfg.accessToken}` },
-        body: JSON.stringify({ messaging_product: "whatsapp", recipient_type: "individual", to, type: "text", text: { body: segment } }),
+        body: JSON.stringify({
+          messaging_product: "whatsapp",
+          recipient_type: "individual",
+          to,
+          type: "text",
+          text: { body: segment },
+        }),
       });
       if (!response.ok) {
         let detail = "";
@@ -276,7 +311,8 @@ export class WhatsAppChannel implements ImChannelAdapter {
       const message = error instanceof Error ? error.message : String(error);
       this.log(`[whatsapp] 任务通知推送失败：${message}`);
       // 24 小时窗口外必须模板消息；未认证模板同样报 400
-      if (/re-engagement|template|24.?hour|131047|131026|403/i.test(message)) return { delivered: false, reason: "blocked", message };
+      if (/re-engagement|template|24.?hour|131047|131026|403/i.test(message))
+        return { delivered: false, reason: "blocked", message };
       return { delivered: false, reason: "error", message };
     }
   }

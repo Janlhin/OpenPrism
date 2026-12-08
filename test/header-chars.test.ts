@@ -23,7 +23,9 @@ function makeAgent(systemPrompt: () => string, turns: number) {
 }
 
 const headersOf = (log: InMemorySessionLog) =>
-  log.readAll().filter((event): event is Extract<SessionEvent, { type: "request/header" }> => event.type === "request/header");
+  log
+    .readAll()
+    .filter((event): event is Extract<SessionEvent, { type: "request/header" }> => event.type === "request/header");
 
 const expectedToolsChars = JSON.stringify([
   { name: echoTool.name, description: echoTool.description, parameters: echoTool.parameters },

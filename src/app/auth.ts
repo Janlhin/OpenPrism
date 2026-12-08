@@ -59,7 +59,8 @@ export function validateTzOffsetMinutes(value: unknown): number {
 
 /** 现读用户档案时区（未上报 = undefined，调用方决定兜底） */
 export function readUserTz(db: DatabaseSync, uid: string): number | undefined {
-  const row = db.prepare("SELECT tz_offset_minutes FROM users WHERE uid = ?").get(uid) as { tz_offset_minutes: number | null } | undefined;
+  const row = db.prepare("SELECT tz_offset_minutes FROM users WHERE uid = ?").get(uid) as
+    { tz_offset_minutes: number | null } | undefined;
   if (!row) throw new Error(`user "${uid}" 不存在`);
   return row.tz_offset_minutes ?? undefined;
 }
@@ -86,32 +87,41 @@ export function faceOf(row: { emoji?: string | null; color?: string | null; avat
 /** 现读用户形象（个人资料页首次加载用；用户不存在即抛错） */
 export function readUserFace(db: DatabaseSync, uid: string): FaceRecord {
   const row = db.prepare("SELECT avatar, emoji, color FROM users WHERE uid = ?").get(uid) as
-    | { avatar: string | null; emoji: string; color: string }
-    | undefined;
+    { avatar: string | null; emoji: string; color: string } | undefined;
   if (!row) throw new Error(`user "${uid}" 不存在`);
   return faceOf(row);
 }
 
 /** 形象补丁落库（undefined = 不动，"" = 清空）；返回落库后的形象 */
-export function updateUserFace(db: DatabaseSync, uid: string, patch: { avatar?: string; emoji?: string; color?: string }): FaceRecord {
+export function updateUserFace(
+  db: DatabaseSync,
+  uid: string,
+  patch: { avatar?: string; emoji?: string; color?: string },
+): FaceRecord {
   validateFace(patch);
   const row = db.prepare("SELECT avatar, emoji, color FROM users WHERE uid = ?").get(uid) as
-    | { avatar: string | null; emoji: string; color: string }
-    | undefined;
+    { avatar: string | null; emoji: string; color: string } | undefined;
   if (!row) throw new Error(`user "${uid}" 不存在`);
   const next = {
     avatar: patch.avatar !== undefined ? (patch.avatar === "" ? null : patch.avatar) : row.avatar,
     emoji: patch.emoji !== undefined ? patch.emoji : row.emoji,
     color: patch.color !== undefined ? patch.color : row.color,
   };
-  db.prepare("UPDATE users SET avatar = ?, emoji = ?, color = ? WHERE uid = ?").run(next.avatar, next.emoji, next.color, uid);
+  db.prepare("UPDATE users SET avatar = ?, emoji = ?, color = ? WHERE uid = ?").run(
+    next.avatar,
+    next.emoji,
+    next.color,
+    uid,
+  );
   return faceOf(next);
 }
 
 /** 用户表全量载入（注册表只有几行，非用户数据；注册/登录后写穿 SQL） */
 export async function loadUsers(db: DatabaseSync): Promise<Map<string, UserRecord>> {
   const map = new Map<string, UserRecord>();
-  const rows = db.prepare("SELECT uid, username, salt, pwd_hash, created_ts, avatar, emoji, color, tz_offset_minutes FROM users").all() as unknown as {
+  const rows = db
+    .prepare("SELECT uid, username, salt, pwd_hash, created_ts, avatar, emoji, color, tz_offset_minutes FROM users")
+    .all() as unknown as {
     uid: string;
     username: string;
     salt: string;
@@ -155,7 +165,9 @@ export class SessionStore {
   issue(uid: string): string {
     const token = randomBytes(24).toString("hex"); // 48 hex 字符
     const expiresAt = this.now() + this.ttlMs;
-    this.db.prepare("INSERT INTO sessions (token, uid, expires_at, revoked) VALUES (?, ?, ?, 0)").run(token, uid, expiresAt);
+    this.db
+      .prepare("INSERT INTO sessions (token, uid, expires_at, revoked) VALUES (?, ?, ?, 0)")
+      .run(token, uid, expiresAt);
     this.db.prepare("DELETE FROM sessions WHERE expires_at <= ?").run(this.now()); // 过期令牌顺手清理
     return token;
   }

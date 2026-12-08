@@ -4,7 +4,13 @@
 // abort 保留部分输出；Turn Budget 用尽补合成 isError（TURN_BUDGET）；max-tokens 粘性；
 // turn-stopping 检查点为可选串行回调；请求组装经 onRequest 拦截、指纹变更落 request/header。
 
-import { compactConversation, DEFAULT_COMPACTION, type CompactOptions, type CompactionConfig, type CompactResult } from "../context/compact";
+import {
+  compactConversation,
+  DEFAULT_COMPACTION,
+  type CompactOptions,
+  type CompactionConfig,
+  type CompactResult,
+} from "../context/compact";
 import { heuristicRequestTokens } from "../context/meter";
 import type { PlatformEnv } from "../env";
 import type { LlmAdapter, LlmRequest, LlmResponse } from "../llm/adapter";
@@ -119,8 +125,7 @@ export function createAgent(config: AgentConfig): Agent {
     };
   };
 
-  const applyOnRequest = (request: LlmRequest): LlmRequest =>
-    config.onRequest ? config.onRequest(request) : request;
+  const applyOnRequest = (request: LlmRequest): LlmRequest => (config.onRequest ? config.onRequest(request) : request);
 
   const logHeaderIfChanged = async (request: LlmRequest): Promise<void> => {
     const header = {
@@ -297,13 +302,10 @@ export function createAgent(config: AgentConfig): Agent {
           reason = "aborted";
           break;
         }
-        if (
-          normalized?.code === "CONTEXT_WINDOW_EXCEEDED" &&
-          overflowRetries < compactionConfig.maxOverflowRetries
-        ) {
+        if (normalized?.code === "CONTEXT_WINDOW_EXCEEDED" && overflowRetries < compactionConfig.maxOverflowRetries) {
           // 溢出单独路由：交压缩（保留尾部归零），替换代数前进才允许重试
           const generationBefore = currentGeneration(log.readAll());
-          let changed = false;
+          let changed: boolean;
           try {
             changed = (await runCompact(request, { force: true, retainTokens: 0 })).changed;
           } catch {
@@ -332,9 +334,7 @@ export function createAgent(config: AgentConfig): Agent {
       });
 
       if (response.finishReason === "length") stickyMaxTokens = true; // max-tokens 粘性
-      const toolCalls = response.message.content.filter(
-        (block): block is ToolCallBlock => block.type === "tool_call",
-      );
+      const toolCalls = response.message.content.filter((block): block is ToolCallBlock => block.type === "tool_call");
 
       if (toolCalls.length === 0) {
         reason = stickyMaxTokens ? "max-tokens" : "completed";
@@ -454,7 +454,10 @@ export function createAgent(config: AgentConfig): Agent {
     },
     sessionLog: log,
     followup(input: UserContent, context?: string): void {
-      inbox.followup.push({ content: userContent(input), ...(context !== undefined && context !== "" ? { context } : {}) });
+      inbox.followup.push({
+        content: userContent(input),
+        ...(context !== undefined && context !== "" ? { context } : {}),
+      });
       wake();
     },
     steer(text: string): void {

@@ -41,7 +41,14 @@ export async function allAppTools(): Promise<AppTool[]> {
     ...createSceneTools({ uid: "u1", cid: "c1", setScene: async () => undefined }),
     createLoadSkillTool({ store: skills, uid: "u1", files: emptyFiles, allowedSkillIds }),
     createReadSkillFileTool({ store: skills, uid: "u1", files: emptyFiles, allowedSkillIds }),
-    createSkillExecTool({ docker: undefined as never, store: skills, blobs: { save: async () => "b1" }, uid: "u1", runsRoot: "runs", randomUUID }),
+    createSkillExecTool({
+      docker: undefined as never,
+      store: skills,
+      blobs: { save: async () => "b1" },
+      uid: "u1",
+      runsRoot: "runs",
+      randomUUID,
+    }),
     createReadShadowTool({ log: { readAll: () => [], append: async () => {} } as never }),
   ];
 }

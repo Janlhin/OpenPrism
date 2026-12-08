@@ -28,7 +28,12 @@ export function computeRetryDelayMs(
   random: () => number = Math.random,
 ): number {
   // 厂商 Retry-After 有效且 ≤ maxDelay 时直接采用，不加抖动
-  if (failure.retryAfterMs != null && failure.retryAfterMs > 0 && failure.retryAfterMs <= policy.maxDelayMs) {
+  if (
+    failure.retryAfterMs !== null &&
+    failure.retryAfterMs !== undefined &&
+    failure.retryAfterMs > 0 &&
+    failure.retryAfterMs <= policy.maxDelayMs
+  ) {
     return failure.retryAfterMs;
   }
   const base = Math.min(policy.initialDelayMs * 2 ** (attempt - 1), policy.maxDelayMs);

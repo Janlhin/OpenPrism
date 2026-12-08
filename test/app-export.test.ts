@@ -12,13 +12,60 @@ const NOW = Date.UTC(2026, 8, 28, 17, 0, 0);
 
 function ledger(): LedgerRecord[] {
   return [
-    { seq: 0, ts: NOW - 70000, source: "ui", kind: "plan", planId: "run3", title: "每周运动三天", scope: "week", timesPerPeriod: 3 },
-    { seq: 1, ts: NOW - 60000, source: "ui", kind: "plan", planId: "report", title: "交周报", scope: "deadline", due: "2026-10-04" },
+    {
+      seq: 0,
+      ts: NOW - 70000,
+      source: "ui",
+      kind: "plan",
+      planId: "run3",
+      title: "每周运动三天",
+      scope: "week",
+      timesPerPeriod: 3,
+    },
+    {
+      seq: 1,
+      ts: NOW - 60000,
+      source: "ui",
+      kind: "plan",
+      planId: "report",
+      title: "交周报",
+      scope: "deadline",
+      due: "2026-10-04",
+    },
     { seq: 2, ts: NOW - 50000, source: "ui", kind: "checkin", planId: "run3", at: NOW - 50000, done: true },
-    { seq: 3, ts: NOW - 40000, source: "agent", kind: "event", time: NOW - 40000, category: "餐饮", note: "午餐", value: 28, unit: "¥" },
+    {
+      seq: 3,
+      ts: NOW - 40000,
+      source: "agent",
+      kind: "event",
+      time: NOW - 40000,
+      category: "餐饮",
+      note: "午餐",
+      value: 28,
+      unit: "¥",
+    },
     { seq: 4, ts: NOW - 30000, source: "ui", kind: "void", targetSeq: 3, reason: "记错" }, // 作废上面的流水
-    { seq: 5, ts: NOW - 20000, source: "ui", kind: "goal", goalId: "g1", level: "direction", title: "历史方向", status: "active" }, // 休眠 goal 行
-    { seq: 6, ts: NOW - 10000, source: "ui", kind: "event", time: NOW - 10000, category: "运动", note: "跑步", value: 30, unit: "分钟" }, // 存活流水
+    {
+      seq: 5,
+      ts: NOW - 20000,
+      source: "ui",
+      kind: "goal",
+      goalId: "g1",
+      level: "direction",
+      title: "历史方向",
+      status: "active",
+    }, // 休眠 goal 行
+    {
+      seq: 6,
+      ts: NOW - 10000,
+      source: "ui",
+      kind: "event",
+      time: NOW - 10000,
+      category: "运动",
+      note: "跑步",
+      value: 30,
+      unit: "分钟",
+    }, // 存活流水
     { seq: 7, ts: NOW - 9000, source: "ui", kind: "plan", planId: "gone", title: "已作废计划的打卡", scope: "day" },
     { seq: 8, ts: NOW - 8500, source: "ui", kind: "checkin", planId: "gone", at: NOW - 8500, done: true },
     { seq: 9, ts: NOW - 8000, source: "ui", kind: "void", targetSeq: 7, reason: "不做了" }, // 作废计划本身——打卡行保留但计划行不进 MD
@@ -27,18 +74,35 @@ function ledger(): LedgerRecord[] {
 
 function conversations(): ExportConversation[] {
   const events: SessionEvent[] = [
-    { seq: 0, ts: NOW - 10000, type: "user/message", channel: "followup", message: { role: "user", content: [{ type: "text", text: "记一笔午餐" }, { type: "image", mediaType: "image/png", data: "x" }] } },
-    { seq: 1, ts: NOW - 9000, type: "assistant/message", message: { role: "assistant", content: [{ type: "text", text: "已记上" }] } },
+    {
+      seq: 0,
+      ts: NOW - 10000,
+      type: "user/message",
+      channel: "followup",
+      message: {
+        role: "user",
+        content: [
+          { type: "text", text: "记一笔午餐" },
+          { type: "image", mediaType: "image/png", data: "x" },
+        ],
+      },
+    },
+    {
+      seq: 1,
+      ts: NOW - 9000,
+      type: "assistant/message",
+      message: { role: "assistant", content: [{ type: "text", text: "已记上" }] },
+    },
     { seq: 2, ts: NOW - 8000, type: "tool/call", id: "t1", name: "record_flow", args: {} }, // 不进人读版
   ];
-  return [
-    { cid: "c-1", title: "记账", createdTs: NOW - 12000, events },
-  ];
+  return [{ cid: "c-1", title: "记账", createdTs: NOW - 12000, events }];
 }
 
 describe("buildExportJson", () => {
   it("全量口径：exportedAt ISO、账本含作废与休眠 goal 行、会话事件原文（AC1）", () => {
-    const parsed = JSON.parse(buildExportJson({ exportedAt: NOW, ledger: ledger(), conversations: conversations() })) as {
+    const parsed = JSON.parse(
+      buildExportJson({ exportedAt: NOW, ledger: ledger(), conversations: conversations() }),
+    ) as {
       exportedAt: string;
       ledger: LedgerRecord[];
       conversations: { cid: string; title: string; events: unknown[] }[];
@@ -70,7 +134,12 @@ describe("buildExportMarkdown", () => {
   });
 
   it("对话区：逐会话标题 + 用户/助手文本轮次；图片占位、附件带名；工具调用不出现（AC2）", () => {
-    const md = buildExportMarkdown({ exportedAt: NOW, ledger: [], conversations: conversations(), tzOffsetMinutes: TZ });
+    const md = buildExportMarkdown({
+      exportedAt: NOW,
+      ledger: [],
+      conversations: conversations(),
+      tzOffsetMinutes: TZ,
+    });
     expect(md).toContain("### 记账（创建于");
     expect(md).toContain("**用户** ·");
     expect(md).toContain("记一笔午餐");
@@ -91,7 +160,10 @@ describe("buildExportMarkdown", () => {
           ts: NOW,
           type: "user/message",
           channel: "followup",
-          message: { role: "user", content: [{ type: "file", name: "日记.md", mediaType: "text/markdown", text: "文件正文" }] },
+          message: {
+            role: "user",
+            content: [{ type: "file", name: "日记.md", mediaType: "text/markdown", text: "文件正文" }],
+          },
         },
       ],
     };

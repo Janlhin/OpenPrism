@@ -2,7 +2,6 @@
 
 import { describe, expect, it } from "vitest";
 import type { FileIO } from "../src/harness/env";
-import type { SessionEvent } from "../src/harness/session/events";
 import { InMemorySessionLog, JsonlSessionLog } from "../src/harness/session/log";
 import {
   DEFAULT_PRUNE,
@@ -66,7 +65,13 @@ describe("deriveMessages 投影", () => {
     const log = new InMemorySessionLog(() => 0);
     await log.append({ type: "turn/start", turn: 1 });
     await log.append({ type: "user/message", channel: "followup", message: user("问题") });
-    await log.append({ type: "request/header", provider: "p", model: "m", systemFingerprint: "a", toolsFingerprint: "b" });
+    await log.append({
+      type: "request/header",
+      provider: "p",
+      model: "m",
+      systemFingerprint: "a",
+      toolsFingerprint: "b",
+    });
     await log.append({ type: "llm/retry", provider: "p", model: "m", attempt: 1, code: "SERVER", delayMs: 500 });
     await log.append({ type: "assistant/message", message: assistant("回答") });
     await log.append({ type: "turn/end", turn: 1, reason: "completed" });
@@ -97,7 +102,10 @@ describe("deriveMessages 投影", () => {
     const log = new InMemorySessionLog(() => 0);
     const withCall: AssistantMessage = {
       role: "assistant",
-      content: [{ type: "text", text: "查一下" }, { type: "tool_call", id: "c1", name: "query", arguments: {} }],
+      content: [
+        { type: "text", text: "查一下" },
+        { type: "tool_call", id: "c1", name: "query", arguments: {} },
+      ],
     };
     await log.append({ type: "user/message", channel: "followup", message: user("问题") }); // seq 0
     await log.append({ type: "assistant/message", message: withCall }); // seq 1——崩溃点：result 永远没来
@@ -174,7 +182,11 @@ describe("deriveMessages 投影", () => {
 
   it("interrupted assistant 照常进入投影", async () => {
     const log = new InMemorySessionLog(() => 0);
-    const partial: AssistantMessage = { role: "assistant", content: [{ type: "text", text: "半截" }], interrupted: true };
+    const partial: AssistantMessage = {
+      role: "assistant",
+      content: [{ type: "text", text: "半截" }],
+      interrupted: true,
+    };
     await log.append({ type: "assistant/message", message: partial });
     expect(deriveMessages(log.readAll())).toEqual([partial]);
   });

@@ -13,10 +13,7 @@ export function validateAgainstJsonSchema(value: unknown, schema: JsonSchema, pa
   const expected = typeof schema.type === "string" ? schema.type : null;
   const actual = jsonTypeOf(value);
   if (expected && expected !== "any") {
-    const matches =
-      expected === "integer"
-        ? actual === "number" && Number.isInteger(value)
-        : expected === actual;
+    const matches = expected === "integer" ? actual === "number" && Number.isInteger(value) : expected === actual;
     if (!matches) return `${path}: expected ${expected}, got ${actual}`;
   }
   if (Array.isArray(schema.enum) && !(schema.enum as unknown[]).some((candidate) => candidate === value)) {

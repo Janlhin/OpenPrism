@@ -52,24 +52,122 @@ interface ModelPreset {
 }
 
 const MODEL_PRESETS: ModelPreset[] = [
-  { id: "deepseek", label: "DeepSeek", baseURL: "https://api.deepseek.com", model: "deepseek-chat", contextWindow: 128000, desc: "deepseek-chat / deepseek-reasoner" },
-  { id: "zhipu", label: "智谱 GLM", baseURL: "https://open.bigmodel.cn/api/paas/v4", model: "glm-4.7", contextWindow: 200000, desc: "glm-4.7 / glm-4.6 / glm-4.5-air" },
+  {
+    id: "deepseek",
+    label: "DeepSeek",
+    baseURL: "https://api.deepseek.com",
+    model: "deepseek-chat",
+    contextWindow: 128000,
+    desc: "deepseek-chat / deepseek-reasoner",
+  },
+  {
+    id: "zhipu",
+    label: "智谱 GLM",
+    baseURL: "https://open.bigmodel.cn/api/paas/v4",
+    model: "glm-4.7",
+    contextWindow: 200000,
+    desc: "glm-4.7 / glm-4.6 / glm-4.5-air",
+  },
   // 智谱 Coding Plan（GLM 编程套餐专用端点，dsh/pi-ai 的 zai-coding-cn 同款）：OpenAI 兼容协议 + 套餐 Key；
   // 模型名以套餐页清单为准；国际站对应 https://api.z.ai/api/coding/paas/v4；官方口径套餐额度仅限指定编程工具使用
-  { id: "zhipu-coding", label: "智谱 Coding Plan", baseURL: "https://open.bigmodel.cn/api/coding/paas/v4", model: "glm-5.1", contextWindow: 200000, desc: "glm-5.2 / glm-5.1 / glm-5-turbo；glm-5v-turbo 识图（勾多模态）；Key 在编程套餐页新建" },
-  { id: "aliyun", label: "通义千问", baseURL: "https://dashscope.aliyuncs.com/compatible-mode/v1", model: "qwen-plus", contextWindow: 131072, desc: "qwen-plus / qwen-max / qwen3 系列" },
-  { id: "moonshot", label: "Moonshot Kimi", baseURL: "https://api.moonshot.cn/v1", model: "kimi-k2.5", contextWindow: 256000, desc: "kimi-k2.5 / kimi-k2 系列" },
-  { id: "openai", label: "OpenAI", baseURL: "https://api.openai.com/v1", model: "gpt-5.2", contextWindow: 400000, desc: "gpt-5.2 / gpt-5-mini（按具体型号核对窗口）" },
-  { id: "gemini", label: "Gemini", baseURL: "https://generativelanguage.googleapis.com/v1beta/openai", model: "gemini-3-flash-preview", contextWindow: 1000000, desc: "gemini-3-flash-preview / gemini-3-pro（1M 窗口）" },
-  { id: "openrouter", label: "OpenRouter", baseURL: "https://openrouter.ai/api/v1", model: "openai/gpt-5.2-chat", contextWindow: null, desc: "聚合 100+ 厂商；窗口因模型而异，按模型页核对" },
-  { id: "siliconflow", label: "硅基流动", baseURL: "https://api.siliconflow.cn/v1", model: "deepseek-ai/DeepSeek-V3.2", contextWindow: null, desc: "DeepSeek / Qwen / GLM 开源模型托管；窗口因模型而异" },
-  { id: "nvidia", label: "NVIDIA NIM", baseURL: "https://integrate.api.nvidia.com/v1", model: "meta/llama-3.3-70b-instruct", contextWindow: null, desc: "NIM 托管的开源模型" },
-  { id: "novita", label: "Novita AI", baseURL: "https://api.novita.ai/openai/v1", model: "moonshotai/kimi-k2.5", contextWindow: null, desc: "kimi-k2.5 / glm-5 / minimax-m2.7 等" },
+  {
+    id: "zhipu-coding",
+    label: "智谱 Coding Plan",
+    baseURL: "https://open.bigmodel.cn/api/coding/paas/v4",
+    model: "glm-5.1",
+    contextWindow: 200000,
+    desc: "glm-5.2 / glm-5.1 / glm-5-turbo；glm-5v-turbo 识图（勾多模态）；Key 在编程套餐页新建",
+  },
+  {
+    id: "aliyun",
+    label: "通义千问",
+    baseURL: "https://dashscope.aliyuncs.com/compatible-mode/v1",
+    model: "qwen-plus",
+    contextWindow: 131072,
+    desc: "qwen-plus / qwen-max / qwen3 系列",
+  },
+  {
+    id: "moonshot",
+    label: "Moonshot Kimi",
+    baseURL: "https://api.moonshot.cn/v1",
+    model: "kimi-k2.5",
+    contextWindow: 256000,
+    desc: "kimi-k2.5 / kimi-k2 系列",
+  },
+  {
+    id: "openai",
+    label: "OpenAI",
+    baseURL: "https://api.openai.com/v1",
+    model: "gpt-5.2",
+    contextWindow: 400000,
+    desc: "gpt-5.2 / gpt-5-mini（按具体型号核对窗口）",
+  },
+  {
+    id: "gemini",
+    label: "Gemini",
+    baseURL: "https://generativelanguage.googleapis.com/v1beta/openai",
+    model: "gemini-3-flash-preview",
+    contextWindow: 1000000,
+    desc: "gemini-3-flash-preview / gemini-3-pro（1M 窗口）",
+  },
+  {
+    id: "openrouter",
+    label: "OpenRouter",
+    baseURL: "https://openrouter.ai/api/v1",
+    model: "openai/gpt-5.2-chat",
+    contextWindow: null,
+    desc: "聚合 100+ 厂商；窗口因模型而异，按模型页核对",
+  },
+  {
+    id: "siliconflow",
+    label: "硅基流动",
+    baseURL: "https://api.siliconflow.cn/v1",
+    model: "deepseek-ai/DeepSeek-V3.2",
+    contextWindow: null,
+    desc: "DeepSeek / Qwen / GLM 开源模型托管；窗口因模型而异",
+  },
+  {
+    id: "nvidia",
+    label: "NVIDIA NIM",
+    baseURL: "https://integrate.api.nvidia.com/v1",
+    model: "meta/llama-3.3-70b-instruct",
+    contextWindow: null,
+    desc: "NIM 托管的开源模型",
+  },
+  {
+    id: "novita",
+    label: "Novita AI",
+    baseURL: "https://api.novita.ai/openai/v1",
+    model: "moonshotai/kimi-k2.5",
+    contextWindow: null,
+    desc: "kimi-k2.5 / glm-5 / minimax-m2.7 等",
+  },
   // OpenCode Go（订阅制聚合网关）：须带 x-opencode-session 头（服务端已自动处理）；仅 OpenAI 兼容型号可用，
   // qwen/minimax 走 Anthropic 端点的型号不支持；模型清单见 https://opencode.ai/zen/go/v1/models
-  { id: "opencode", label: "OpenCode Go", baseURL: "https://opencode.ai/zen/go/v1", model: "kimi-k3", contextWindow: null, desc: "kimi-k3 / glm-5.3 / deepseek-v4-pro（OpenAI 兼容型号；需订阅，Key 填其访问令牌）" },
-  { id: "litellm", label: "LiteLLM 代理", baseURL: "http://localhost:4000/v1", model: "", contextWindow: null, desc: "自托管统一网关（请把占位 URL 换成你的代理地址）" },
-  { id: "ollama", label: "本地 Ollama", baseURL: "http://localhost:11434/v1", model: "", contextWindow: null, desc: "本机 Ollama 的 OpenAI 兼容端点；窗口按拉取的模型填" },
+  {
+    id: "opencode",
+    label: "OpenCode Go",
+    baseURL: "https://opencode.ai/zen/go/v1",
+    model: "kimi-k3",
+    contextWindow: null,
+    desc: "kimi-k3 / glm-5.3 / deepseek-v4-pro（OpenAI 兼容型号；需订阅，Key 填其访问令牌）",
+  },
+  {
+    id: "litellm",
+    label: "LiteLLM 代理",
+    baseURL: "http://localhost:4000/v1",
+    model: "",
+    contextWindow: null,
+    desc: "自托管统一网关（请把占位 URL 换成你的代理地址）",
+  },
+  {
+    id: "ollama",
+    label: "本地 Ollama",
+    baseURL: "http://localhost:11434/v1",
+    model: "",
+    contextWindow: null,
+    desc: "本机 Ollama 的 OpenAI 兼容端点；窗口按拉取的模型填",
+  },
 ];
 
 interface FormState {
@@ -85,7 +183,18 @@ interface FormState {
   multimodal: boolean; // 该模型是否支持图片识别（对话里发图的前提）
 }
 
-const EMPTY_FORM: FormState = { open: false, editingId: null, presetId: null, baseURL: "", model: "", apiKey: "", windowChoice: "default", customWindow: "", kind: "chat", multimodal: false };
+const EMPTY_FORM: FormState = {
+  open: false,
+  editingId: null,
+  presetId: null,
+  baseURL: "",
+  model: "",
+  apiKey: "",
+  windowChoice: "default",
+  customWindow: "",
+  kind: "chat",
+  multimodal: false,
+};
 
 /** 模型接入页：BYOK 横幅 + 多供应商平级列表（测试/编辑/删除）+ 预置新增表单；用哪个模型在会话里选 */
 export function Settings() {
@@ -96,7 +205,10 @@ export function Settings() {
   // 连接测试用独立 pending 态（不动 busy）：测试是慢请求，不能把整页按钮都锁死——之前那样页面看着就「卡住」了
   const [testingId, setTestingId] = useState<string | null>(null);
   const [formTesting, setFormTesting] = useState(false);
-  const [memoryConfig, setMemoryConfig] = useState<{ interestThreshold: number; embeddingProviderId: string | null }>({ interestThreshold: 3, embeddingProviderId: null });
+  const [memoryConfig, setMemoryConfig] = useState<{ interestThreshold: number; embeddingProviderId: string | null }>({
+    interestThreshold: 3,
+    embeddingProviderId: null,
+  });
 
   const reload = () => {
     api
@@ -192,7 +304,10 @@ export function Settings() {
     }
   };
 
-  const saveMemoryConfig = async (patch: { interestThreshold?: number | null; embeddingProviderId?: string | null }) => {
+  const saveMemoryConfig = async (patch: {
+    interestThreshold?: number | null;
+    embeddingProviderId?: string | null;
+  }) => {
     setBusy(true);
     setMessage(null);
     try {
@@ -224,7 +339,9 @@ export function Settings() {
     setMessage(null);
     try {
       const result = await api.testModel(id);
-      setMessage(result.ok ? { ok: true, text: "连接成功" } : { ok: false, text: `连接失败：${result.error ?? "未知错误"}` });
+      setMessage(
+        result.ok ? { ok: true, text: "连接成功" } : { ok: false, text: `连接失败：${result.error ?? "未知错误"}` },
+      );
     } catch (e) {
       setMessage({ ok: false, text: `连接失败：${(e as Error).message}` });
     } finally {
@@ -244,7 +361,11 @@ export function Settings() {
         kind: form.kind,
         ...(form.editingId !== null ? { editingId: form.editingId } : {}),
       });
-      setMessage(result.ok ? { ok: true, text: "连接成功（尚未保存，保存后生效）" } : { ok: false, text: `连接失败：${result.error ?? "未知错误"}` });
+      setMessage(
+        result.ok
+          ? { ok: true, text: "连接成功（尚未保存，保存后生效）" }
+          : { ok: false, text: `连接失败：${result.error ?? "未知错误"}` },
+      );
     } catch (e) {
       setMessage({ ok: false, text: `连接失败：${(e as Error).message}` });
     } finally {
@@ -255,7 +376,8 @@ export function Settings() {
   const platformPreview = derivePlatform(form.baseURL.trim());
   const selectedPreset = MODEL_PRESETS.find((p) => p.id === form.presetId);
 
-  const providerLine = (p: ModelProvider): string => `${p.platform || derivePlatform(p.baseURL) || "自定义"} · ${p.model}`;
+  const providerLine = (p: ModelProvider): string =>
+    `${p.platform || derivePlatform(p.baseURL) || "自定义"} · ${p.model}`;
 
   return (
     <div className="mx-auto max-w-2xl px-4 py-6">
@@ -275,12 +397,23 @@ export function Settings() {
       {/* 已接入模型（平级列表；用哪个在会话右上角选） */}
       <div className="mb-4 space-y-2">
         {providers.map((p) => (
-          <div key={p.id} className="flex items-center justify-between gap-3 rounded-xl border border-line bg-surface p-3.5">
+          <div
+            key={p.id}
+            className="flex items-center justify-between gap-3 rounded-xl border border-line bg-surface p-3.5"
+          >
             <div className="min-w-0">
               <div className="truncate text-sm font-semibold text-ink">
                 {providerLine(p)}
-                {p.kind === "embedding" && <span className="ml-2 rounded-full bg-accent3 px-1.5 py-0.5 text-[11px] font-normal text-accent">向量</span>}
-                {p.kind === "chat" && p.multimodal && <span className="ml-2 rounded-full bg-accent3 px-1.5 py-0.5 text-[11px] font-normal text-accent">图片</span>}
+                {p.kind === "embedding" && (
+                  <span className="ml-2 rounded-full bg-accent3 px-1.5 py-0.5 text-[11px] font-normal text-accent">
+                    向量
+                  </span>
+                )}
+                {p.kind === "chat" && p.multimodal && (
+                  <span className="ml-2 rounded-full bg-accent3 px-1.5 py-0.5 text-[11px] font-normal text-accent">
+                    图片
+                  </span>
+                )}
               </div>
               <div className="mt-0.5 truncate font-mono text-xs text-ink3">
                 {p.baseURL} ·{" "}
@@ -348,7 +481,9 @@ export function Settings() {
             void save();
           }}
         >
-          <div className="text-sm font-semibold text-ink">{form.editingId !== null ? "编辑模型接入" : "新增平台接入"}</div>
+          <div className="text-sm font-semibold text-ink">
+            {form.editingId !== null ? "编辑模型接入" : "新增平台接入"}
+          </div>
           <div>
             <div className="mb-1.5 text-sm font-medium text-ink">从预置快速填入</div>
             <div className="flex flex-wrap gap-1.5">
@@ -370,7 +505,9 @@ export function Settings() {
             {selectedPreset && <p className="mt-1.5 text-xs text-ink3">推荐模型：{selectedPreset.desc}</p>}
           </div>
           <div>
-            <label className="mb-1.5 block text-sm font-medium text-ink" htmlFor="base-url">baseURL</label>
+            <label className="mb-1.5 block text-sm font-medium text-ink" htmlFor="base-url">
+              baseURL
+            </label>
             <input
               id="base-url"
               className={inputCls}
@@ -396,7 +533,9 @@ export function Settings() {
             <p className="mt-1.5 text-xs text-ink3">加密存储在你自己设备上，不上传任何地方。</p>
           </div>
           <div>
-            <label className="mb-1.5 block text-sm font-medium text-ink" htmlFor="model-name">模型</label>
+            <label className="mb-1.5 block text-sm font-medium text-ink" htmlFor="model-name">
+              模型
+            </label>
             <input
               id="model-name"
               className={inputCls}
@@ -406,7 +545,9 @@ export function Settings() {
             />
           </div>
           <div>
-            <label className="mb-1.5 block text-sm font-medium text-ink" htmlFor="provider-kind">用途</label>
+            <label className="mb-1.5 block text-sm font-medium text-ink" htmlFor="provider-kind">
+              用途
+            </label>
             <select
               id="provider-kind"
               className={`${inputCls} font-sans`}
@@ -453,7 +594,9 @@ export function Settings() {
                   value={form.customWindow}
                   onChange={(e) => setForm({ ...form, customWindow: e.target.value })}
                 />
-                <p className="mt-1.5 text-xs text-ink3">embedding 模型的输入长度上限，按模型规格填；只作记录，记忆召回不做上下文压缩。</p>
+                <p className="mt-1.5 text-xs text-ink3">
+                  embedding 模型的输入长度上限，按模型规格填；只作记录，记忆召回不做上下文压缩。
+                </p>
               </>
             ) : (
               <>
@@ -533,7 +676,9 @@ export function Settings() {
               className={`${inputCls} font-sans`}
               value={memoryConfig.embeddingProviderId ?? ""}
               disabled={busy}
-              onChange={(e) => void saveMemoryConfig({ embeddingProviderId: e.target.value === "" ? null : e.target.value })}
+              onChange={(e) =>
+                void saveMemoryConfig({ embeddingProviderId: e.target.value === "" ? null : e.target.value })
+              }
             >
               <option value="">不开启（只用字面匹配）</option>
               {providers
@@ -569,8 +714,8 @@ export function Settings() {
       <div className="mt-6 rounded-xl border border-line bg-surface p-4">
         <div className="text-sm font-semibold text-ink">数据导出</div>
         <p className="mt-1 text-xs leading-relaxed text-ink3">
-          你的流水、计划（含打卡）与全部对话随时可以导出带走：JSON 是全量备份（含历史与作废记录，机器可读），
-          Markdown 是按日期整理的时间线（可直接当日记翻，对话含你与助手的往来发言）。不绑架、不锁定。
+          你的流水、计划（含打卡）与全部对话随时可以导出带走：JSON 是全量备份（含历史与作废记录，机器可读）， Markdown
+          是按日期整理的时间线（可直接当日记翻，对话含你与助手的往来发言）。不绑架、不锁定。
         </p>
         <div className="mt-3 flex flex-wrap gap-2">
           <a
@@ -598,7 +743,8 @@ export function Settings() {
       </div>
 
       <p className="mt-6 text-xs leading-relaxed text-ink3">
-        OpenAI 兼容协议（DeepSeek / GLM / Qwen / Moonshot / OpenRouter…）。可接入多个平台；每个会话用哪个模型，在对话页右上角的模型选择器里选。保存后下一回合即生效，无需重启。
+        OpenAI 兼容协议（DeepSeek / GLM / Qwen / Moonshot /
+        OpenRouter…）。可接入多个平台；每个会话用哪个模型，在对话页右上角的模型选择器里选。保存后下一回合即生效，无需重启。
       </p>
     </div>
   );

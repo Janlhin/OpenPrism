@@ -17,8 +17,18 @@ interface ChannelSpec {
   fields: Array<{ key: string; label: string; password?: boolean }>;
 }
 const OVERSEAS_CHANNELS: ChannelSpec[] = [
-  { id: "telegram", badge: "TG", descKey: "im.telegram.desc", fields: [{ key: "botToken", label: "Bot Token", password: true }] },
-  { id: "discord", badge: "DC", descKey: "im.discord.desc", fields: [{ key: "botToken", label: "Bot Token", password: true }] },
+  {
+    id: "telegram",
+    badge: "TG",
+    descKey: "im.telegram.desc",
+    fields: [{ key: "botToken", label: "Bot Token", password: true }],
+  },
+  {
+    id: "discord",
+    badge: "DC",
+    descKey: "im.discord.desc",
+    fields: [{ key: "botToken", label: "Bot Token", password: true }],
+  },
   {
     id: "whatsapp",
     badge: "WA",
@@ -91,9 +101,13 @@ function OverseasChannelCard({
   return (
     <div className="mt-4 rounded-xl border border-line bg-surface p-4">
       <div className="flex items-center gap-3">
-        <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-surface2 text-xs font-semibold text-ink2">{spec.badge}</div>
+        <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-surface2 text-xs font-semibold text-ink2">
+          {spec.badge}
+        </div>
         <div className="min-w-0 flex-1">
-          <div className="text-[15px] font-semibold text-ink">{spec.id === "whatsapp" ? "WhatsApp" : spec.id === "telegram" ? "Telegram" : "Discord"}</div>
+          <div className="text-[15px] font-semibold text-ink">
+            {spec.id === "whatsapp" ? "WhatsApp" : spec.id === "telegram" ? "Telegram" : "Discord"}
+          </div>
           <div className="text-xs text-ink3">{t(spec.descKey)}</div>
         </div>
         {status?.bound ? (
@@ -147,13 +161,20 @@ function OverseasChannelCard({
             {code !== null && (
               <div className="rounded-lg bg-surface2/60 px-3 py-3 text-center">
                 <div className="font-mono text-2xl tracking-[0.3em] text-ink">{code.code}</div>
-                <div className="mt-1 text-xs leading-relaxed text-ink3">{t("im.overseas.codeHint", { app: spec.id === "whatsapp" ? "WhatsApp" : spec.id === "telegram" ? "Telegram" : "Discord" })}</div>
+                <div className="mt-1 text-xs leading-relaxed text-ink3">
+                  {t("im.overseas.codeHint", {
+                    app: spec.id === "whatsapp" ? "WhatsApp" : spec.id === "telegram" ? "Telegram" : "Discord",
+                  })}
+                </div>
               </div>
             )}
             {status?.bound ? (
               <>
                 <div className="text-xs leading-relaxed text-ink3">
-                  {t("im.overseas.boundHint", { tail: status.detail ?? "—", app: spec.id === "whatsapp" ? "WhatsApp" : spec.id === "telegram" ? "Telegram" : "Discord" })}
+                  {t("im.overseas.boundHint", {
+                    tail: status.detail ?? "—",
+                    app: spec.id === "whatsapp" ? "WhatsApp" : spec.id === "telegram" ? "Telegram" : "Discord",
+                  })}
                 </div>
                 <div className="flex items-center justify-between">
                   <button
@@ -196,7 +217,10 @@ const CONTEXT_WARN_MS = 11 * 3600_000;
 const CONTEXT_STALE_MS = 13 * 3600_000;
 
 /** 推送通道健康度四态：微信要求主动推送挂在你最近的回复上，约 12 小时无回复会暂停（回一句话即恢复） */
-function contextHealth(lastMsgTs: number | undefined, now: number): { kind: "never" | "fresh" | "soon" | "stale"; label: string; chip: string; hint: string } {
+function contextHealth(
+  lastMsgTs: number | undefined,
+  now: number,
+): { kind: "never" | "fresh" | "soon" | "stale"; label: string; chip: string; hint: string } {
   if (lastMsgTs === undefined) {
     return {
       kind: "never",
@@ -327,7 +351,10 @@ export function IM() {
   useEffect(() => {
     void refresh();
     void refreshQq();
-    void api2.listAgents().then(setAgents).catch(() => undefined);
+    void api2
+      .listAgents()
+      .then(setAgents)
+      .catch(() => undefined);
     void apiIm
       .bindAgentState()
       .then((r) => setAgentId(r.agentId))
@@ -424,7 +451,9 @@ export function IM() {
       </header>
 
       {error && (
-        <p className="mb-4 rounded-lg border border-warm/40 bg-warm2/50 px-3 py-2 text-xs leading-relaxed text-warm">{error}</p>
+        <p className="mb-4 rounded-lg border border-warm/40 bg-warm2/50 px-3 py-2 text-xs leading-relaxed text-warm">
+          {error}
+        </p>
       )}
 
       {/* 微信机器人（iLink）：扫码绑定 */}
@@ -458,7 +487,9 @@ export function IM() {
                   <div className="rounded-lg bg-surface2/60 px-3 py-2">
                     <div className="flex items-center gap-2">
                       <span className="text-xs text-ink2">推送通道</span>
-                      <span className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${health.chip}`}>{health.label}</span>
+                      <span className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${health.chip}`}>
+                        {health.label}
+                      </span>
                     </div>
                     <div className="mt-1 text-xs leading-relaxed text-ink3">{health.hint}</div>
                   </div>
@@ -480,9 +511,9 @@ export function IM() {
                   </select>
                 </div>
                 <div className="text-xs leading-relaxed text-ink3">
-                  在微信里给这个机器人发消息即可对话——内容进「微信对话」会话（web 端同步可见）；只有你本人的微信消息会被响应。
-                  图片（需多模态模型）、文本文件（txt / md / 代码等）、语音（自动转文字）也可以直接发。
-                  切换「对话伙伴」后，微信里的下一回合就以新伙伴的身份回答。
+                  在微信里给这个机器人发消息即可对话——内容进「微信对话」会话（web
+                  端同步可见）；只有你本人的微信消息会被响应。 图片（需多模态模型）、文本文件（txt / md /
+                  代码等）、语音（自动转文字）也可以直接发。 切换「对话伙伴」后，微信里的下一回合就以新伙伴的身份回答。
                   建定时任务时把「通知渠道」选成「微信机器人」，到点提醒就会推到这里。
                 </div>
                 <div className="flex justify-end">
@@ -498,7 +529,9 @@ export function IM() {
             )}
             {expired && (
               <>
-                <div className="text-sm text-warm">绑定已过期（登录凭证失效）——重新扫码即可恢复，历史对话不受影响。</div>
+                <div className="text-sm text-warm">
+                  绑定已过期（登录凭证失效）——重新扫码即可恢复，历史对话不受影响。
+                </div>
                 <div className="flex justify-end">
                   <button
                     className="rounded-lg bg-accent2 px-3.5 py-2 text-sm font-semibold text-white transition hover:opacity-90 disabled:opacity-50"
@@ -536,7 +569,9 @@ export function IM() {
               <div className="text-xs text-ink3">官方开放平台 · 纯出站连接 · 定时任务可推送到 QQ</div>
             </div>
             {qq?.bound ? (
-              <span className={`rounded-full px-2.5 py-1 text-xs ${qq.state === "blocked" ? "bg-warm2 text-warm" : "bg-accent3 text-accent"}`}>
+              <span
+                className={`rounded-full px-2.5 py-1 text-xs ${qq.state === "blocked" ? "bg-warm2 text-warm" : "bg-accent3 text-accent"}`}
+              >
                 {qq.state === "blocked" ? "网关未连" : "已绑定"}
               </span>
             ) : qqConfig.configured ? (
@@ -550,8 +585,8 @@ export function IM() {
             {!qqConfig.configured ? (
               <>
                 <div className="text-xs leading-relaxed text-ink3">
-                  到 <span className="font-mono text-ink2">q.qq.com</span> 创建机器人并申请「单聊消息」权限，把 AppID / AppSecret 填在这里。
-                  凭证只以密文存在本机，接口不回传 Secret。
+                  到 <span className="font-mono text-ink2">q.qq.com</span> 创建机器人并申请「单聊消息」权限，把 AppID /
+                  AppSecret 填在这里。 凭证只以密文存在本机，接口不回传 Secret。
                 </div>
                 <input
                   className="w-full rounded-lg border border-line bg-surface px-3 py-2 text-sm text-ink placeholder:text-ink3"
@@ -584,14 +619,17 @@ export function IM() {
                 {qqCode !== null && (
                   <div className="rounded-lg bg-surface2/60 px-3 py-3 text-center">
                     <div className="font-mono text-2xl tracking-[0.3em] text-ink">{qqCode.code}</div>
-                    <div className="mt-1 text-xs leading-relaxed text-ink3">10 分钟内有效——在 QQ 里把这个码发给机器人即完成绑定</div>
+                    <div className="mt-1 text-xs leading-relaxed text-ink3">
+                      10 分钟内有效——在 QQ 里把这个码发给机器人即完成绑定
+                    </div>
                   </div>
                 )}
                 {qq?.bound ? (
                   <>
                     <div className="text-xs leading-relaxed text-ink3">
-                      已绑定（身份尾号 {qq.detail ?? "—"}）。在 QQ 里私聊机器人即可对话，内容进「QQ 对话」会话（web 端同步可见）；
-                      建定时任务时把通知渠道选成「QQ」。QQ 主动消息有每日额度，用户也可在机器人资料卡关掉「接收主动消息」——关掉后提醒只落站内。
+                      已绑定（身份尾号 {qq.detail ?? "—"}）。在 QQ 里私聊机器人即可对话，内容进「QQ 对话」会话（web
+                      端同步可见）； 建定时任务时把通知渠道选成「QQ」。QQ
+                      主动消息有每日额度，用户也可在机器人资料卡关掉「接收主动消息」——关掉后提醒只落站内。
                     </div>
                     <div className="flex items-center justify-between">
                       <button
@@ -643,17 +681,24 @@ export function IM() {
 
       <p className="mt-5 text-xs leading-relaxed text-ink3">
         通道走腾讯 iLink Bot 官方接口（WeKnora 同款）：扫码授权、纯出站连接（无需公网回调）。
-        登录凭证失效时轮询自动停下，站内会收到重新绑定的提醒。
-        微信限制：机器人的主动推送要挂在你最近的回复上，约 12 小时无回复会暂停——上方会显示通道健康度，收到提醒时随手回一个字即可保持畅通。
+        登录凭证失效时轮询自动停下，站内会收到重新绑定的提醒。 微信限制：机器人的主动推送要挂在你最近的回复上，约 12
+        小时无回复会暂停——上方会显示通道健康度，收到提醒时随手回一个字即可保持畅通。
       </p>
 
       {/* 扫码弹层：二维码 + 实时状态 */}
       {qr && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onClick={closeQr}>
-          <div className="w-full max-w-xs rounded-2xl border border-line bg-surface p-5 shadow-xl" onClick={(e) => e.stopPropagation()}>
+          <div
+            className="w-full max-w-xs rounded-2xl border border-line bg-surface p-5 shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
             <div className="mb-3 flex items-center justify-between">
               <span className="text-[15px] font-semibold text-ink">微信扫码绑定</span>
-              <button className="rounded-lg p-1.5 text-ink3 transition hover:bg-surface2" onClick={closeQr} aria-label="关闭">
+              <button
+                className="rounded-lg p-1.5 text-ink3 transition hover:bg-surface2"
+                onClick={closeQr}
+                aria-label="关闭"
+              >
                 <CloseIcon className="h-4 w-4" />
               </button>
             </div>

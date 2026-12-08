@@ -16,7 +16,14 @@ import {
   IMAGE_MAX_BYTES,
   IMAGE_MAX_COUNT,
 } from "./attachments";
-import { decodeTextFile, decryptAes128Ecb, mediaTypeForFileName, parseAesKey, sniffImageType, WECHAT_DOWNLOAD_MAX_BYTES } from "./wechat-media";
+import {
+  decodeTextFile,
+  decryptAes128Ecb,
+  mediaTypeForFileName,
+  parseAesKey,
+  sniffImageType,
+  WECHAT_DOWNLOAD_MAX_BYTES,
+} from "./wechat-media";
 import {
   buildCdnDownloadUrl,
   createILinkClient,
@@ -164,12 +171,20 @@ export class WechatBridge {
   private enqueueTurn<T>(uid: string, run: () => Promise<T>): Promise<T> {
     const prev = this.turnChains.get(uid) ?? Promise.resolve();
     const next = prev.then(run, run);
-    this.turnChains.set(uid, next.then(() => undefined, () => undefined));
+    this.turnChains.set(
+      uid,
+      next.then(
+        () => undefined,
+        () => undefined,
+      ),
+    );
     return next;
   }
 
   /** 取走攒批媒体（文本触发合并/清理路径用）：取消计时、清状态、返回已攒块 */
-  private takePendingMedia(uid: string): { bind: WechatBindRow & { botToken: string }; blocks: ContentBlock[]; lastMsg: ILinkInboundMessage } | undefined {
+  private takePendingMedia(
+    uid: string,
+  ): { bind: WechatBindRow & { botToken: string }; blocks: ContentBlock[]; lastMsg: ILinkInboundMessage } | undefined {
     const pending = this.pendingMedia.get(uid);
     if (!pending) return undefined;
     pending.cancel?.();
@@ -182,27 +197,39 @@ export class WechatBridge {
     if (!pending) return;
     // 已知取舍：pendingMedia 是内存态，2.5s 窗口内进程重启会丢在窗图片（无痕；用户重发即可）——窗口极小，不做持久化。
     // 已知竞态（评审 m1，接受）：媒体下载 await 期间窗口到期会先 flush 已攒批，本条走新窗口——不丢数据，极端时拆两回合。
-    void this.enqueueTurn(uid, () => this.runTurn(uid, pending.bind, pending.lastMsg, "", pending.blocks)).catch(async (error) => {
-      console.error("[wechat] 聚合回合失败:", error instanceof Error ? error.message : error);
-      // flush 路径不在轮询循环里，失败没人报（评审 m3）：至少给用户一条提示，尽力推送
-      try {
-        await this.sendSegmented(pending.bind.botToken, pending.lastMsg.fromUserId, pending.lastMsg.contextToken, "图片刚没处理成功，麻烦再发一次试试。");
-      } catch {
-        // 提示也推不出去（绑定多半已失效）：上面已有日志
-      }
-    });
+    void this.enqueueTurn(uid, () => this.runTurn(uid, pending.bind, pending.lastMsg, "", pending.blocks)).catch(
+      async (error) => {
+        console.error("[wechat] 聚合回合失败:", error instanceof Error ? error.message : error);
+        // flush 路径不在轮询循环里，失败没人报（评审 m3）：至少给用户一条提示，尽力推送
+        try {
+          await this.sendSegmented(
+            pending.bind.botToken,
+            pending.lastMsg.fromUserId,
+            pending.lastMsg.contextToken,
+            "图片刚没处理成功，麻烦再发一次试试。",
+          );
+        } catch {
+          // 提示也推不出去（绑定多半已失效）：上面已有日志
+        }
+      },
+    );
   }
 
   /** 等该用户的回合链排空（测试驱动聚合窗口的确定性收口；生产可用于关停前排空） */
   async idle(uid: string): Promise<void> {
     const chain = this.turnChains.get(uid);
-    if (chain !== undefined) await chain.then(() => undefined, () => undefined);
+    if (chain !== undefined)
+      await chain.then(
+        () => undefined,
+        () => undefined,
+      );
   }
 
   // ── 绑定管理 ────────────────────────────────────────────
 
   private readBind(uid: string): (WechatBindRow & { botToken: string }) | null {
-    const row = this.deps.db.prepare("SELECT * FROM wechat_binds WHERE uid = ?").get(uid) as unknown as WechatBindRow | undefined;
+    const row = this.deps.db.prepare("SELECT * FROM wechat_binds WHERE uid = ?").get(uid) as unknown as
+      WechatBindRow | undefined;
     if (!row) return null;
     return { ...row, botToken: open(this.deps.masterKey, row.bot_token_enc) };
   }
@@ -226,7 +253,9 @@ export class WechatBridge {
       creds.ilinkUserId,
       "",
       "绑定成功！以后直接在这里跟我说话就行；图片、文本文件、语音（自动转文字）也可以直接发；定时任务可以选「微信机器人」通知到这里。",
-    ).catch((error) => console.error("[wechat] 欢迎语推送失败（不拦绑定，Q5 实测项）:", error instanceof Error ? error.message : error));
+    ).catch((error) =>
+      console.error("[wechat] 欢迎语推送失败（不拦绑定，Q5 实测项）:", error instanceof Error ? error.message : error),
+    );
   }
 
   async unbind(uid: string): Promise<void> {
@@ -245,7 +274,7 @@ export class WechatBridge {
       bound: true,
       state: bind.state,
       ilinkBotId: bind.ilink_bot_id,
-      ...(bind.last_msg_ts != null ? { lastMsgTs: bind.last_msg_ts } : {}),
+      ...(bind.last_msg_ts !== null && bind.last_msg_ts !== undefined ? { lastMsgTs: bind.last_msg_ts } : {}),
     };
   }
 
@@ -265,7 +294,9 @@ export class WechatBridge {
 
   /** 启动时装载全部 active 绑定（重启恢复轮询） */
   startAll(): void {
-    const rows = this.deps.db.prepare("SELECT uid FROM wechat_binds WHERE state = 'active'").all() as unknown as { uid: string }[];
+    const rows = this.deps.db.prepare("SELECT uid FROM wechat_binds WHERE state = 'active'").all() as unknown as {
+      uid: string;
+    }[];
     for (const row of rows) {
       this.runners.set(row.uid, { stopped: false, cursor: "" });
       this.startLoop(row.uid);
@@ -282,7 +313,10 @@ export class WechatBridge {
   }
 
   /** 轮询扫码状态；归属不符返回 null（路由 403）。confirmed/expired 用毕除名，防止已消费的码再被轮询。 */
-  async pollQRStatus(uid: string, qrcode: string): Promise<Awaited<ReturnType<ILinkClient["pollQRCodeStatus"]>> | null> {
+  async pollQRStatus(
+    uid: string,
+    qrcode: string,
+  ): Promise<Awaited<ReturnType<ILinkClient["pollQRCodeStatus"]>> | null> {
     if (this.pendingQRCodes.get(qrcode) !== uid) return null;
     const result = await this.client.pollQRCodeStatus(qrcode);
     if (result.status === "confirmed" || result.status === "expired") this.pendingQRCodes.delete(qrcode);
@@ -341,14 +375,21 @@ export class WechatBridge {
    * transport/配置类失败（下载/解密/超限/模型非多模态）不跑回合——直接回说明文本，不进轮询退避（重试无意义且伤同批后续消息）。
    * 聚合（2026-10-17 多图识别）：纯媒体消息不立即开回合——进 2.5s 窗口攒批（连发多图合成单回合单次回复）；
    * 带文本（含语音转写）的消息立即开回合并合并窗口内已攒媒体。回合一律经 enqueueTurn 串行（timer flush 与轮询并发防线）。 */
-  private async handle(uid: string, bind: WechatBindRow & { botToken: string }, msg: ILinkInboundMessage): Promise<void> {
+  private async handle(
+    uid: string,
+    bind: WechatBindRow & { botToken: string },
+    msg: ILinkInboundMessage,
+  ): Promise<void> {
     if (msg.fromUserId !== bind.ilink_user_id) return; // 非绑定微信用户：忽略（AC5）
     // 上下文锚（2026-09-30）：任何入站即存——媒体消息也算「用户回复」，保活窗口靠它刷新；空串 token 照存
     // （空串凭空推送会被 iLink 拒 ret=-2 实锤，但锚的语义是「最近一次」，存了不亏）
     this.deps.db
       .prepare("UPDATE wechat_binds SET last_context_token = ?, last_msg_ts = ? WHERE uid = ?")
       .run(msg.contextToken, this.now(), uid);
-    const text = [msg.text, ...msg.media.flatMap((m) => (m.kind === "voice" && (m.voiceText ?? "") !== "" ? [m.voiceText!] : []))]
+    const text = [
+      msg.text,
+      ...msg.media.flatMap((m) => (m.kind === "voice" && (m.voiceText ?? "") !== "" ? [m.voiceText!] : [])),
+    ]
       .filter((part) => part !== "")
       .join("\n");
     const downloadable = msg.media.filter((m) => m.kind === "image" || m.kind === "file");
@@ -381,7 +422,10 @@ export class WechatBridge {
       return;
     }
     const batchBytes = (blocks: ContentBlock[]): number =>
-      blocks.reduce((sum, b) => sum + (b.type === "image" && b.data !== undefined ? Buffer.byteLength(b.data, "base64") : 0), 0);
+      blocks.reduce(
+        (sum, b) => sum + (b.type === "image" && b.data !== undefined ? Buffer.byteLength(b.data, "base64") : 0),
+        0,
+      );
     const incoming = this.pendingMedia.get(uid);
     if (incoming !== undefined) {
       incoming.blocks.push(...attachments);
@@ -407,7 +451,13 @@ export class WechatBridge {
   }
 
   /** 开一个回合并把回复推回微信（handle 与聚合 flush 共用；串行链上执行）。 */
-  private async runTurn(uid: string, bind: WechatBindRow & { botToken: string }, anchorMsg: ILinkInboundMessage, text: string, attachments: ContentBlock[]): Promise<void> {
+  private async runTurn(
+    uid: string,
+    bind: WechatBindRow & { botToken: string },
+    anchorMsg: ILinkInboundMessage,
+    text: string,
+    attachments: ContentBlock[],
+  ): Promise<void> {
     await this.ensureFeed(uid);
     const cid = WECHAT_FEED_CID(uid);
     const agent = await this.deps.conversations.agent(uid, cid);
@@ -417,7 +467,11 @@ export class WechatBridge {
     } catch (error) {
       // 多模态校验失败不消耗回合：配置类错误给指引，不上抛进轮询退避
       if (error instanceof ModelNotMultimodalError) {
-        await this.pushNotice(bind, anchorMsg, "当前模型不支持看图——到网页端「设置」里切换为多模态模型后再发，或直接到网页端对话里发图。");
+        await this.pushNotice(
+          bind,
+          anchorMsg,
+          "当前模型不支持看图——到网页端「设置」里切换为多模态模型后再发，或直接到网页端对话里发图。",
+        );
         return;
       }
       throw error;
@@ -428,7 +482,10 @@ export class WechatBridge {
       .filter((event) => event.type === "assistant/message")
       .map((event) =>
         event.type === "assistant/message"
-          ? event.message.content.filter((b) => b.type === "text").map((b) => (b as { text?: string }).text ?? "").join("")
+          ? event.message.content
+              .filter((b) => b.type === "text")
+              .map((b) => (b as { text?: string }).text ?? "")
+              .join("")
           : "",
       )
       .filter((rtext) => rtext !== "")
@@ -457,7 +514,12 @@ export class WechatBridge {
 
   /** 尝试把纯文本消息以 steer 通道插入运行中的回合（2026-11-10 全双工）：会话在跑返回 true（插话异步投递、
    * 增量文本推回微信），空闲返回 false（调用方照旧排串行链开新回合）。 */
-  private async trySteerTurn(uid: string, bind: WechatBindRow & { botToken: string }, msg: ILinkInboundMessage, text: string): Promise<boolean> {
+  private async trySteerTurn(
+    uid: string,
+    bind: WechatBindRow & { botToken: string },
+    msg: ILinkInboundMessage,
+    text: string,
+  ): Promise<boolean> {
     await this.ensureFeed(uid);
     const agent = await this.deps.conversations.agent(uid, WECHAT_FEED_CID(uid));
     if (agent.status !== "running") return false;
@@ -468,10 +530,22 @@ export class WechatBridge {
   }
 
   /** 插话链：同 uid 的插话投递与增量推送按序收口（前一条推完并推进水位，后一条才算增量——防同段回复双推） */
-  private steerTurn(uid: string, bind: WechatBindRow & { botToken: string }, msg: ILinkInboundMessage, text: string, agent: Agent): Promise<void> {
+  private steerTurn(
+    uid: string,
+    bind: WechatBindRow & { botToken: string },
+    msg: ILinkInboundMessage,
+    text: string,
+    agent: Agent,
+  ): Promise<void> {
     const prev = this.steerChains.get(uid) ?? Promise.resolve();
     const next = prev.then(() => this.steerTurnInner(uid, bind, msg, text, agent));
-    this.steerChains.set(uid, next.then(() => undefined, () => undefined));
+    this.steerChains.set(
+      uid,
+      next.then(
+        () => undefined,
+        () => undefined,
+      ),
+    );
     return next;
   }
 
@@ -479,8 +553,15 @@ export class WechatBridge {
    * 增量下沿 = max(水位, 基线)（2026-11-10 审查修正）：水位可能过期偏低——web 端在同一会话产生的未推送回复
    * 不该借微信插话一并推给微信端；基线 = 插话落点前最新 assistant，两者取大才是「插入点之后」。
    * 水位在 whenIdle 之后现读（runTurn 的正常推送与插话增量谁先到都以水位为准——防双推）。 */
-  private async steerTurnInner(uid: string, bind: WechatBindRow & { botToken: string }, msg: ILinkInboundMessage, text: string, agent: Agent): Promise<void> {
-    const baseline = [...agent.sessionLog.readAll()].reverse().find((event) => event.type === "assistant/message")?.seq ?? -1;
+  private async steerTurnInner(
+    uid: string,
+    bind: WechatBindRow & { botToken: string },
+    msg: ILinkInboundMessage,
+    text: string,
+    agent: Agent,
+  ): Promise<void> {
+    const baseline =
+      [...agent.sessionLog.readAll()].reverse().find((event) => event.type === "assistant/message")?.seq ?? -1;
     await this.deps.conversations.steer(uid, WECHAT_FEED_CID(uid), text);
     await agent.whenIdle();
     const mark = Math.max(this.pushedUpTo.get(uid) ?? -1, baseline);
@@ -508,7 +589,11 @@ export class WechatBridge {
   }
 
   /** 说明性回复（媒体失败/转写失败等，不跑回合的路径）：尽力推送，失败留日志 */
-  private async pushNotice(bind: WechatBindRow & { botToken: string }, msg: ILinkInboundMessage, text: string): Promise<void> {
+  private async pushNotice(
+    bind: WechatBindRow & { botToken: string },
+    msg: ILinkInboundMessage,
+    text: string,
+  ): Promise<void> {
     try {
       await this.sendSegmented(bind.botToken, msg.fromUserId, msg.contextToken, text);
     } catch (error) {
@@ -517,49 +602,75 @@ export class WechatBridge {
   }
 
   /** 图片/文件媒体项 → 附件块（下载 → 解密 → 探测/限额）；任一失败返回面向用户的说明文本（整条消息不进回合） */
-  private async mediaToAttachments(msg: ILinkInboundMessage, items: ILinkMediaItem[]): Promise<{ blocks: ContentBlock[] } | { failure: string }> {
+  private async mediaToAttachments(
+    msg: ILinkInboundMessage,
+    items: ILinkMediaItem[],
+  ): Promise<{ blocks: ContentBlock[] } | { failure: string }> {
     const blocks: ContentBlock[] = [];
     let imageCount = 0;
     let totalBytes = 0;
     for (const item of items) {
       const label = item.kind === "image" ? "图片" : `文件「${item.fileName ?? "附件"}」`;
       if ((item.sizeBytes ?? 0) > WECHAT_DOWNLOAD_MAX_BYTES) {
-        return { failure: `${label}超过微信通道 ${Math.round(WECHAT_DOWNLOAD_MAX_BYTES / 1024 / 1024)}MB 上限，没能接收` };
+        return {
+          failure: `${label}超过微信通道 ${Math.round(WECHAT_DOWNLOAD_MAX_BYTES / 1024 / 1024)}MB 上限，没能接收`,
+        };
       }
       let cipher: Uint8Array;
       try {
         cipher = await this.client.downloadMedia(buildCdnDownloadUrl(item.encryptQueryParam));
       } catch (error) {
-        console.error(`[wechat] 媒体下载失败（messageId=${msg.messageId}）:`, error instanceof Error ? error.message : error);
+        console.error(
+          `[wechat] 媒体下载失败（messageId=${msg.messageId}）:`,
+          error instanceof Error ? error.message : error,
+        );
         return { failure: `${label}下载失败，稍后重发一次试试` };
       }
       if (cipher.length > WECHAT_DOWNLOAD_MAX_BYTES) {
-        return { failure: `${label}超过微信通道 ${Math.round(WECHAT_DOWNLOAD_MAX_BYTES / 1024 / 1024)}MB 上限，没能接收` };
+        return {
+          failure: `${label}超过微信通道 ${Math.round(WECHAT_DOWNLOAD_MAX_BYTES / 1024 / 1024)}MB 上限，没能接收`,
+        };
       }
       let plain: Buffer;
       try {
         plain = decryptAes128Ecb(cipher, parseAesKey(item.aesKeyRaw));
       } catch (error) {
-        console.error(`[wechat] 媒体解密失败（messageId=${msg.messageId}）:`, error instanceof Error ? error.message : error);
+        console.error(
+          `[wechat] 媒体解密失败（messageId=${msg.messageId}）:`,
+          error instanceof Error ? error.message : error,
+        );
         return { failure: `${label}解密失败，稍后重发一次试试` };
       }
       if (item.kind === "image") {
         const mediaType = sniffImageType(plain);
         if (mediaType === null) return { failure: "收到不支持的图片格式（微信通道目前支持 PNG / JPEG / WebP / GIF）" };
-        if (plain.length > IMAGE_MAX_BYTES) return { failure: `图片超过 ${Math.round(IMAGE_MAX_BYTES / 1024 / 1024)}MB 上限，压缩或裁剪后再发` };
+        if (plain.length > IMAGE_MAX_BYTES)
+          return { failure: `图片超过 ${Math.round(IMAGE_MAX_BYTES / 1024 / 1024)}MB 上限，压缩或裁剪后再发` };
         imageCount += 1;
-        if (imageCount > IMAGE_MAX_COUNT) return { failure: `这条消息里的图片超过 ${IMAGE_MAX_COUNT} 张上限，分开发吧` };
+        if (imageCount > IMAGE_MAX_COUNT)
+          return { failure: `这条消息里的图片超过 ${IMAGE_MAX_COUNT} 张上限，分开发吧` };
         totalBytes += plain.length;
         blocks.push({ type: "image", mediaType, data: plain.toString("base64") });
       } else {
         const decoded = decodeTextFile(plain);
-        if (!decoded.ok) return { failure: `文件「${item.fileName ?? "附件"}」是二进制文件，微信通道暂只支持文本类文件（txt / md / csv / 代码等）` };
-        if (decoded.text.length > FILE_MAX_CHARS) return { failure: `文件「${item.fileName ?? "附件"}」超过 ${FILE_MAX_CHARS} 字上限，分段发或到网页端上传` };
+        if (!decoded.ok)
+          return {
+            failure: `文件「${item.fileName ?? "附件"}」是二进制文件，微信通道暂只支持文本类文件（txt / md / csv / 代码等）`,
+          };
+        if (decoded.text.length > FILE_MAX_CHARS)
+          return { failure: `文件「${item.fileName ?? "附件"}」超过 ${FILE_MAX_CHARS} 字上限，分段发或到网页端上传` };
         totalBytes += Buffer.byteLength(decoded.text, "utf8");
-        blocks.push({ type: "file", name: (item.fileName ?? "附件").slice(0, FILE_NAME_MAX), mediaType: mediaTypeForFileName(item.fileName), text: decoded.text });
+        blocks.push({
+          type: "file",
+          name: (item.fileName ?? "附件").slice(0, FILE_NAME_MAX),
+          mediaType: mediaTypeForFileName(item.fileName),
+          text: decoded.text,
+        });
       }
       if (totalBytes > ATTACHMENT_TOTAL_MAX_BYTES) {
-        return { failure: `这条消息的附件合计超过 ${Math.round(ATTACHMENT_TOTAL_MAX_BYTES / 1024 / 1024)}MB 上限，分开发吧` };
+        return {
+          failure: `这条消息的附件合计超过 ${Math.round(ATTACHMENT_TOTAL_MAX_BYTES / 1024 / 1024)}MB 上限，分开发吧`,
+        };
       }
     }
     return { blocks };
@@ -579,7 +690,9 @@ export class WechatBridge {
     if (runner) runner.stopped = true;
     this.runners.delete(uid);
     this.takePendingMedia(uid); // 攒批媒体放弃（过期后推送不出去，重扫后用户重发）
-    const result = this.deps.db.prepare("UPDATE wechat_binds SET state = 'expired' WHERE uid = ? AND state = 'active'").run(uid);
+    const result = this.deps.db
+      .prepare("UPDATE wechat_binds SET state = 'expired' WHERE uid = ? AND state = 'active'")
+      .run(uid);
     if (result.changes === 0) return; // 已解绑/已标记：不重复提醒
     try {
       await this.deps.notifications.push(uid, {

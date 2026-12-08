@@ -67,7 +67,9 @@ export interface ILinkClient {
    */
   getBotQRCode(): Promise<{ qrcode: string; content: string }>;
   /** 扫码状态长轮询（~35s 一轮）；confirmed 时带凭据 */
-  pollQRCodeStatus(qrcode: string): Promise<{ status: "wait" | "scaned" | "confirmed" | "expired"; creds?: ILinkCredentials }>;
+  pollQRCodeStatus(
+    qrcode: string,
+  ): Promise<{ status: "wait" | "scaned" | "confirmed" | "expired"; creds?: ILinkCredentials }>;
   /** 拉一轮消息（35s 长轮询由服务端保持；返回用户消息（文本 + 媒体面）与下一轮游标） */
   getUpdates(botToken: string, cursor: string): Promise<{ msgs: ILinkInboundMessage[]; nextCursor: string }>;
   /** 发文本消息（contextToken 可空 = 主动推送，如欢迎语/定时通知——可用性以真机实测为准） */
@@ -91,7 +93,10 @@ export function createILinkClient(deps: { fetch: PlatformEnv["fetch"] }): ILinkC
     return Buffer.from(String(n), "utf8").toString("base64");
   };
 
-  const request = async (path: string, init: { method: "GET" | "POST"; body?: string; headers: Record<string, string>; signal?: AbortSignal }): Promise<unknown> => {
+  const request = async (
+    path: string,
+    init: { method: "GET" | "POST"; body?: string; headers: Record<string, string>; signal?: AbortSignal },
+  ): Promise<unknown> => {
     const res = await deps.fetch(ILINK_BASE + path, {
       method: init.method,
       headers: init.headers,
@@ -135,7 +140,8 @@ export function createILinkClient(deps: { fetch: PlatformEnv["fetch"] }): ILinkC
         })) as Record<string, unknown>;
       } catch (error) {
         // 客户端超时对长轮询是常态：按「继续等」处理（WeKnora 同款）
-        if ((error as Error).name === "TimeoutError" || (error as Error).name === "AbortError") return { status: "wait" as const };
+        if ((error as Error).name === "TimeoutError" || (error as Error).name === "AbortError")
+          return { status: "wait" as const };
         throw error;
       }
       const status = String(raw.status ?? "wait");
@@ -156,7 +162,11 @@ export function createILinkClient(deps: { fetch: PlatformEnv["fetch"] }): ILinkC
 
     async getUpdates(botToken, cursor) {
       const body = JSON.stringify({ get_updates_buf: cursor, base_info: { channel_version: CHANNEL_VERSION } });
-      const raw = (await request("/ilink/bot/getupdates", { method: "POST", body, headers: authHeaders(botToken) })) as {
+      const raw = (await request("/ilink/bot/getupdates", {
+        method: "POST",
+        body,
+        headers: authHeaders(botToken),
+      })) as {
         ret?: number;
         errcode?: number;
         errmsg?: string;
@@ -165,7 +175,9 @@ export function createILinkClient(deps: { fetch: PlatformEnv["fetch"] }): ILinkC
       };
       if (raw.errcode === -14) throw new ILinkTokenExpiredError();
       if ((raw.ret ?? 0) !== 0 && (raw.errcode ?? 0) !== 0) {
-        throw new Error(`ilink getupdates ret=${raw.ret} errcode=${raw.errcode}: ${String(raw.errmsg ?? "").slice(0, 200)}`);
+        throw new Error(
+          `ilink getupdates ret=${raw.ret} errcode=${raw.errcode}: ${String(raw.errmsg ?? "").slice(0, 200)}`,
+        );
       }
       const msgs: ILinkInboundMessage[] = [];
       for (const item of raw.msgs ?? []) {
@@ -178,7 +190,11 @@ export function createILinkClient(deps: { fetch: PlatformEnv["fetch"] }): ILinkC
             text_item?: { text?: string };
             image_item?: { media?: { encrypt_query_param?: string; aes_key?: string }; aeskey?: string };
             voice_item?: { media?: { encrypt_query_param?: string; aes_key?: string }; text?: string };
-            file_item?: { media?: { encrypt_query_param?: string; aes_key?: string }; file_name?: string; len?: string };
+            file_item?: {
+              media?: { encrypt_query_param?: string; aes_key?: string };
+              file_name?: string;
+              len?: string;
+            };
           }[];
           context_token?: string;
         };
@@ -194,20 +210,35 @@ export function createILinkClient(deps: { fetch: PlatformEnv["fetch"] }): ILinkC
             const image = entry.image_item;
             const eqp = image?.media?.encrypt_query_param ?? "";
             if (image && eqp !== "") {
-              media.push({ kind: "image", encryptQueryParam: eqp, aesKeyRaw: image.aeskey ?? image.media?.aes_key ?? "" });
+              media.push({
+                kind: "image",
+                encryptQueryParam: eqp,
+                aesKeyRaw: image.aeskey ?? image.media?.aes_key ?? "",
+              });
             }
           } else if (entry.type === 3) {
             // 语音：音频不下载，转写文本随消息走（可能为空 = 转写失败；消息本身保留——保活锚靠它刷新）
             const voice = entry.voice_item;
             if (voice) {
-              media.push({ kind: "voice", encryptQueryParam: voice.media?.encrypt_query_param ?? "", aesKeyRaw: voice.media?.aes_key ?? "", voiceText: (voice.text ?? "").trim() });
+              media.push({
+                kind: "voice",
+                encryptQueryParam: voice.media?.encrypt_query_param ?? "",
+                aesKeyRaw: voice.media?.aes_key ?? "",
+                voiceText: (voice.text ?? "").trim(),
+              });
             }
           } else if (entry.type === 4) {
             const file = entry.file_item;
             const eqp = file?.media?.encrypt_query_param ?? "";
             if (file && eqp !== "") {
               const size = Number(file.len);
-              media.push({ kind: "file", encryptQueryParam: eqp, aesKeyRaw: file.media?.aes_key ?? "", ...(file.file_name ? { fileName: file.file_name } : {}), ...(size > 0 ? { sizeBytes: size } : {}) });
+              media.push({
+                kind: "file",
+                encryptQueryParam: eqp,
+                aesKeyRaw: file.media?.aes_key ?? "",
+                ...(file.file_name ? { fileName: file.file_name } : {}),
+                ...(size > 0 ? { sizeBytes: size } : {}),
+              });
             }
           } else if (entry.type === 5) {
             console.warn("[wechat] 收到视频消息，暂不支持（已忽略）");
@@ -240,7 +271,11 @@ export function createILinkClient(deps: { fetch: PlatformEnv["fetch"] }): ILinkC
         },
         base_info: { channel_version: CHANNEL_VERSION },
       });
-      const raw = (await request("/ilink/bot/sendmessage", { method: "POST", body, headers: authHeaders(botToken) })) as {
+      const raw = (await request("/ilink/bot/sendmessage", {
+        method: "POST",
+        body,
+        headers: authHeaders(botToken),
+      })) as {
         ret?: number;
         errcode?: number;
         errmsg?: string;
@@ -250,12 +285,18 @@ export function createILinkClient(deps: { fetch: PlatformEnv["fetch"] }): ILinkC
       // ret=-2 = 上下文过期（2026-10-06）：主动推送必须挂在用户最近消息的 context_token 上，窗口约 12–14h（社区逆向口径）
       if (raw.ret === -2) throw new ILinkContextStaleError(String(raw.errmsg ?? ""));
       if ((raw.ret ?? 0) !== 0 || (raw.errcode ?? 0) !== 0) {
-        throw new Error(`ilink sendmessage ret=${raw.ret} errcode=${raw.errcode}: ${String(raw.errmsg ?? "").slice(0, 200)}`);
+        throw new Error(
+          `ilink sendmessage ret=${raw.ret} errcode=${raw.errcode}: ${String(raw.errmsg ?? "").slice(0, 200)}`,
+        );
       }
     },
 
     async downloadMedia(url) {
-      const res = await deps.fetch(url, { method: "GET", headers: {}, signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS) });
+      const res = await deps.fetch(url, {
+        method: "GET",
+        headers: {},
+        signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS),
+      });
       if (!res.ok) throw new Error(`ilink cdn HTTP ${res.status}: ${url.slice(0, 120)}`);
       if (!res.arrayBuffer) throw new Error("env.fetch 响应不支持 arrayBuffer（二进制媒体下载需要）");
       return new Uint8Array(await res.arrayBuffer());

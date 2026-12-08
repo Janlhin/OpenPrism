@@ -3,7 +3,17 @@
 // systemPrompt 每步同步重读（人设/记忆/技能目录改动下一步生效，D4.2/4.1）；
 // 能力绑定（工具开关 + 技能 + MCP）在装配时生效；save_preference 恒可用（记忆全局唯一，D5）。
 
-import type { Agent, ContentBlock, LlmAdapter, Message, PlatformEnv, SessionEvent, SessionLog, ToolDefinition, UserMessage } from "../harness/index";
+import type {
+  Agent,
+  ContentBlock,
+  LlmAdapter,
+  Message,
+  PlatformEnv,
+  SessionEvent,
+  SessionLog,
+  ToolDefinition,
+  UserMessage,
+} from "../harness/index";
 import { createAgent, flattenText, hasImageBlocks } from "../harness/index";
 import type { DatabaseSync } from "node:sqlite";
 import type { Ledger } from "./ledger";
@@ -72,7 +82,12 @@ export function hydrateImageRefs(db: DatabaseSync, messages: Message[]): Message
   const blobs = readImageBlobs(db, [...refs]);
   return messages.map((message) => {
     if (message.role === "assistant") return message;
-    if (!message.content.some((block) => block.type === "image" && block.blobRef !== undefined && block.data === undefined)) return message;
+    if (
+      !message.content.some(
+        (block) => block.type === "image" && block.blobRef !== undefined && block.data === undefined,
+      )
+    )
+      return message;
     return {
       ...message,
       content: message.content.map((block) => {
@@ -120,7 +135,10 @@ export interface ConversationDeps {
   /** 今天页自定义卡片（2026-10-12 工作台化一期）：create_widget 等四工具的存储；缺省不装配 */
   widgets?: import("./widgets").WidgetStore;
   /** 外接通道绑定状态源（A4，2026-10-06；2026-12-06 泛化）：create_task/update_task 设外推渠道时结果回报绑定真相；缺省不回报 */
-  channelStatus?(uid: string, channel: "wechat" | "qq"): { bound: boolean; state: "active" | "expired" | "blocked"; lastMsgTs?: number };
+  channelStatus?(
+    uid: string,
+    channel: "wechat" | "qq",
+  ): { bound: boolean; state: "active" | "expired" | "blocked"; lastMsgTs?: number };
   /** 一轮对话完成（agent.whenIdle 后）的回调——记忆提取去抖登记用；缺省不触发 */
   onTurnDone?(uid: string): void;
   /** 回合超时看护阈值（毫秒，2026-11-10 Watchdog 前半）；缺省 20 分钟，生产从 OP_TURN_MAX_MS 读入 */
@@ -139,7 +157,11 @@ export interface MemoryStoreLike {
 /** 向量召回面（main 装配 memory-vector 服务；测试注入确定性实现） */
 export interface MemoryVectorLike {
   /** null = 语义召回不可用（未配置/超时/失败），调用方退纯词法 */
-  recallHits(uid: string, query: string, options?: { scope?: "situational" | "all"; limit?: number }): Promise<MemoryVectorHit[] | null>;
+  recallHits(
+    uid: string,
+    query: string,
+    options?: { scope?: "situational" | "all"; limit?: number },
+  ): Promise<MemoryVectorHit[] | null>;
 }
 
 /** 测试替身面（避免循环依赖具体类） */
@@ -272,7 +294,9 @@ export class ConversationStore {
   async list(uid: string): Promise<ConversationEntry[]> {
     // 置顶（定时提醒会话）在前，其余按创建时间倒序
     const rows = this.db
-      .prepare("SELECT cid, title, agent_id, model_provider_id, pinned, switches_json, created_ts, scene FROM conversations WHERE uid = ? ORDER BY pinned DESC, created_ts DESC, cid")
+      .prepare(
+        "SELECT cid, title, agent_id, model_provider_id, pinned, switches_json, created_ts, scene FROM conversations WHERE uid = ? ORDER BY pinned DESC, created_ts DESC, cid",
+      )
       .all(uid) as unknown as ConversationRow[];
     return rows.map(rowToEntry);
   }
@@ -285,7 +309,9 @@ export class ConversationStore {
   async ensureTaskFeed(uid: string, agentId: string | undefined): Promise<ConversationEntry> {
     const cid = `${TASK_FEED_CID_PREFIX}${uid}:${agentId ?? "default"}`;
     const found = this.db
-      .prepare("SELECT cid, title, agent_id, model_provider_id, pinned, switches_json, created_ts, scene FROM conversations WHERE cid = ? AND uid = ?")
+      .prepare(
+        "SELECT cid, title, agent_id, model_provider_id, pinned, switches_json, created_ts, scene FROM conversations WHERE cid = ? AND uid = ?",
+      )
       .get(cid, uid) as unknown as ConversationRow | undefined;
     if (found) return rowToEntry(found);
     let title = "定时提醒";
@@ -294,16 +320,25 @@ export class ConversationStore {
       title = `${agent?.name ?? "伙伴"} 的定时提醒`;
     }
     this.db
-      .prepare("INSERT OR IGNORE INTO conversations (cid, uid, title, agent_id, pinned, created_ts) VALUES (?, ?, ?, ?, 1, ?)")
+      .prepare(
+        "INSERT OR IGNORE INTO conversations (cid, uid, title, agent_id, pinned, created_ts) VALUES (?, ?, ?, ?, 1, ?)",
+      )
       .run(cid, uid, title, agentId ?? null, this.deps.now());
     const created = this.db
-      .prepare("SELECT cid, title, agent_id, model_provider_id, pinned, switches_json, created_ts, scene FROM conversations WHERE cid = ? AND uid = ?")
+      .prepare(
+        "SELECT cid, title, agent_id, model_provider_id, pinned, switches_json, created_ts, scene FROM conversations WHERE cid = ? AND uid = ?",
+      )
       .get(cid, uid) as unknown as ConversationRow;
     return rowToEntry(created);
   }
 
   async create(uid: string, title = "新对话"): Promise<ConversationEntry> {
-    const entry: ConversationEntry = { id: this.deps.env.randomUUID(), title, pinned: false, createdTs: this.deps.now() };
+    const entry: ConversationEntry = {
+      id: this.deps.env.randomUUID(),
+      title,
+      pinned: false,
+      createdTs: this.deps.now(),
+    };
     this.db
       .prepare("INSERT INTO conversations (cid, uid, title, created_ts) VALUES (?, ?, ?, ?)")
       .run(entry.id, uid, entry.title, entry.createdTs);
@@ -312,7 +347,8 @@ export class ConversationStore {
 
   /** 会话归属（2026-09-23 越权修复）：conversation_events 不带 uid，归属在 conversations 表；查无此行 = undefined */
   ownerOf(cid: string): string | undefined {
-    const row = this.db.prepare("SELECT uid FROM conversations WHERE cid = ?").get(cid) as unknown as { uid: string } | undefined;
+    const row = this.db.prepare("SELECT uid FROM conversations WHERE cid = ?").get(cid) as unknown as
+      { uid: string } | undefined;
     return row?.uid;
   }
 
@@ -323,21 +359,27 @@ export class ConversationStore {
   readEvents(cid: string, options?: { before?: number; limit?: number }): SessionEvent[] {
     const parse = (rows: { event_json: string }[]) => rows.map((row) => JSON.parse(row.event_json) as SessionEvent);
     if (options === undefined || (options.before === undefined && options.limit === undefined)) {
-      const rows = this.db.prepare("SELECT event_json FROM conversation_events WHERE cid = ? ORDER BY seq").all(cid) as unknown as { event_json: string }[];
+      const rows = this.db
+        .prepare("SELECT event_json FROM conversation_events WHERE cid = ? ORDER BY seq")
+        .all(cid) as unknown as { event_json: string }[];
       return parse(rows);
     }
     const cap = options.limit ?? 50;
-    const rows = (
-      options.before === undefined
-        ? this.db.prepare("SELECT event_json FROM conversation_events WHERE cid = ? ORDER BY seq DESC LIMIT ?").all(cid, cap)
-        : this.db.prepare("SELECT event_json FROM conversation_events WHERE cid = ? AND seq < ? ORDER BY seq DESC LIMIT ?").all(cid, options.before, cap)
-    ) as unknown as { event_json: string }[];
+    const rows = (options.before === undefined
+      ? this.db
+          .prepare("SELECT event_json FROM conversation_events WHERE cid = ? ORDER BY seq DESC LIMIT ?")
+          .all(cid, cap)
+      : this.db
+          .prepare("SELECT event_json FROM conversation_events WHERE cid = ? AND seq < ? ORDER BY seq DESC LIMIT ?")
+          .all(cid, options.before, cap)) as unknown as { event_json: string }[];
     return parse(rows.reverse());
   }
 
   async metaFor(uid: string, cid: string): Promise<ConversationMeta> {
     const row = this.db
-      .prepare("SELECT cid, title, agent_id, model_provider_id, switches_json, created_ts, scene FROM conversations WHERE cid = ? AND uid = ?")
+      .prepare(
+        "SELECT cid, title, agent_id, model_provider_id, switches_json, created_ts, scene FROM conversations WHERE cid = ? AND uid = ?",
+      )
       .get(cid, uid) as unknown as ConversationRow | undefined;
     if (!row) return { switches: [] };
     return this.rowToMeta(row);
@@ -388,11 +430,16 @@ export class ConversationStore {
   async setScene(uid: string, cid: string, scene: string | null): Promise<ConversationEntry> {
     const normalized = scene === null ? null : scene.trim();
     if (normalized === "") throw new Error("场景名不能为空白（清除请传 null）");
-    if (normalized !== null && [...normalized].length > SCENE_MAX_RUNES) throw new Error(`场景名过长（≤${SCENE_MAX_RUNES} 字）`);
-    const result = this.db.prepare("UPDATE conversations SET scene = ? WHERE cid = ? AND uid = ?").run(normalized, cid, uid);
+    if (normalized !== null && [...normalized].length > SCENE_MAX_RUNES)
+      throw new Error(`场景名过长（≤${SCENE_MAX_RUNES} 字）`);
+    const result = this.db
+      .prepare("UPDATE conversations SET scene = ? WHERE cid = ? AND uid = ?")
+      .run(normalized, cid, uid);
     if (result.changes === 0) throw new Error(`conversation "${cid}" 不存在`);
     const row = this.db
-      .prepare("SELECT cid, title, agent_id, model_provider_id, pinned, switches_json, created_ts, scene FROM conversations WHERE cid = ? AND uid = ?")
+      .prepare(
+        "SELECT cid, title, agent_id, model_provider_id, pinned, switches_json, created_ts, scene FROM conversations WHERE cid = ? AND uid = ?",
+      )
       .get(cid, uid) as unknown as ConversationRow;
     return rowToEntry(row);
   }
@@ -408,14 +455,18 @@ export class ConversationStore {
         throw new ModelNotMultimodalError("这个会话里有图片，切过去的模型不支持图片识别");
       }
     }
-    this.db.prepare("UPDATE conversations SET model_provider_id = ? WHERE cid = ? AND uid = ?").run(providerId, cid, uid);
+    this.db
+      .prepare("UPDATE conversations SET model_provider_id = ? WHERE cid = ? AND uid = ?")
+      .run(providerId, cid, uid);
     this.pool.delete(`${uid}:${cid}`);
   }
 
   /** 会话历史里是否出现过图片（切模型/切伙伴的前置检查；SQL 先粗筛再逐条确认） */
   private conversationHasImages(cid: string): boolean {
     const rows = this.db
-      .prepare("SELECT event_json FROM conversation_events WHERE cid = ? AND type = 'user/message' AND event_json LIKE '%\"image\"%'")
+      .prepare(
+        "SELECT event_json FROM conversation_events WHERE cid = ? AND type = 'user/message' AND event_json LIKE '%\"image\"%'",
+      )
       .all(cid) as unknown as { event_json: string }[];
     for (const row of rows) {
       const event = JSON.parse(row.event_json) as { message?: UserMessage };
@@ -426,7 +477,9 @@ export class ConversationStore {
 
   /** 弃池某伙伴绑定的全部会话（改伙伴默认模型后热更用：下一回合按新模型重装配） */
   evictAgentConversations(uid: string, agentId: string): void {
-    const rows = this.db.prepare("SELECT cid FROM conversations WHERE uid = ? AND agent_id = ?").all(uid, agentId) as unknown as { cid: string }[];
+    const rows = this.db
+      .prepare("SELECT cid FROM conversations WHERE uid = ? AND agent_id = ?")
+      .all(uid, agentId) as unknown as { cid: string }[];
     for (const row of rows) this.pool.delete(`${uid}:${row.cid}`);
   }
 
@@ -444,10 +497,13 @@ export class ConversationStore {
     }[];
     const agentProvider = new Map(agentRows.map((row) => [row.id, row.model_provider_id]));
     const global = this.db.prepare("SELECT provider_id FROM model_active WHERE uid = ?").get(uid) as
-      | { provider_id: string }
-      | undefined;
+      { provider_id: string } | undefined;
     for (const row of rows) {
-      const effective = row.model_provider_id ?? (row.agent_id ? (agentProvider.get(row.agent_id) ?? null) : null) ?? global?.provider_id ?? null;
+      const effective =
+        row.model_provider_id ??
+        (row.agent_id ? (agentProvider.get(row.agent_id) ?? null) : null) ??
+        global?.provider_id ??
+        null;
       if (effective === providerId) this.pool.delete(`${uid}:${row.cid}`);
     }
   }
@@ -466,14 +522,15 @@ export class ConversationStore {
    */
   async autoTitle(uid: string, cid: string): Promise<{ title: string } | null> {
     const row = this.db.prepare("SELECT title FROM conversations WHERE cid = ? AND uid = ?").get(cid, uid) as
-      | { title: string }
-      | undefined;
+      { title: string } | undefined;
     if (!row || row.title !== DEFAULT_TITLE) return null; // 不存在 / 已有名字（含手动建会话）跳过
     const eventRows = this.db
-      .prepare("SELECT event_json FROM conversation_events WHERE cid = ? AND type = 'user/message' ORDER BY seq LIMIT 1")
+      .prepare(
+        "SELECT event_json FROM conversation_events WHERE cid = ? AND type = 'user/message' ORDER BY seq LIMIT 1",
+      )
       .all(cid) as unknown as { event_json: string }[];
     if (eventRows.length === 0) return null; // 还没有用户消息
-    let userText = "";
+    let userText: string;
     try {
       const event = JSON.parse(eventRows[0]!.event_json) as { message?: UserMessage };
       userText = event.message ? flattenText(event.message) : "";
@@ -496,7 +553,10 @@ export class ConversationStore {
         maxTokens: 40,
       });
       title = cleanTitle(
-        response.message.content.filter((b): b is { type: "text"; text: string } => b.type === "text").map((b) => b.text ?? "").join(""),
+        response.message.content
+          .filter((b): b is { type: "text"; text: string } => b.type === "text")
+          .map((b) => b.text ?? "")
+          .join(""),
       );
     } catch {
       // 模型不可用/失败：回退截断（没配 Key 也有可用标题）
@@ -523,15 +583,15 @@ export class ConversationStore {
   }
 
   async agent(uid: string, cid: string): Promise<Agent> {
-    return this.pooled(`${uid}:${cid}`, () =>
-      this.assemble(uid, cid, cid, () => this.dbMetaSync(uid, cid)),
-    );
+    return this.pooled(`${uid}:${cid}`, () => this.assemble(uid, cid, cid, () => this.dbMetaSync(uid, cid)));
   }
 
   /** 池化装配用的同步 meta（聊天会话）：list/create 走异步，这里同步读单行 */
   private dbMetaSync(uid: string, cid: string): ConversationMeta {
     const row = this.db
-      .prepare("SELECT cid, title, agent_id, model_provider_id, switches_json, created_ts, scene FROM conversations WHERE cid = ? AND uid = ?")
+      .prepare(
+        "SELECT cid, title, agent_id, model_provider_id, switches_json, created_ts, scene FROM conversations WHERE cid = ? AND uid = ?",
+      )
       .get(cid, uid) as unknown as ConversationRow | undefined;
     return row ? this.rowToMeta(row) : { switches: [] };
   }
@@ -543,7 +603,10 @@ export class ConversationStore {
   }
 
   /** 当前伙伴的同步视图（systemPrompt 每步重取 & 账本 actor 都要同步拿） */
-  private syncCurrentAgent(uid: string, meta: ConversationMeta): {
+  private syncCurrentAgent(
+    uid: string,
+    meta: ConversationMeta,
+  ): {
     agentId?: string;
     name: string;
     persona?: string;
@@ -553,7 +616,13 @@ export class ConversationStore {
     if (!meta.agentId) return { name: "助手", binding: { skills: [], mcps: [] } };
     const snapshot = this.deps.agents.snapshotSync(uid, meta.agentId);
     if (!snapshot) return { name: "助手", binding: { skills: [], mcps: [] } }; // 人设丢失 → 退默认身份
-    return { agentId: meta.agentId, name: snapshot.name, persona: snapshot.persona, binding: snapshot.binding, identity: snapshot.identity };
+    return {
+      agentId: meta.agentId,
+      name: snapshot.name,
+      persona: snapshot.persona,
+      binding: snapshot.binding,
+      identity: snapshot.identity,
+    };
   }
 
   /** 同步取绑定技能的目录层元数据 */
@@ -562,7 +631,12 @@ export class ConversationStore {
     return like.listSync(uid, binding.skills);
   }
 
-  private async assemble(uid: string, sessionKey: string, conversationId: string, metaOf: () => ConversationMeta): Promise<Agent> {
+  private async assemble(
+    uid: string,
+    sessionKey: string,
+    conversationId: string,
+    metaOf: () => ConversationMeta,
+  ): Promise<Agent> {
     const { env, now } = this.deps;
     // 模型绑定三级链：会话绑定 → 伙伴默认 → 全局激活；providerId 同时交给
     // adapterFactory（每回合现读该供应商行，改 Key 即时生效）
@@ -591,15 +665,28 @@ export class ConversationStore {
       },
     }).filter((tool) => !binding.tools || binding.tools.length === 0 || binding.tools.includes(tool.name));
     // 能力绑定的工具开关对场景/卡片工具同样生效（写类工具可被伙伴白名单关掉）
-    const allowByBinding = (tool: ToolDefinition) => !binding.tools || binding.tools.length === 0 || binding.tools.includes(tool.name);
+    const allowByBinding = (tool: ToolDefinition) =>
+      !binding.tools || binding.tools.length === 0 || binding.tools.includes(tool.name);
 
     const tools: AppTool[] = [...ledgerTools];
     if (binding.skills.length > 0) {
       // 绑定才可用（2026-10-21 绑定裁决）：工具面按装配期绑定集收口——目录层、钉住、load/read 同一口径
       const allowedSkillIds = new Set(binding.skills);
-      tools.push(createLoadSkillTool({ store: this.deps.skills as unknown as import("./skills").SkillStore, uid, files: this.deps.skillFiles, allowedSkillIds }));
       tools.push(
-        createReadSkillFileTool({ store: this.deps.skills as unknown as import("./skills").SkillStore, uid, files: this.deps.skillFiles, allowedSkillIds }),
+        createLoadSkillTool({
+          store: this.deps.skills as unknown as import("./skills").SkillStore,
+          uid,
+          files: this.deps.skillFiles,
+          allowedSkillIds,
+        }),
+      );
+      tools.push(
+        createReadSkillFileTool({
+          store: this.deps.skills as unknown as import("./skills").SkillStore,
+          uid,
+          files: this.deps.skillFiles,
+          allowedSkillIds,
+        }),
       );
       // 沙箱执行面（2026-10-21 Docker 沙箱化）：绑定技能里有已装镜像的才暴露 skill_exec
       if (this.deps.skillExec !== undefined) {
@@ -625,7 +712,10 @@ export class ConversationStore {
         store: memoryStore,
         uid,
         ...(this.deps.memoryVector
-          ? { vectorRecall: (vectorUid: string, query: string) => this.deps.memoryVector!.recallHits(vectorUid, query, { scope: "all", limit: 20 }) }
+          ? {
+              vectorRecall: (vectorUid: string, query: string) =>
+                this.deps.memoryVector!.recallHits(vectorUid, query, { scope: "all", limit: 20 }),
+            }
           : {}),
       }),
     );
@@ -638,14 +728,22 @@ export class ConversationStore {
           // 触发时刻按用户钟面解释（评审 2026-09-29 #17）
           tzOffsetMinutes: this.deps.tzOffsetMinutes?.(uid) ?? -new Date().getTimezoneOffset(),
           // 外接通道绑定真相（A4 2026-10-06）：模型不再猜「绑没绑」
-          ...(this.deps.channelStatus ? { channelStatus: (uidRun: string, channel: "wechat" | "qq") => this.deps.channelStatus!(uidRun, channel) } : {}),
+          ...(this.deps.channelStatus
+            ? { channelStatus: (uidRun: string, channel: "wechat" | "qq") => this.deps.channelStatus!(uidRun, channel) }
+            : {}),
         }),
       );
     }
     // 场景标签工具（2026-10-12 工作台化一期）：只给聊天会话——任务会话的 conversationId 是 taskId，不是会话 cid，
     // 池化装配里聊天 = sessionKey 与 conversationId 同为 cid
     if (sessionKey === conversationId) {
-      tools.push(...createSceneTools({ uid, cid: conversationId, setScene: (sceneUid, sceneCid, scene) => this.setScene(sceneUid, sceneCid, scene) }).filter(allowByBinding));
+      tools.push(
+        ...createSceneTools({
+          uid,
+          cid: conversationId,
+          setScene: (sceneUid, sceneCid, scene) => this.setScene(sceneUid, sceneCid, scene),
+        }).filter(allowByBinding),
+      );
     }
     // 今天页自定义卡片工具：任务会话同权（简报任务也能推进度卡）
     if (this.deps.widgets) {
@@ -657,6 +755,7 @@ export class ConversationStore {
 
     // 手动压缩工具（2026-10-19 手动压缩入口）：系统级能力不过能力白名单（与 save_preference 同列）；
     // 工具在回合内执行而压缩要求日志稳定，故只设标志，由 agent 驱动在本回合结束后的间隙执行
+    // eslint-disable-next-line prefer-const -- 先声明、后由 createAgent 的返回值赋值；上方工具闭包要提前引用
     let agentRef: Agent | undefined;
     tools.push({
       name: "compact",
@@ -734,8 +833,9 @@ export class ConversationStore {
       await agent.compact();
     } catch (error) {
       const message = String((error as Error).message ?? error);
-      if (message.includes("nothing compressible")) throw new Error("会话还太短，暂时没有可压缩的内容");
-      if (message.includes("shrink")) throw new Error("压缩失败：摘要没能小于原历史，请稍后再试");
+      if (message.includes("nothing compressible"))
+        throw new Error("会话还太短，暂时没有可压缩的内容", { cause: error });
+      if (message.includes("shrink")) throw new Error("压缩失败：摘要没能小于原历史，请稍后再试", { cause: error });
       throw error;
     }
   }
@@ -743,11 +843,11 @@ export class ConversationStore {
   /** 回合上下文（2026-10-14 前缀缓存稳定化）：钟面 + 模型身份行 + 记忆召回块（query = 本回合触发消息文本，向量命中可选） */
   private turnContextFor(uid: string, query: string, vectorHits?: MemoryVectorHit[], modelLine?: string): string {
     const tz = this.deps.tzOffsetMinutes?.(uid) ?? -new Date().getTimezoneOffset();
-    const memoryBlock = (this.deps.memory as unknown as { recallBlockSync(uid: string, query?: string, vectorHits?: MemoryVectorHit[]): string }).recallBlockSync(
-      uid,
-      query,
-      vectorHits,
-    );
+    const memoryBlock = (
+      this.deps.memory as unknown as {
+        recallBlockSync(uid: string, query?: string, vectorHits?: MemoryVectorHit[]): string;
+      }
+    ).recallBlockSync(uid, query, vectorHits);
     return [dateLine(this.deps.now(), tz), modelLine ?? "", memoryBlock].filter((part) => part !== "").join("\n\n");
   }
 
@@ -764,12 +864,25 @@ export class ConversationStore {
   }
 
   /** 守则段注入域集合 = 装配期快照（与 tools 面同源）；人设/目录仍每步重读（热更） */
-  private composePromptWithMeta(uid: string, cid: string, meta: ConversationMeta, presentDomains: ReadonlySet<string>): string {
+  private composePromptWithMeta(
+    uid: string,
+    cid: string,
+    meta: ConversationMeta,
+    presentDomains: ReadonlySet<string>,
+  ): string {
     const current = this.syncCurrentAgent(uid, meta);
     const catalog = skillCatalogPrompt(this.syncBoundSkills(uid, current.binding));
     return composeAssistantPrompt({
       persona: current.persona,
-      ...(current.identity ? { identity: { name: current.name, description: current.identity.description, language: current.identity.language } } : {}),
+      ...(current.identity
+        ? {
+            identity: {
+              name: current.name,
+              description: current.identity.description,
+              language: current.identity.language,
+            },
+          }
+        : {}),
       ...(catalog !== "" ? { skillCatalog: catalog } : {}),
       taskFeed: cid.startsWith(TASK_FEED_CID_PREFIX),
       presentDomains,
@@ -808,7 +921,15 @@ export class ConversationStore {
       this.deps.memoryVector && query.trim() !== ""
         ? await this.deps.memoryVector.recallHits(uid, query, { scope: "situational" })
         : null;
-    agent.followup(content, this.mergeTurnContext(uid, cid, text, this.turnContextFor(uid, query, hits ?? undefined, this.modelIdentityLine(config))));
+    agent.followup(
+      content,
+      this.mergeTurnContext(
+        uid,
+        cid,
+        text,
+        this.turnContextFor(uid, query, hits ?? undefined, this.modelIdentityLine(config)),
+      ),
+    );
     // 记忆提取去抖登记（立即发、90s 后才跑——给回合收尾留时间；未落盘的消息由水位线 diff 下轮兜底）
     this.deps.onTurnDone?.(uid);
   }

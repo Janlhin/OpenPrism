@@ -90,11 +90,15 @@ export class ImBindingStore {
   issueCode(channel: string, uid: string, opts?: { ttlMs?: number }): { code: string; expiresTs: number } {
     const now = this.deps.now();
     const ttl = opts?.ttlMs ?? CODE_TTL_MS;
-    this.deps.db.prepare("DELETE FROM im_bind_codes WHERE uid = ? AND channel = ? AND consumed_ts IS NULL").run(uid, channel);
+    this.deps.db
+      .prepare("DELETE FROM im_bind_codes WHERE uid = ? AND channel = ? AND consumed_ts IS NULL")
+      .run(uid, channel);
     // 定长 6 位；碰撞时重试（活跃码总量极小，撞上概率可忽略，但不静默覆盖别人的码）
     for (let attempt = 0; attempt < 8; attempt++) {
       const code = String(Math.floor(Math.random() * 10 ** CODE_LENGTH)).padStart(CODE_LENGTH, "0");
-      const taken = this.deps.db.prepare("SELECT 1 FROM im_bind_codes WHERE code = ? AND consumed_ts IS NULL").get(code);
+      const taken = this.deps.db
+        .prepare("SELECT 1 FROM im_bind_codes WHERE code = ? AND consumed_ts IS NULL")
+        .get(code);
       if (taken) continue;
       this.deps.db
         .prepare("INSERT INTO im_bind_codes (code, channel, uid, created_ts, expires_ts) VALUES (?, ?, ?, ?, ?)")

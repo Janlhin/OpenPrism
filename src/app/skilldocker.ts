@@ -96,7 +96,9 @@ export interface DockerClient {
 }
 
 function cliError(op: string, args: string[], result: DockerRunnerResult): Error {
-  return new Error(`docker ${op} 失败（退出码 ${result.code}）：${result.stderr.toString().slice(0, 500) || args.join(" ")}`);
+  return new Error(
+    `docker ${op} 失败（退出码 ${result.code}）：${result.stderr.toString().slice(0, 500) || args.join(" ")}`,
+  );
 }
 
 /** tar-stream 把文件表打成 tar 字节（copyIn 的 stdin 载荷；与解包同库，零手写格式） */
@@ -128,15 +130,7 @@ export class NodeDockerClient implements DockerClient {
 
   async startTempContainer(): Promise<string> {
     const name = `openprism-skill-install-${randomUUID().slice(0, 8)}`;
-    const result = await this.runner("docker", [
-      "run",
-      "-d",
-      "--name",
-      name,
-      SKILL_BASE_IMAGE,
-      "sleep",
-      "infinity",
-    ]);
+    const result = await this.runner("docker", ["run", "-d", "--name", name, SKILL_BASE_IMAGE, "sleep", "infinity"]);
     if (result.code !== 0) throw cliError("run", ["run", name], result);
     const id = result.stdout.toString().trim().split("\n")[0] ?? "";
     if (id === "") throw new Error("docker run -d 未返回容器 id");

@@ -374,8 +374,7 @@ function ensureColumn(db: DatabaseSync, table: string, column: string, decl: str
  */
 function ensureInterestKind(db: DatabaseSync): void {
   const row = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'memory_items'").get() as
-    | { sql: string }
-    | undefined;
+    { sql: string } | undefined;
   if (!row || row.sql.includes("'task','interest'")) return;
   // 重建跨多条自动提交 DDL——包进事务（SQLite DDL 可回滚），中途崩溃不留半迁移态
   db.exec("BEGIN IMMEDIATE");
@@ -421,8 +420,7 @@ function ensureInterestKind(db: DatabaseSync): void {
  */
 export function ensureGoalKind(db: DatabaseSync): void {
   const row = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'ledger_entries'").get() as
-    | { sql: string }
-    | undefined;
+    { sql: string } | undefined;
   if (!row || row.sql.includes("'void','goal'")) return;
   // 重建跨多条自动提交 DDL——包进事务（SQLite DDL 可回滚），中途崩溃不留半迁移态（账本表尤其致命）
   db.exec("BEGIN IMMEDIATE");
@@ -585,7 +583,12 @@ export function dropLegacyTables(db: DatabaseSync): void {
 }
 
 /** 图片字节入库（内容寻址）：返回 sha256 hex 引用。同图（同字节）INSERT OR IGNORE 天然去重。 */
-export function storeImageBlob(db: DatabaseSync, bytes: Uint8Array, mediaType: string, now: number = Date.now()): string {
+export function storeImageBlob(
+  db: DatabaseSync,
+  bytes: Uint8Array,
+  mediaType: string,
+  now: number = Date.now(),
+): string {
   const ref = createHash("sha256").update(bytes).digest("hex");
   db.prepare("INSERT OR IGNORE INTO conversation_blobs (ref, media_type, data, created_ts) VALUES (?, ?, ?, ?)").run(
     ref,
@@ -597,13 +600,15 @@ export function storeImageBlob(db: DatabaseSync, bytes: Uint8Array, mediaType: s
 }
 
 /** 按引用批量取图（onRequest 回填 / hydrate 用）：ref → { mediaType, data(base64) } */
-export function readImageBlobs(db: DatabaseSync, refs: string[]): Map<string, { mediaType: string; dataBase64: string }> {
+export function readImageBlobs(
+  db: DatabaseSync,
+  refs: string[],
+): Map<string, { mediaType: string; dataBase64: string }> {
   const out = new Map<string, { mediaType: string; dataBase64: string }>();
   for (const ref of refs) {
     if (out.has(ref)) continue;
     const row = db.prepare("SELECT media_type, data FROM conversation_blobs WHERE ref = ?").get(ref) as
-      | { media_type: string; data: Uint8Array }
-      | undefined;
+      { media_type: string; data: Uint8Array } | undefined;
     if (row) out.set(ref, { mediaType: row.media_type, dataBase64: Buffer.from(row.data).toString("base64") });
   }
   return out;
@@ -618,7 +623,9 @@ export function migrateInlineImages(db: DatabaseSync): void {
   // 已知取舍（评审 m2，接受）：一次性 .all() 物化含图事件（LIKE 预筛后）+ 逐行 parse，启动峰值内存约为数据量数倍——
   // 当前生产规模（29MB 事件/1.8G 可用）无碍；更大库可改 iterate 流式。崩溃收敛性：blob 先写、事件后改，任意中断点重跑幂等收敛。
   const rows = db
-    .prepare("SELECT cid, seq, event_json FROM conversation_events WHERE type = 'user/message' AND event_json LIKE '%\"type\":\"image\"%'")
+    .prepare(
+      "SELECT cid, seq, event_json FROM conversation_events WHERE type = 'user/message' AND event_json LIKE '%\"type\":\"image\"%'",
+    )
     .all() as unknown as { cid: string; seq: number; event_json: string }[];
   let moved = 0;
   let savedChars = 0;
@@ -647,6 +654,8 @@ export function migrateInlineImages(db: DatabaseSync): void {
     if (changed) update.run(JSON.stringify(event), row.cid, row.seq);
   }
   if (moved > 0) {
-    process.stdout.write(`[openprism] 内联图片迁移：${moved} 张入 blobs 表，事件日志瘦身约 ${Math.round(savedChars / 1024 / 1024)}MB\n`);
+    process.stdout.write(
+      `[openprism] 内联图片迁移：${moved} 张入 blobs 表，事件日志瘦身约 ${Math.round(savedChars / 1024 / 1024)}MB\n`,
+    );
   }
 }

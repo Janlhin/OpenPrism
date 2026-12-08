@@ -29,10 +29,42 @@ describe("todayView", () => {
   it("只取当地今天的流水，按时间升序；昨日流水不进", () => {
     const view = todayView(
       records(
-        { kind: "event", ts: 1, source: "ui", time: Date.UTC(2026, 8, 3, 2, 0), category: "运动", value: 30, unit: "分钟" }, // 当地 10:00
-        { kind: "event", ts: 2, source: "ui", time: Date.UTC(2026, 8, 3, 6, 0), category: "餐饮", value: 28, unit: "¥" }, // 当地 14:00
-        { kind: "event", ts: 3, source: "ui", time: Date.UTC(2026, 8, 2, 23, 30), category: "餐饮", value: 46, unit: "¥" }, // UTC 9-2 23:30 = 当地 9-3 07:30，属今天
-        { kind: "event", ts: 4, source: "ui", time: Date.UTC(2026, 8, 2, 10, 0), category: "餐饮", value: 18, unit: "¥" }, // 当地 9-2 18:00，昨天
+        {
+          kind: "event",
+          ts: 1,
+          source: "ui",
+          time: Date.UTC(2026, 8, 3, 2, 0),
+          category: "运动",
+          value: 30,
+          unit: "分钟",
+        }, // 当地 10:00
+        {
+          kind: "event",
+          ts: 2,
+          source: "ui",
+          time: Date.UTC(2026, 8, 3, 6, 0),
+          category: "餐饮",
+          value: 28,
+          unit: "¥",
+        }, // 当地 14:00
+        {
+          kind: "event",
+          ts: 3,
+          source: "ui",
+          time: Date.UTC(2026, 8, 2, 23, 30),
+          category: "餐饮",
+          value: 46,
+          unit: "¥",
+        }, // UTC 9-2 23:30 = 当地 9-3 07:30，属今天
+        {
+          kind: "event",
+          ts: 4,
+          source: "ui",
+          time: Date.UTC(2026, 8, 2, 10, 0),
+          category: "餐饮",
+          value: 18,
+          unit: "¥",
+        }, // 当地 9-2 18:00，昨天
       ),
       NOW,
       TZ,
@@ -62,7 +94,14 @@ describe("todayView", () => {
       records(
         { kind: "plan", ts: NOW - 3600000, source: "agent", planId: "p1", title: "晨跑", scope: "day" },
         { kind: "plan", ts: NOW - 3500000, source: "ui", planId: "p2", title: "读书", scope: "day" },
-        { kind: "checkin", ts: NOW - 3000000, source: "agent", planId: "p1", at: Date.UTC(2026, 8, 3, 1, 0), done: true }, // 当地 9-3 09:00，今天
+        {
+          kind: "checkin",
+          ts: NOW - 3000000,
+          source: "agent",
+          planId: "p1",
+          at: Date.UTC(2026, 8, 3, 1, 0),
+          done: true,
+        }, // 当地 9-3 09:00，今天
         { kind: "checkin", ts: NOW - 2900000, source: "ui", planId: "p2", at: Date.UTC(2026, 8, 2, 5, 0), done: true }, // 当地 9-2 13:00，昨天 → 不算
       ),
       NOW,

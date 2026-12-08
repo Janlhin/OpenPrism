@@ -1,7 +1,7 @@
 // 今天页确定性折叠（D7：面板 = 账本折叠，0 token、0 模型调用）。
 // 时间语义：tzOffsetMinutes = 「UTC 加多少分钟得当地」（如中国 +480；恰为 -new Date().getTimezoneOffset()）。
 
-import type { CheckinRecord, FlowRecord, LedgerAppend, LedgerRecord, PlanRecord } from "./ledger";
+import type { CheckinRecord, FlowRecord, LedgerRecord, PlanRecord } from "./ledger";
 export type { LedgerAppend, LedgerRecord } from "./ledger";
 
 const DAY_MS = 86400000;
@@ -14,7 +14,10 @@ function dayKey(ts: number, tzOffsetMinutes: number): number {
   return Math.floor(localShift(ts, tzOffsetMinutes) / DAY_MS);
 }
 
-function localParts(ts: number, tzOffsetMinutes: number): { year: number; month: number; date: number; weekday: number } {
+function localParts(
+  ts: number,
+  tzOffsetMinutes: number,
+): { year: number; month: number; date: number; weekday: number } {
   const d = new Date(localShift(ts, tzOffsetMinutes));
   return { year: d.getUTCFullYear(), month: d.getUTCMonth(), date: d.getUTCDate(), weekday: d.getUTCDay() };
 }
@@ -91,7 +94,12 @@ function weekKey(ts: number, tzOffsetMinutes: number): number {
 
 /** at 是否落在 scope 的「当前周期」（习惯计划的计数窗口，2026-09-30 习惯化）：
  *  day=同本地日；week=同周一键；month/year=同年月 */
-function inCurrentPeriod(scope: "day" | "week" | "month" | "year", at: number, now: number, tzOffsetMinutes: number): boolean {
+function inCurrentPeriod(
+  scope: "day" | "week" | "month" | "year",
+  at: number,
+  now: number,
+  tzOffsetMinutes: number,
+): boolean {
   switch (scope) {
     case "day":
       return dayKey(at, tzOffsetMinutes) === dayKey(now, tzOffsetMinutes);
@@ -109,7 +117,9 @@ function inCurrentPeriod(scope: "day" | "week" | "month" | "year", at: number, n
 
 /** 习惯计划判定：带配额且周期可续（deadline/ndays 是一次性设计，入口拒绝配额；此处防御性排除）——
  *  类型谓词：命中即 scope ∈ day/week/month/year 且 timesPerPeriod 存在 */
-export function isHabitPlan(plan: PlanRecord): plan is PlanRecord & { timesPerPeriod: number; scope: "day" | "week" | "month" | "year" } {
+export function isHabitPlan(
+  plan: PlanRecord,
+): plan is PlanRecord & { timesPerPeriod: number; scope: "day" | "week" | "month" | "year" } {
   return (
     plan.timesPerPeriod !== undefined &&
     (plan.scope === "day" || plan.scope === "week" || plan.scope === "month" || plan.scope === "year")
@@ -128,7 +138,10 @@ export function habitPeriodCount(
   if (plan.scope === "day") {
     return live.filter(
       (r): r is CheckinRecord =>
-        r.kind === "checkin" && r.done && r.planId === plan.planId && dayKey(r.at, tzOffsetMinutes) === dayKey(now, tzOffsetMinutes),
+        r.kind === "checkin" &&
+        r.done &&
+        r.planId === plan.planId &&
+        dayKey(r.at, tzOffsetMinutes) === dayKey(now, tzOffsetMinutes),
     ).length;
   }
   const days = new Set<number>();
@@ -164,7 +177,12 @@ export function planScopeCoversToday(plan: PlanRecord, now: number, tzOffsetMinu
   }
 }
 
-export function todayView(records: LedgerRecord[], now: number, tzOffsetMinutes = 0, options?: { includePlanDetails?: boolean }): TodayView {
+export function todayView(
+  records: LedgerRecord[],
+  now: number,
+  tzOffsetMinutes = 0,
+  options?: { includePlanDetails?: boolean },
+): TodayView {
   const active = records.filter((r) => r.kind !== "void") as Array<FlowRecord | PlanRecord | CheckinRecord>;
   const voidedSeqs = new Set(
     records.filter((r): r is Extract<LedgerRecord, { kind: "void" }> => r.kind === "void").map((r) => r.targetSeq),
@@ -177,7 +195,14 @@ export function todayView(records: LedgerRecord[], now: number, tzOffsetMinutes 
   const flows = live
     .filter((r): r is FlowRecord => r.kind === "event" && isToday(r.time))
     .sort((a, b) => a.time - b.time || a.seq - b.seq)
-    .map(({ seq, time, category, note, value, unit }) => ({ seq, time, category, ...(note !== undefined ? { note } : {}), ...(value !== undefined ? { value } : {}), ...(unit !== undefined ? { unit } : {}) }));
+    .map(({ seq, time, category, note, value, unit }) => ({
+      seq,
+      time,
+      category,
+      ...(note !== undefined ? { note } : {}),
+      ...(value !== undefined ? { value } : {}),
+      ...(unit !== undefined ? { unit } : {}),
+    }));
 
   const checkinsToday = live.filter((r): r is CheckinRecord => r.kind === "checkin" && r.done && isToday(r.at));
   // doneEver（打过一次就算）+ 存活 done 打卡 seq + 最新完成时刻 + 最近打卡凭据：deadline 型的完成判定/撤销/完成视图排序同源
@@ -199,7 +224,14 @@ export function todayView(records: LedgerRecord[], now: number, tzOffsetMinutes 
   const todayStr = dateString(localParts(now, tzOffsetMinutes));
   // 周期计划"本周期内"是否已有打卡（不含今天）——区分 待做 / 进行中
   const periodHasCheckin = (plan: PlanRecord): boolean =>
-    live.some((r) => r.kind === "checkin" && r.done && r.planId === plan.planId && planScopeCoversToday(plan, r.at, tzOffsetMinutes) && !isToday(r.at));
+    live.some(
+      (r) =>
+        r.kind === "checkin" &&
+        r.done &&
+        r.planId === plan.planId &&
+        planScopeCoversToday(plan, r.at, tzOffsetMinutes) &&
+        !isToday(r.at),
+    );
   const stateOf = (plan: PlanRecord, doneToday: boolean): PlanState => {
     if (plan.scope === "deadline") {
       if (doneEver.has(plan.planId)) return "done";
@@ -213,18 +245,29 @@ export function todayView(records: LedgerRecord[], now: number, tzOffsetMinutes 
   // 列表成员（2026-09-29 B4 全量收编）：覆盖今天的周期计划 + 全部 deadline（含已完成且 due 已过的——
   // 「已完成」视图要看存档；默认视图的防刷屏改由前端按范围切换过滤，数据一次载荷）
   const plans = live
-    .filter((r): r is PlanRecord => r.kind === "plan" && (r.scope === "deadline" || planScopeCoversToday(r, now, tzOffsetMinutes)))
+    .filter(
+      (r): r is PlanRecord =>
+        r.kind === "plan" && (r.scope === "deadline" || planScopeCoversToday(r, now, tzOffsetMinutes)),
+    )
     .map((plan) => {
       const habit = isHabitPlan(plan);
       const todayCheckins = checkinsToday.filter((c) => c.planId === plan.planId);
       const periodCount = habit ? habitPeriodCount(plan, live, now, tzOffsetMinutes) : undefined;
       const quotaMet = habit && (periodCount ?? 0) >= (plan.timesPerPeriod ?? 1);
-      const doneToday = habit ? quotaMet : plan.scope === "deadline" ? doneEver.has(plan.planId) : todayCheckins.length > 0;
+      const doneToday = habit
+        ? quotaMet
+        : plan.scope === "deadline"
+          ? doneEver.has(plan.planId)
+          : todayCheckins.length > 0;
       const last = todayCheckins.sort((a, b) => b.at - a.at)[0];
       const state = habit ? (quotaMet ? "done" : (periodCount ?? 0) > 0 ? "doing" : "todo") : stateOf(plan, doneToday);
       const lastDone = lastDoneAt.get(plan.planId);
       // "今天完成"的确定性口径：习惯=今天有贡献卡；周期型=state done（即今日有卡）；deadline 型=最新完成打卡落在今天
-      const doneTodayFlag = habit ? todayCheckins.length > 0 : plan.scope === "deadline" ? lastDone !== undefined && dayKey(lastDone, tzOffsetMinutes) === todayK : doneToday;
+      const doneTodayFlag = habit
+        ? todayCheckins.length > 0
+        : plan.scope === "deadline"
+          ? lastDone !== undefined && dayKey(lastDone, tzOffsetMinutes) === todayK
+          : doneToday;
       return {
         planId: plan.planId,
         title: plan.title,
@@ -294,7 +337,14 @@ export function todayView(records: LedgerRecord[], now: number, tzOffsetMinutes 
   // Top3（确定性，0 模型；2026-09-30 目标层级下线——goalCard/goalView 整体移除，只剩计划终端）
   const topItems = top3(records, now, tzOffsetMinutes);
 
-  return { date: dateString(localParts(now, tzOffsetMinutes)), flows, plans, totalByCategory, streakDays, top3: topItems };
+  return {
+    date: dateString(localParts(now, tzOffsetMinutes)),
+    flows,
+    plans,
+    totalByCategory,
+    streakDays,
+    top3: topItems,
+  };
 }
 
 // ── 计划/打卡折叠共用（2026-09-30 目标层级下线：goal 树折叠整体移除，历史 goal 行在投影层不可见） ──
@@ -304,7 +354,9 @@ function liveRecords(records: LedgerRecord[]): Array<FlowRecord | PlanRecord | C
   const voided = new Set(
     records.filter((r): r is Extract<LedgerRecord, { kind: "void" }> => r.kind === "void").map((r) => r.targetSeq),
   );
-  return records.filter((r) => r.kind !== "void" && !voided.has(r.seq)) as Array<FlowRecord | PlanRecord | CheckinRecord>;
+  return records.filter((r) => r.kind !== "void" && !voided.has(r.seq)) as Array<
+    FlowRecord | PlanRecord | CheckinRecord
+  >;
 }
 
 /** 存活 done 打卡的 planId 集合（doneEver 语义：打过一次就算）——top3 共用 */
@@ -361,7 +413,8 @@ export function top3(records: LedgerRecord[], now: number, tzOffsetMinutes: numb
     // 习惯计划：本期配额未达 → 进"今天"桶并带进度；已达 → 不进（2026-09-30 习惯化）
     if (isHabitPlan(r)) {
       const count = habitPeriodCount(r, live, now, tzOffsetMinutes);
-      if (count < (r.timesPerPeriod ?? 1)) todayItems.push({ ...itemFor(r, "today"), progress: `${count}/${r.timesPerPeriod}` });
+      if (count < (r.timesPerPeriod ?? 1))
+        todayItems.push({ ...itemFor(r, "today"), progress: `${count}/${r.timesPerPeriod}` });
       continue;
     }
     if (planScopeCoversToday(r, now, tzOffsetMinutes) && !doneToday.has(r.planId)) todayItems.push(itemFor(r, "today"));
@@ -376,9 +429,7 @@ function activeFlows(records: LedgerRecord[]): FlowRecord[] {
   const voided = new Set(
     records.filter((r): r is Extract<LedgerRecord, { kind: "void" }> => r.kind === "void").map((r) => r.targetSeq),
   );
-  return records.filter(
-    (r): r is FlowRecord => r.kind === "event" && !voided.has(r.seq),
-  );
+  return records.filter((r): r is FlowRecord => r.kind === "event" && !voided.has(r.seq));
 }
 
 function localDayStart(now: number, tz: number): number {
@@ -441,7 +492,9 @@ export function categoryView(
     start = Date.UTC(p.year, 0, 1) - tz * 60000;
   }
 
-  const inPeriod = activeFlows(records).filter((f) => f.category === category && f.time >= start && f.time < now + DAY_MS);
+  const inPeriod = activeFlows(records).filter(
+    (f) => f.category === category && f.time >= start && f.time < now + DAY_MS,
+  );
   const count = inPeriod.length;
   const total = inPeriod.reduce((sum, f) => sum + (f.value ?? 0), 0);
 
@@ -458,7 +511,9 @@ export function categoryView(
     .sort((a, b) => b.time - a.time || b.seq - a.seq)
     .slice(0, 200)
     .map(({ seq, time, category: c, note, value, unit }) => ({
-      seq, time, category: c,
+      seq,
+      time,
+      category: c,
       ...(note !== undefined ? { note } : {}),
       ...(value !== undefined ? { value } : {}),
       ...(unit !== undefined ? { unit } : {}),
@@ -477,8 +532,13 @@ export function categoryView(
     }
     return start - DAY_MS; // today → 昨天
   })();
-  const lastPeriodFlows = activeFlows(records).filter((f) => f.category === category && f.time >= lastStart && f.time < start);
-  const lastPeriod = { count: lastPeriodFlows.length, total: lastPeriodFlows.reduce((sum, f) => sum + (f.value ?? 0), 0) };
+  const lastPeriodFlows = activeFlows(records).filter(
+    (f) => f.category === category && f.time >= lastStart && f.time < start,
+  );
+  const lastPeriod = {
+    count: lastPeriodFlows.length,
+    total: lastPeriodFlows.reduce((sum, f) => sum + (f.value ?? 0), 0),
+  };
 
   return { period, category, count, total, daily, flows, lastPeriod };
 }
@@ -530,10 +590,14 @@ export function progressView(records: LedgerRecord[], now: number, tzOffsetMinut
   }
 
   // 完成率：覆盖今天的活跃计划 + 今天 done 打卡
-  const voided = new Set(records.filter((r) => r.kind === "void").map((r) => (r as Extract<LedgerRecord, { kind: "void" }>).targetSeq));
+  const voided = new Set(
+    records.filter((r) => r.kind === "void").map((r) => (r as Extract<LedgerRecord, { kind: "void" }>).targetSeq),
+  );
   const live = records.filter((r) => r.kind !== "void" && !voided.has(r.seq));
   const plans = live.filter((r): r is PlanRecord => r.kind === "plan" && planScopeCoversToday(r, now, tz));
-  const checkins = live.filter((r): r is CheckinRecord => r.kind === "checkin" && r.done && dayKey(r.at, tz) === todayK);
+  const checkins = live.filter(
+    (r): r is CheckinRecord => r.kind === "checkin" && r.done && dayKey(r.at, tz) === todayK,
+  );
   const done = plans.filter((p) => checkins.some((c) => c.planId === p.planId)).length;
   const completion = { done, total: plans.length, rate: plans.length === 0 ? 0 : done / plans.length };
 
@@ -542,12 +606,16 @@ export function progressView(records: LedgerRecord[], now: number, tzOffsetMinut
   const lastWeekStartTs = weekStartTs - 7 * DAY_MS;
   const thisWeekFlows = flows.filter((f) => f.time >= weekStartTs);
   const categories = new Set(thisWeekFlows.map((f) => f.category));
-  const weekOverWeek = [...categories].map((category) => {
-    const thisWeek = thisWeekFlows.filter((f) => f.category === category).length;
-    const lastWeek = flows.filter((f) => f.category === category && f.time >= lastWeekStartTs && f.time < weekStartTs).length;
-    const deltaPct = lastWeek === 0 ? null : Math.round(((thisWeek - lastWeek) / lastWeek) * 100);
-    return { category, thisWeek, lastWeek, deltaPct };
-  }).sort((a, b) => b.thisWeek - a.thisWeek);
+  const weekOverWeek = [...categories]
+    .map((category) => {
+      const thisWeek = thisWeekFlows.filter((f) => f.category === category).length;
+      const lastWeek = flows.filter(
+        (f) => f.category === category && f.time >= lastWeekStartTs && f.time < weekStartTs,
+      ).length;
+      const deltaPct = lastWeek === 0 ? null : Math.round(((thisWeek - lastWeek) / lastWeek) * 100);
+      return { category, thisWeek, lastWeek, deltaPct };
+    })
+    .sort((a, b) => b.thisWeek - a.thisWeek);
 
   // 近 14 天趋势
   const trend14: { date: string; count: number }[] = [];
@@ -601,12 +669,18 @@ export function progressView(records: LedgerRecord[], now: number, tzOffsetMinut
       ["night", "深夜 23—5 点", hourBuckets.night],
     ] as const;
     const top = entries.reduce((a, b) => (b[2] > a[2] ? b : a));
-    if (top[2] / bucketTotal >= 0.5) insights.push(`你的记录 ${Math.round((top[2] / bucketTotal) * 100)}% 发生在${top[1]}——留意这个时段是不是你的黄金时间`);
+    if (top[2] / bucketTotal >= 0.5)
+      insights.push(
+        `你的记录 ${Math.round((top[2] / bucketTotal) * 100)}% 发生在${top[1]}——留意这个时段是不是你的黄金时间`,
+      );
   }
-  if (topCategory !== null && topCategory.count >= 5) insights.push(`「${topCategory.category}」是你记录最多的分类（${topCategory.count} 笔）`);
+  if (topCategory !== null && topCategory.count >= 5)
+    insights.push(`「${topCategory.category}」是你记录最多的分类（${topCategory.count} 笔）`);
   if (voidedFlows >= 5) insights.push(`你更正过 ${voidedFlows} 笔记录——犯错正常，账本都留了痕`);
-  if (bestStreak > streakDays && streakDays >= 1) insights.push(`当前连续 ${streakDays} 天，历史最长 ${bestStreak} 天——再坚持 ${bestStreak - streakDays} 天追平纪录`);
-  else if (bestStreak > 0 && streakDays === bestStreak && streakDays >= 2) insights.push(`当前连续 ${streakDays} 天，已追平历史最长纪录`);
+  if (bestStreak > streakDays && streakDays >= 1)
+    insights.push(`当前连续 ${streakDays} 天，历史最长 ${bestStreak} 天——再坚持 ${bestStreak - streakDays} 天追平纪录`);
+  else if (bestStreak > 0 && streakDays === bestStreak && streakDays >= 2)
+    insights.push(`当前连续 ${streakDays} 天，已追平历史最长纪录`);
   // 周均对照只比完整周：[7] 是进行中的本周（前半周必然偏低），[6] 才是上一个完整周
   const lastWeek = weeklyDone8w[6]!.done;
   const prior = weeklyDone8w.slice(0, 6);
@@ -615,8 +689,20 @@ export function progressView(records: LedgerRecord[], now: number, tzOffsetMinut
     const priorAvg = priorDone / prior.length;
     const deltaPct = Math.round(((lastWeek - priorAvg) / priorAvg) * 100);
     if (deltaPct >= 20) insights.push(`上周完成打卡 ${lastWeek} 次，比前 6 周均值高 ${deltaPct}%——节奏在变好`);
-    else if (deltaPct <= -20) insights.push(`上周完成打卡 ${lastWeek} 次，比前 6 周均值低 ${Math.abs(deltaPct)}%——承诺可能超过精力了`);
+    else if (deltaPct <= -20)
+      insights.push(`上周完成打卡 ${lastWeek} 次，比前 6 周均值低 ${Math.abs(deltaPct)}%——承诺可能超过精力了`);
   }
 
-  return { streakDays, completion, weekOverWeek, trend14, bestStreak, weeklyDone8w, hourBuckets, topCategory, voidedFlows, insights };
+  return {
+    streakDays,
+    completion,
+    weekOverWeek,
+    trend14,
+    bestStreak,
+    weeklyDone8w,
+    hourBuckets,
+    topCategory,
+    voidedFlows,
+    insights,
+  };
 }

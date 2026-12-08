@@ -50,7 +50,10 @@ function depsOf(log: InMemorySessionLog, script: MockScriptStep[], contextWindow
 
 async function seedConversation(log: InMemorySessionLog): Promise<void> {
   await log.append({ type: "user/message", channel: "followup", message: user("第一个问题") });
-  await log.append({ type: "assistant/message", message: { role: "assistant", content: [{ type: "text", text: "第一个回答" }] } });
+  await log.append({
+    type: "assistant/message",
+    message: { role: "assistant", content: [{ type: "text", text: "第一个回答" }] },
+  });
   await log.append({ type: "user/message", channel: "followup", message: user("第二个问题") });
 }
 
@@ -66,9 +69,15 @@ describe("启发式计量", () => {
   });
 
   it("图片按单图固定视觉开销计（与 base64 长度无关）；文本附件按正文长度计", () => {
-    const image: UserMessage = { role: "user", content: [{ type: "image", mediaType: "image/webp", data: "A".repeat(400_000) }] };
+    const image: UserMessage = {
+      role: "user",
+      content: [{ type: "image", mediaType: "image/webp", data: "A".repeat(400_000) }],
+    };
     expect(heuristicMessageTokens(image)).toBe(4 + 4 + IMAGE_HEURISTIC_TOKENS);
-    const file: UserMessage = { role: "user", content: [{ type: "file", name: "a.txt", mediaType: "text/plain", text: "abcd" }] };
+    const file: UserMessage = {
+      role: "user",
+      content: [{ type: "file", name: "a.txt", mediaType: "text/plain", text: "abcd" }],
+    };
     expect(heuristicMessageTokens(file)).toBe(4 + 4 + 1);
   });
 });
@@ -127,7 +136,10 @@ describe("compactConversation", () => {
     const log = new InMemorySessionLog(() => 0);
     await seedConversation(log);
     const deps = depsOf(log, [{ kind: "text", text: "# 摘要\n聊了两个问题" }]);
-    const result = await compactConversation(deps, { force: true, retainTokens: heuristicMessageTokens(user("第二个问题")) });
+    const result = await compactConversation(deps, {
+      force: true,
+      retainTokens: heuristicMessageTokens(user("第二个问题")),
+    });
     expect(result.changed).toBe(true);
     expect(result.generation).toBe(1);
     const summaryEvent = log.readAll().find((event) => event.type === "compaction/summary");
@@ -182,7 +194,10 @@ describe("摘要指令可配置（2026-10-19 压缩摘要指令适配个人助�
       tools: [],
       config: { ...DEFAULT_COMPACTION, contextWindow: 10, summaryInstruction: "自定义压缩指令" },
     };
-    const result = await compactConversation(deps, { force: true, retainTokens: heuristicMessageTokens(user("第二个问题")) });
+    const result = await compactConversation(deps, {
+      force: true,
+      retainTokens: heuristicMessageTokens(user("第二个问题")),
+    });
     expect(result.changed).toBe(true);
     const instruction = mock.requests[0]!.messages.at(-1)!;
     const block = (instruction.content as { type: string; text?: string }[])[0]!;
@@ -248,7 +263,10 @@ describe("agent 集成：压力与溢出", () => {
     const log = new InMemorySessionLog(() => 0);
     const mock = createMockLlmAdapter([
       { kind: "text", text: "一" }, // turn1 正常
-      { kind: "failure", failure: llmFailure("CONTEXT_WINDOW_EXCEEDED", "maximum context length exceeded", { status: 400 }) },
+      {
+        kind: "failure",
+        failure: llmFailure("CONTEXT_WINDOW_EXCEEDED", "maximum context length exceeded", { status: 400 }),
+      },
       { kind: "text", text: "概要" }, // 压缩摘要请求
       { kind: "text", text: "好了" }, // 溢出重试
     ]);
@@ -308,7 +326,10 @@ describe("agent 集成：压力与溢出", () => {
 
   it("手动 compact 要求 idle", async () => {
     const log = new InMemorySessionLog(() => 0);
-    const mock = createMockLlmAdapter([{ kind: "text", text: "一" }, { kind: "text", text: "# 摘要" }]);
+    const mock = createMockLlmAdapter([
+      { kind: "text", text: "一" },
+      { kind: "text", text: "# 摘要" },
+    ]);
     const agent = createAgent({
       env: fakeEnv(),
       sessionLog: log,
@@ -330,9 +351,23 @@ describe("agent 集成：压力与溢出", () => {
 describe("requestCompact 回合间隙执行（2026-10-19 手动压缩入口）", () => {
   /** 长 seed：消息量大到手动压缩（retain = 0.16×400 = 64 token）有可选区间、又小到回合内不过阈（阈值 320） */
   const seedLong = async (log: InMemorySessionLog): Promise<void> => {
-    await log.append({ type: "user/message", channel: "followup", message: user("这是一段足够长的第一回合用户消息，用来撑起手动压缩需要遮蔽的历史区间。") });
-    await log.append({ type: "assistant/message", message: { role: "assistant", content: [{ type: "text", text: "这是一段足够长的第一回合助手回复，同样用来撑起遮蔽区间的另一半。" }] } });
-    await log.append({ type: "user/message", channel: "followup", message: user("这是一段足够长的第二回合用户消息，继续补充历史区间的体量。") });
+    await log.append({
+      type: "user/message",
+      channel: "followup",
+      message: user("这是一段足够长的第一回合用户消息，用来撑起手动压缩需要遮蔽的历史区间。"),
+    });
+    await log.append({
+      type: "assistant/message",
+      message: {
+        role: "assistant",
+        content: [{ type: "text", text: "这是一段足够长的第一回合助手回复，同样用来撑起遮蔽区间的另一半。" }],
+      },
+    });
+    await log.append({
+      type: "user/message",
+      channel: "followup",
+      message: user("这是一段足够长的第二回合用户消息，继续补充历史区间的体量。"),
+    });
   };
   const compactToolOf = (agentRef: { current: ReturnType<typeof createAgent> | undefined }): ToolDefinition => ({
     name: "compact",
@@ -423,10 +458,13 @@ describe("requestCompact 回合间隙执行（2026-10-19 手动压缩入口）",
 
 describe("历史日期锚（2026-11-09 时效可见性）", () => {
   it("每条用户消息正文首块前缀当日锚行；助手消息不打标；不传 tz 与现状逐字节一致", async () => {
-    let nowTs = Date.UTC(2026, 10, 9, 2, 0); // 2026-11-09 02:00 UTC = 北京 10:00 周一
+    const nowTs = Date.UTC(2026, 10, 9, 2, 0); // 2026-11-09 02:00 UTC = 北京 10:00 周一
     const log = new InMemorySessionLog(() => nowTs);
     await log.append({ type: "user/message", channel: "followup", message: user("早上好") });
-    await log.append({ type: "assistant/message", message: { role: "assistant", content: [{ type: "text", text: "早" }] } });
+    await log.append({
+      type: "assistant/message",
+      message: { role: "assistant", content: [{ type: "text", text: "早" }] },
+    });
     const messages = deriveMessages(log.readAll(), DEFAULT_PRUNE, 480);
     expect(messages[0]).toEqual({ role: "user", content: [{ type: "text", text: "〔2026-11-09 周一〕\n早上好" }] });
     expect(messages[1]).toEqual({ role: "assistant", content: [{ type: "text", text: "早" }] });
@@ -456,7 +494,10 @@ describe("历史日期锚（2026-11-09 时效可见性）", () => {
     await log.append({
       type: "user/message",
       channel: "followup",
-      message: { role: "user", content: [{ type: "file", name: "b.md", mediaType: "text/markdown", text: "只有附件" }] },
+      message: {
+        role: "user",
+        content: [{ type: "file", name: "b.md", mediaType: "text/markdown", text: "只有附件" }],
+      },
     });
     const messages = deriveMessages(log.readAll(), DEFAULT_PRUNE, 480);
     expect(messages[0]).toEqual({
@@ -478,7 +519,10 @@ describe("历史日期锚（2026-11-09 时效可见性）", () => {
   it("AgentConfig.dateAnchorTz 每回合现读：两回合跨日 → wire 用户消息锚随钟面换日", async () => {
     let nowTs = Date.UTC(2026, 10, 9, 2, 0);
     const log = new InMemorySessionLog(() => nowTs);
-    const mock = createMockLlmAdapter([{ kind: "text", text: "好" }, { kind: "text", text: "好" }]);
+    const mock = createMockLlmAdapter([
+      { kind: "text", text: "好" },
+      { kind: "text", text: "好" },
+    ]);
     const agent = createAgent({
       env: fakeEnv(),
       sessionLog: log,

@@ -84,12 +84,16 @@ export interface SkillSource {
   subdir?: string;
 }
 
-const SUPPORTED_HINT = "支持四类来源：GitHub 仓库/tree/blob 指向 SKILL.md 的链接、skills.sh 技能页链接、zip/tar.gz 归档直链、单个 SKILL.md 直链";
+const SUPPORTED_HINT =
+  "支持四类来源：GitHub 仓库/tree/blob 指向 SKILL.md 的链接、skills.sh 技能页链接、zip/tar.gz 归档直链、单个 SKILL.md 直链";
 
 /** GitHub URL 里的 owner/repo/ref/subdir 拆解（parseSkillSource 与 fetchSkillPackage 共用） */
 export function githubParts(url: string): { owner: string; repo: string; ref: string; subdir: string } {
   const parsed = new URL(url);
-  const segments = parsed.pathname.replace(/^\/+|\/+$/g, "").split("/").filter((s) => s !== "");
+  const segments = parsed.pathname
+    .replace(/^\/+|\/+$/g, "")
+    .split("/")
+    .filter((s) => s !== "");
   const owner = segments[0] ?? "";
   const repo = (segments[1] ?? "").replace(/\.git$/, "");
   if (owner === "" || repo === "") throw new Error(`GitHub 链接需要 owner/repo 形态：${url}`);
@@ -116,18 +120,25 @@ export function githubParts(url: string): { owner: string; repo: string; ref: st
 export function parseSkillSource(input: string): SkillSource {
   const trimmed = input.trim();
   if (!/^https?:\/\//.test(trimmed)) {
-    throw new Error(`来源需要完整 http(s) 链接（收到「${trimmed}」）。${SUPPORTED_HINT}；形如 owner/slug 的简写请补全为完整链接`);
+    throw new Error(
+      `来源需要完整 http(s) 链接（收到「${trimmed}」）。${SUPPORTED_HINT}；形如 owner/slug 的简写请补全为完整链接`,
+    );
   }
   const parsed = new URL(trimmed);
   const host = parsed.host.replace(/^www\./, "");
   const pathname = parsed.pathname.replace(/\/+$/, "");
-  const segments = pathname.replace(/^\/+/, "").split("/").filter((s) => s !== "");
+  const segments = pathname
+    .replace(/^\/+/, "")
+    .split("/")
+    .filter((s) => s !== "");
 
   if (host === "github.com") {
     if (segments.length < 2) throw new Error(`GitHub 链接需要 owner/repo 形态：${trimmed}`);
     const rest = segments.slice(2);
     if (rest.length > 0 && rest[0] !== "tree" && rest[0] !== "blob") {
-      throw new Error(`GitHub 链接只认仓库根 / tree 子目录 / blob SKILL.md 三种形态（收到 /${rest.join("/")}）。${SUPPORTED_HINT}`);
+      throw new Error(
+        `GitHub 链接只认仓库根 / tree 子目录 / blob SKILL.md 三种形态（收到 /${rest.join("/")}）。${SUPPORTED_HINT}`,
+      );
     }
     if (rest[0] === "blob" && !rest.slice(2).join("/").endsWith("SKILL.md")) {
       throw new Error(`GitHub blob 链接需指向 SKILL.md（收到 /${rest.slice(2).join("/")}）；子目录请改用 tree 链接`);
@@ -308,7 +319,10 @@ export interface FetchPackageOpts {
 }
 
 function urlFileName(url: string, fallback: string): string {
-  const segment = new URL(url).pathname.split("/").filter((s) => s !== "").pop();
+  const segment = new URL(url).pathname
+    .split("/")
+    .filter((s) => s !== "")
+    .pop();
   return segment !== undefined && segment !== "" ? segment : fallback;
 }
 
@@ -327,7 +341,10 @@ export async function fetchSkillPackage(
   } else if (source.kind === "skills-sh") {
     // skills.sh 的 API 需要 Vercel OIDC token（匿名不可用）——slug 只用于后续根匹配，
     // 字节一律从 GitHub 匿名 zipball 拿（skills.sh 页面本身就是 owner/repo/slug 三段）
-    const segments = new URL(source.url).pathname.replace(/^\/+|\/+$/g, "").split("/").filter((s) => s !== "");
+    const segments = new URL(source.url).pathname
+      .replace(/^\/+|\/+$/g, "")
+      .split("/")
+      .filter((s) => s !== "");
     const owner = segments[0] ?? "";
     const repo = segments[1] ?? "";
     if (owner === "" || repo === "") throw new Error(`skills.sh 链接需 owner/repo/slug 三段：${source.url}`);
@@ -345,11 +362,9 @@ export async function fetchSkillPackage(
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   if (typeof timer.unref === "function") timer.unref();
   const timeoutPromise = new Promise<never>((_, reject) => {
-    controller.signal.addEventListener(
-      "abort",
-      () => reject(new Error(`下载技能包超时（${timeoutMs}ms）：${url}`)),
-      { once: true },
-    );
+    controller.signal.addEventListener("abort", () => reject(new Error(`下载技能包超时（${timeoutMs}ms）：${url}`)), {
+      once: true,
+    });
   });
   try {
     const response = await Promise.race([
@@ -400,7 +415,10 @@ function readRoots(files: Map<string, Buffer>): SkillRootCandidate[] {
   return roots;
 }
 
-export function prepareSkillFiles(files: Map<string, Buffer>, hint?: { subdir?: string; slugHint?: string }): PreparedSkill {
+export function prepareSkillFiles(
+  files: Map<string, Buffer>,
+  hint?: { subdir?: string; slugHint?: string },
+): PreparedSkill {
   const roots = readRoots(files);
   if (roots.length === 0) {
     throw new Error("包里没有 SKILL.md：技能包需要根目录（或任一子目录树下）存在 SKILL.md");

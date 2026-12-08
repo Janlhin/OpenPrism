@@ -108,11 +108,15 @@ export function buildExportMarkdown(input: ExportInput & { tzOffsetMinutes: numb
   const tzLabel = `UTC${tz >= 0 ? "+" : ""}${tz / 60}`;
   out.push(`# OpenPrism 数据导出`);
   out.push("");
-  out.push(`导出时间：${now.full}（${tzLabel}）。生活记录按日分组（当前真相，已作废记录与修订旧版本不在此版，JSON 全量备份含全部历史）；对话收录你与助手的发言文本。`);
+  out.push(
+    `导出时间：${now.full}（${tzLabel}）。生活记录按日分组（当前真相，已作废记录与修订旧版本不在此版，JSON 全量备份含全部历史）；对话收录你与助手的发言文本。`,
+  );
   out.push("");
 
   // ── 生活记录（active 口径）：plan/checkin/event 各自的时刻归日 ──
-  const voided = new Set(input.ledger.filter((r) => r.kind === "void").map((r) => (r as { targetSeq: number }).targetSeq));
+  const voided = new Set(
+    input.ledger.filter((r) => r.kind === "void").map((r) => (r as { targetSeq: number }).targetSeq),
+  );
   const active = input.ledger.filter((r) => r.kind !== "void" && !voided.has(r.seq));
   // 打卡行引用的计划可能已被作废/修订——标题从全部历史计划里取（含旧版本），只作显示，不影响"建计划"行只出最新版
   const planTitle = new Map<string, string>();
@@ -155,10 +159,15 @@ export function buildExportMarkdown(input: ExportInput & { tzOffsetMinutes: numb
     out.push("");
     for (const c of convs) {
       const created = localParts(c.createdTs, tz);
-      out.push(`### ${c.title || "（未命名会话）"}（创建于 ${created.full}${c.agentId !== undefined ? ` · 伙伴 ${c.agentId}` : ""}）`);
+      out.push(
+        `### ${c.title || "（未命名会话）"}（创建于 ${created.full}${c.agentId !== undefined ? ` · 伙伴 ${c.agentId}` : ""}）`,
+      );
       out.push("");
       const messages = c.events
-        .filter((e): e is Extract<SessionEvent, { type: "user/message" | "assistant/message" }> => e.type === "user/message" || e.type === "assistant/message")
+        .filter(
+          (e): e is Extract<SessionEvent, { type: "user/message" | "assistant/message" }> =>
+            e.type === "user/message" || e.type === "assistant/message",
+        )
         .sort((a, b) => a.seq - b.seq);
       if (messages.length === 0) {
         out.push(`（无消息记录）`);
@@ -167,7 +176,10 @@ export function buildExportMarkdown(input: ExportInput & { tzOffsetMinutes: numb
       }
       for (const m of messages) {
         const role = m.type === "user/message" ? "用户" : "助手";
-        const text = (m.message.content as ContentBlockLike[]).map(blockText).filter((t) => t !== "").join("\n");
+        const text = (m.message.content as ContentBlockLike[])
+          .map(blockText)
+          .filter((t) => t !== "")
+          .join("\n");
         out.push(`**${role}** · ${m.ts !== undefined ? localParts(m.ts, tz).hhmm : ""}`);
         out.push(text === "" ? "（无文本内容）" : text);
         out.push("");

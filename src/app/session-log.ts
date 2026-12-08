@@ -23,7 +23,9 @@ export class SqliteSessionLog implements SessionLog {
   /** 打开（或创建）一份会话日志；seq 从库里的最后一条续排 */
   static open(db: DatabaseSync, key: string, now: () => number = Date.now): SqliteSessionLog {
     const log = new SqliteSessionLog(db, key, now);
-    const rows = db.prepare("SELECT event_json FROM conversation_events WHERE cid = ? ORDER BY seq").all(key) as unknown as {
+    const rows = db
+      .prepare("SELECT event_json FROM conversation_events WHERE cid = ? ORDER BY seq")
+      .all(key) as unknown as {
       event_json: string;
     }[];
     for (const row of rows) {
@@ -39,9 +41,7 @@ export class SqliteSessionLog implements SessionLog {
     this.extractImages(event);
     this.events.push(event);
     this.db
-      .prepare(
-        "INSERT INTO conversation_events (cid, seq, type, ts, role, event_json) VALUES (?, ?, ?, ?, ?, ?)",
-      )
+      .prepare("INSERT INTO conversation_events (cid, seq, type, ts, role, event_json) VALUES (?, ?, ?, ?, ?, ?)")
       .run(
         this.key,
         event.seq,

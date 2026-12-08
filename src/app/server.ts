@@ -31,17 +31,24 @@ import type { PlanRecord } from "./ledger";
 import { buildExportJson, buildExportMarkdown, type ExportConversation } from "./export";
 import { ModelNotConfiguredError, ModelNotMultimodalError, type ConversationStore } from "./conversations";
 import { parseAttachments } from "./attachments";
-import { faceOf, readUserTz, updateUserFace, updateUserTz, validateTzOffsetMinutes, type UserRecord } from "./auth";
+import { faceOf, readUserTz, updateUserFace, updateUserTz, type UserRecord } from "./auth";
 import type { AgentStore, AgentBinding } from "./agents";
 import type { SkillStore } from "./skills";
 import { safeRelPath } from "./skills";
-import type { SkillFilesIO, } from "./skillpkg";
+import type { SkillFilesIO } from "./skillpkg";
 import { removePackageFiles } from "./skillpkg";
 import type { SkillInstaller } from "./skillinstall";
 import type { DockerClient } from "./skilldocker";
 import Busboy from "busboy";
 import type { McpRegistry } from "./mcp";
-import { MEMORY_KINDS, MEMORY_STATUSES, type MemoryItem, type MemoryKind, type MemoryStatus, type MemoryStore } from "./memory";
+import {
+  MEMORY_KINDS,
+  MEMORY_STATUSES,
+  type MemoryItem,
+  type MemoryKind,
+  type MemoryStatus,
+  type MemoryStore,
+} from "./memory";
 import type { MemoryExtractor } from "./memory-extract";
 import { forgetTopic, listUnpromotedTopics, promoteTopicManually, restoreTopic } from "./memory-topics";
 import type { WechatBridge } from "./wechat-bridge";
@@ -234,7 +241,12 @@ function cacheControlFor(pathName: string, file: string): string {
   return "public, max-age=604800";
 }
 
-async function serveStatic(deps: ServerDeps, req: IncomingMessage, res: ServerResponse, pathName: string): Promise<boolean> {
+async function serveStatic(
+  deps: ServerDeps,
+  req: IncomingMessage,
+  res: ServerResponse,
+  pathName: string,
+): Promise<boolean> {
   if (!deps.staticDir) return false;
   const rel = pathName === "/" ? "index.html" : pathName.slice(1);
   const file = resolve(deps.staticDir, rel);
@@ -286,7 +298,10 @@ async function defaultModelTester(deps: ServerDeps, uid: string, config: ModelCo
       { signal: guard.signal },
     );
   } catch (error) {
-    if (guard.timedOut()) throw new Error(`连接超时（${Math.round((deps.modelTestTimeoutMs ?? MODEL_TEST_TIMEOUT_MS) / 1000)}s 无响应）`);
+    if (guard.timedOut())
+      throw new Error(`连接超时（${Math.round((deps.modelTestTimeoutMs ?? MODEL_TEST_TIMEOUT_MS) / 1000)}s 无响应）`, {
+        cause: error,
+      });
     throw error;
   } finally {
     guard.cleanup();
@@ -302,7 +317,10 @@ function setSecurityHeaders(res: ServerResponse): void {
 /** 认证限速：每 IP+用户名 60s 窗口 10 次（内存态，单进程自部署/小公网够用） */
 class AuthRateLimiter {
   private hits = new Map<string, { count: number; resetAt: number }>();
-  constructor(private limit = 10, private windowMs = 60_000) {}
+  constructor(
+    private limit = 10,
+    private windowMs = 60_000,
+  ) {}
   take(key: string, now: number): boolean {
     const entry = this.hits.get(key);
     if (!entry || now >= entry.resetAt) {
@@ -325,7 +343,12 @@ export function createAppServer(deps: ServerDeps): Server {
   });
 }
 
-async function handle(deps: ServerDeps, req: IncomingMessage, res: ServerResponse, limiter: AuthRateLimiter): Promise<void> {
+async function handle(
+  deps: ServerDeps,
+  req: IncomingMessage,
+  res: ServerResponse,
+  limiter: AuthRateLimiter,
+): Promise<void> {
   const url = new URL(req.url ?? "/", "http://local");
   const path = url.pathname;
   const method = req.method ?? "GET";
@@ -375,7 +398,11 @@ async function handle(deps: ServerDeps, req: IncomingMessage, res: ServerRespons
     if (password.length < 6) return sendError(res, 400, "password 至少 6 位");
     if (deps.users.has(username)) return sendError(res, 409, "username already taken");
     if (deps.maxUsers !== undefined && deps.users.size >= deps.maxUsers) {
-      return sendError(res, 403, "注册用户已达上限，暂时无法注册新账号。如需体验：可到 GitHub 下载源码本地部署使用（https://github.com/WLH55/OpenPrism ），或联系作者为你开放注册。");
+      return sendError(
+        res,
+        403,
+        "注册用户已达上限，暂时无法注册新账号。如需体验：可到 GitHub 下载源码本地部署使用（https://github.com/WLH55/OpenPrism ），或联系作者为你开放注册。",
+      );
     }
     const uid = deps.env.randomUUID();
     const user: UserRecord = { uid, username, password: await hashPassword(password), createdTs: deps.env.now() };
@@ -418,7 +445,12 @@ async function handle(deps: ServerDeps, req: IncomingMessage, res: ServerRespons
   if (!uid || !user) return sendError(res, 401, "unauthorized");
 
   if (method === "GET" && path === "/api/auth/me") {
-    return sendJson(res, 200, { uid, username: user.username, face: faceOf(user), ...(user.tzOffsetMinutes !== undefined ? { tzOffsetMinutes: user.tzOffsetMinutes } : {}) });
+    return sendJson(res, 200, {
+      uid,
+      username: user.username,
+      face: faceOf(user),
+      ...(user.tzOffsetMinutes !== undefined ? { tzOffsetMinutes: user.tzOffsetMinutes } : {}),
+    });
   }
 
   // 个人资料：形象（头像图片 / emoji / 色盘）+ 档案时区读写；用户名与口令不改。
@@ -437,7 +469,12 @@ async function handle(deps: ServerDeps, req: IncomingMessage, res: ServerRespons
       user.avatar = face.avatar === "" ? undefined : face.avatar;
       user.emoji = face.emoji;
       user.color = face.color;
-      return sendJson(res, 200, { uid, username: user.username, face, ...(user.tzOffsetMinutes !== undefined ? { tzOffsetMinutes: user.tzOffsetMinutes } : {}) });
+      return sendJson(res, 200, {
+        uid,
+        username: user.username,
+        face,
+        ...(user.tzOffsetMinutes !== undefined ? { tzOffsetMinutes: user.tzOffsetMinutes } : {}),
+      });
     } catch (error) {
       return sendError(res, 400, String((error as Error).message));
     }
@@ -451,7 +488,9 @@ async function handle(deps: ServerDeps, req: IncomingMessage, res: ServerRespons
     if (input === null) return null;
     const n = Number(input);
     if (!Number.isInteger(n) || n < (kind === "embedding" ? 1 : 1000)) {
-      throw new Error(kind === "embedding" ? "contextWindow 需为正整数（tokens）" : "contextWindow 需为 ≥1000 的整数（tokens）");
+      throw new Error(
+        kind === "embedding" ? "contextWindow 需为正整数（tokens）" : "contextWindow 需为 ≥1000 的整数（tokens）",
+      );
     }
     return n;
   };
@@ -479,8 +518,18 @@ async function handle(deps: ServerDeps, req: IncomingMessage, res: ServerRespons
     return sendJson(res, 200, { activeId: activeModelId(deps.db, uid), providers: listModelProviders(deps.db, uid) });
   }
   if (path === "/api/models" && method === "POST") {
-    const body = (await readBody(req)) as { baseURL?: string; apiKey?: string; model?: string; contextWindow?: unknown; platform?: string; kind?: unknown; multimodal?: unknown };
-    const baseURL = String(body.baseURL ?? "").trim().replace(/\/+$/, "");
+    const body = (await readBody(req)) as {
+      baseURL?: string;
+      apiKey?: string;
+      model?: string;
+      contextWindow?: unknown;
+      platform?: string;
+      kind?: unknown;
+      multimodal?: unknown;
+    };
+    const baseURL = String(body.baseURL ?? "")
+      .trim()
+      .replace(/\/+$/, "");
     const model = String(body.model ?? "").trim();
     try {
       validateBaseURL(baseURL);
@@ -506,9 +555,17 @@ async function handle(deps: ServerDeps, req: IncomingMessage, res: ServerRespons
   }
   // 表单草稿连接测试（2026-10-01）：填一半就能测，不落库；Key 留空且在编辑已有行时沿用已存 Key
   if (path === "/api/models/test" && method === "POST") {
-    const body = (await readBody(req)) as { baseURL?: string; apiKey?: string; model?: string; kind?: unknown; editingId?: string };
+    const body = (await readBody(req)) as {
+      baseURL?: string;
+      apiKey?: string;
+      model?: string;
+      kind?: unknown;
+      editingId?: string;
+    };
     try {
-      const baseURL = String(body.baseURL ?? "").trim().replace(/\/+$/, "");
+      const baseURL = String(body.baseURL ?? "")
+        .trim()
+        .replace(/\/+$/, "");
       validateBaseURL(baseURL);
       const model = String(body.model ?? "").trim();
       if (model === "") throw new Error("model 必填");
@@ -536,8 +593,22 @@ async function handle(deps: ServerDeps, req: IncomingMessage, res: ServerRespons
     const sub = modelsMatch[2] ?? "";
     try {
       if (sub === "" && method === "PUT") {
-        const body = (await readBody(req)) as { baseURL?: string; apiKey?: string; model?: string; contextWindow?: unknown; kind?: unknown; multimodal?: unknown };
-        const patch: { baseURL?: string; model?: string; contextWindow?: number | null; keyEnc?: string; kind?: "chat" | "embedding"; multimodal?: boolean } = {};
+        const body = (await readBody(req)) as {
+          baseURL?: string;
+          apiKey?: string;
+          model?: string;
+          contextWindow?: unknown;
+          kind?: unknown;
+          multimodal?: unknown;
+        };
+        const patch: {
+          baseURL?: string;
+          model?: string;
+          contextWindow?: number | null;
+          keyEnc?: string;
+          kind?: "chat" | "embedding";
+          multimodal?: boolean;
+        } = {};
         if (body.baseURL !== undefined) {
           const baseURL = String(body.baseURL).trim().replace(/\/+$/, "");
           validateBaseURL(baseURL);
@@ -553,7 +624,14 @@ async function handle(deps: ServerDeps, req: IncomingMessage, res: ServerRespons
         const effectiveKind = kind ?? existing?.kind ?? "chat";
         const contextWindow = parseContextWindow(body.contextWindow, effectiveKind);
         // 用途切到 chat 时，留在行里的 embedding 小窗口不满足对话压缩下限，须显式改填
-        if (effectiveKind === "chat" && contextWindow === undefined && existing?.contextWindow != null && existing.contextWindow < 1000) {
+        const keptWindow = existing?.contextWindow;
+        if (
+          effectiveKind === "chat" &&
+          contextWindow === undefined &&
+          keptWindow !== null &&
+          keptWindow !== undefined &&
+          keptWindow < 1000
+        ) {
           throw new Error("切换为对话用途时，上下文窗口需 ≥1000（tokens）");
         }
         if (kind !== undefined) patch.kind = kind;
@@ -671,19 +749,25 @@ async function handle(deps: ServerDeps, req: IncomingMessage, res: ServerRespons
     const blobMatch = /^\/blobs\/([0-9a-f]{64})$/.exec(sub);
     if (blobMatch && method === "GET") {
       if (deps.conversations.ownerOf(cid) !== uid) return sendError(res, 404, "会话不存在");
-      const row = deps.db.prepare("SELECT media_type, data FROM conversation_blobs WHERE ref = ?").get(blobMatch[1]!) as
-        | { media_type: string; data: Uint8Array }
-        | undefined;
+      const row = deps.db
+        .prepare("SELECT media_type, data FROM conversation_blobs WHERE ref = ?")
+        .get(blobMatch[1]!) as { media_type: string; data: Uint8Array } | undefined;
       if (!row) return sendError(res, 404, "图片不存在");
       // Content-Type 白名单（评审 m4）：media_type 来自库，写路径已限定四类图片，但迁移/未来写入端失控时不让任意类型出网（全局另有 nosniff）
-      const contentType = /^(image\/(png|jpeg|gif|webp))$/.test(row.media_type) ? row.media_type : "application/octet-stream";
+      const contentType = /^(image\/(png|jpeg|gif|webp))$/.test(row.media_type)
+        ? row.media_type
+        : "application/octet-stream";
       res.writeHead(200, { "Content-Type": contentType, "Cache-Control": "private, max-age=31536000, immutable" });
       res.end(Buffer.from(row.data));
       return;
     }
 
     if (sub === "/messages" && method === "POST") {
-      const body = (await readBody(req, MESSAGE_BODY_LIMIT)) as { text?: unknown; attachments?: unknown; thinking?: unknown };
+      const body = (await readBody(req, MESSAGE_BODY_LIMIT)) as {
+        text?: unknown;
+        attachments?: unknown;
+        thinking?: unknown;
+      };
       const text = String(body.text ?? "").trim();
       let attachments;
       try {
@@ -693,10 +777,17 @@ async function handle(deps: ServerDeps, req: IncomingMessage, res: ServerRespons
       }
       if (text === "" && attachments.length === 0) return sendError(res, 400, "text 或 attachments 必填");
       try {
-        await deps.conversations.send(uid, cid, text, attachments, typeof body.thinking === "boolean" ? { thinking: body.thinking } : {});
+        await deps.conversations.send(
+          uid,
+          cid,
+          text,
+          attachments,
+          typeof body.thinking === "boolean" ? { thinking: body.thinking } : {},
+        );
         return sendJson(res, 202, { ok: true });
       } catch (error) {
-        if (error instanceof ModelNotConfiguredError) return sendError(res, 409, "model_not_configured", "model_not_configured");
+        if (error instanceof ModelNotConfiguredError)
+          return sendError(res, 409, "model_not_configured", "model_not_configured");
         if (error instanceof ModelNotMultimodalError) return sendError(res, 409, error.message, "model_not_multimodal");
         // 归属不符（2026-09-27 越权补齐）按不存在处理，不泄露他人会话存在性
         if (String((error as Error).message).includes("不存在")) return sendError(res, 404, "会话不存在");
@@ -710,7 +801,8 @@ async function handle(deps: ServerDeps, req: IncomingMessage, res: ServerRespons
         await deps.conversations.compactNow(uid, cid);
         return sendJson(res, 200, { ok: true });
       } catch (error) {
-        if (error instanceof ModelNotConfiguredError) return sendError(res, 409, "model_not_configured", "model_not_configured");
+        if (error instanceof ModelNotConfiguredError)
+          return sendError(res, 409, "model_not_configured", "model_not_configured");
         const message = String((error as Error).message ?? error);
         if (message.includes("不存在")) return sendError(res, 404, "会话不存在");
         if (message.includes("稍后再试")) return sendError(res, 409, message);
@@ -727,7 +819,11 @@ async function handle(deps: ServerDeps, req: IncomingMessage, res: ServerRespons
         agent = await deps.conversations.agent(uid, cid);
       } catch (error) {
         if (error instanceof ModelNotConfiguredError) {
-          res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache", Connection: "keep-alive" });
+          res.writeHead(200, {
+            "Content-Type": "text/event-stream",
+            "Cache-Control": "no-cache",
+            Connection: "keep-alive",
+          });
           res.write(`data: ${JSON.stringify({ type: "error", error: "model_not_configured" })}\n\n`);
           res.end();
           return;
@@ -758,7 +854,8 @@ async function handle(deps: ServerDeps, req: IncomingMessage, res: ServerRespons
         await deps.conversations.stop(uid, cid);
         return sendJson(res, 200, { ok: true });
       } catch (error) {
-        if (error instanceof ModelNotConfiguredError) return sendError(res, 409, "model_not_configured", "model_not_configured");
+        if (error instanceof ModelNotConfiguredError)
+          return sendError(res, 409, "model_not_configured", "model_not_configured");
         return sendError(res, 404, String((error as Error).message));
       }
     }
@@ -796,7 +893,11 @@ async function handle(deps: ServerDeps, req: IncomingMessage, res: ServerRespons
     if (sub === "/scene" && method === "PUT") {
       const body = (await readBody(req)) as { scene?: string | null };
       try {
-        const entry = await deps.conversations.setScene(uid, cid, body.scene === null ? null : String(body.scene ?? ""));
+        const entry = await deps.conversations.setScene(
+          uid,
+          cid,
+          body.scene === null ? null : String(body.scene ?? ""),
+        );
         return sendJson(res, 200, entry);
       } catch (error) {
         const message = String((error as Error).message);
@@ -878,7 +979,8 @@ async function handle(deps: ServerDeps, req: IncomingMessage, res: ServerRespons
   }
   if (path === "/api/im/qq/bind-code" && method === "POST") {
     if (!deps.qq) return sendError(res, 404, "qq channel not configured");
-    if (!deps.qq.config().configured) return sendError(res, 409, "QQ 机器人凭证还没填——先在「IM 通道」页填 AppID / AppSecret");
+    if (!deps.qq.config().configured)
+      return sendError(res, 409, "QQ 机器人凭证还没填——先在「IM 通道」页填 AppID / AppSecret");
     try {
       return sendJson(res, 200, deps.qq.bindCode(uid));
     } catch (error) {
@@ -960,7 +1062,10 @@ async function handle(deps: ServerDeps, req: IncomingMessage, res: ServerRespons
     };
     const persona = String(body.persona ?? "");
     if (persona.trim() === "") return sendError(res, 400, "persona 必填（markdown 自由书写）");
-    if (body.modelProviderId && !deps.db.prepare("SELECT 1 FROM model_providers WHERE uid = ? AND id = ?").get(uid, body.modelProviderId)) {
+    if (
+      body.modelProviderId &&
+      !deps.db.prepare("SELECT 1 FROM model_providers WHERE uid = ? AND id = ?").get(uid, body.modelProviderId)
+    ) {
       return sendError(res, 400, `模型 "${body.modelProviderId}" 不存在`);
     }
     try {
@@ -974,7 +1079,9 @@ async function handle(deps: ServerDeps, req: IncomingMessage, res: ServerRespons
           ...(body.color !== undefined ? { color: String(body.color) } : {}),
           ...(body.avatar !== undefined ? { avatar: String(body.avatar) } : {}),
           ...(body.language !== undefined ? { language: String(body.language) } : {}),
-          ...(body.modelProviderId !== undefined ? { modelProviderId: body.modelProviderId === null ? "" : String(body.modelProviderId) } : {}),
+          ...(body.modelProviderId !== undefined
+            ? { modelProviderId: body.modelProviderId === null ? "" : String(body.modelProviderId) }
+            : {}),
         },
       });
       return sendJson(res, 200, entry);
@@ -989,7 +1096,10 @@ async function handle(deps: ServerDeps, req: IncomingMessage, res: ServerRespons
     const wrap = (error: unknown): void => sendError(res, 404, String((error as Error).message));
     try {
       if (sub === "" && method === "GET") {
-        return sendJson(res, 200, { ...(await deps.agents.list(uid)).find((a) => a.id === aid), persona: await deps.agents.persona(uid, aid) });
+        return sendJson(res, 200, {
+          ...(await deps.agents.list(uid)).find((a) => a.id === aid),
+          persona: await deps.agents.persona(uid, aid),
+        });
       }
       if (sub === "" && method === "DELETE") {
         await deps.agents.remove(uid, aid);
@@ -1006,7 +1116,9 @@ async function handle(deps: ServerDeps, req: IncomingMessage, res: ServerRespons
           if (body[key] !== undefined) patch[key] = body[key];
         }
         if (typeof patch.modelProviderId === "string" && patch.modelProviderId !== "") {
-          const hit = deps.db.prepare("SELECT 1 FROM model_providers WHERE uid = ? AND id = ?").get(uid, patch.modelProviderId);
+          const hit = deps.db
+            .prepare("SELECT 1 FROM model_providers WHERE uid = ? AND id = ?")
+            .get(uid, patch.modelProviderId);
           if (!hit) return sendError(res, 400, `模型 "${String(patch.modelProviderId)}" 不存在`);
         }
         try {
@@ -1072,9 +1184,9 @@ async function handle(deps: ServerDeps, req: IncomingMessage, res: ServerRespons
     const sid = decodeURIComponent(artifactMatch[1]!);
     const has = (await deps.skills.list(uid)).some((s) => s.id === sid);
     if (!has) return sendError(res, 404, "技能不存在");
-    const blob = deps.db.prepare("SELECT media_type, data FROM conversation_blobs WHERE ref = ?").get(artifactMatch[2]!) as
-      | { media_type: string; data: Uint8Array }
-      | undefined;
+    const blob = deps.db
+      .prepare("SELECT media_type, data FROM conversation_blobs WHERE ref = ?")
+      .get(artifactMatch[2]!) as { media_type: string; data: Uint8Array } | undefined;
     if (!blob) return sendError(res, 404, "产物不存在");
     res.writeHead(200, {
       "Content-Type": blob.media_type,
@@ -1094,7 +1206,11 @@ async function handle(deps: ServerDeps, req: IncomingMessage, res: ServerRespons
         const row = (await deps.skills.list(uid)).find((s) => s.id === sid);
         if (!row) return sendError(res, 404, "技能不存在");
         if (!deps.skillInstaller) return sendError(res, 503, "技能安装未配置");
-        res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache", Connection: "keep-alive" });
+        res.writeHead(200, {
+          "Content-Type": "text/event-stream",
+          "Cache-Control": "no-cache",
+          Connection: "keep-alive",
+        });
         const send = (data: unknown): void => {
           res.write(`data: ${JSON.stringify(data)}\n\n`);
         };
@@ -1171,11 +1287,15 @@ async function handle(deps: ServerDeps, req: IncomingMessage, res: ServerRespons
     if (method === "GET") return sendJson(res, 200, await deps.mcps.list(uid));
     const body = (await readBody(req)) as { name?: string; url?: string; headers?: Record<string, string> };
     try {
-      return sendJson(res, 200, await deps.mcps.add(uid, {
-        name: String(body.name ?? "").trim() || "MCP",
-        url: String(body.url ?? ""),
-        ...(body.headers ? { headers: body.headers } : {}),
-      }));
+      return sendJson(
+        res,
+        200,
+        await deps.mcps.add(uid, {
+          name: String(body.name ?? "").trim() || "MCP",
+          url: String(body.url ?? ""),
+          ...(body.headers ? { headers: body.headers } : {}),
+        }),
+      );
     } catch (error) {
       return sendError(res, 400, String((error as Error).message));
     }
@@ -1205,7 +1325,10 @@ async function handle(deps: ServerDeps, req: IncomingMessage, res: ServerRespons
     return sendJson(res, 200, {
       counts,
       meta,
-      config: { interestThreshold: deps.memory.effectiveInterestThreshold(uid), embeddingProviderId: meta.embeddingProviderId ?? null },
+      config: {
+        interestThreshold: deps.memory.effectiveInterestThreshold(uid),
+        embeddingProviderId: meta.embeddingProviderId ?? null,
+      },
     });
   }
   if (path === "/api/memory/config" && method === "PATCH") {
@@ -1231,20 +1354,30 @@ async function handle(deps: ServerDeps, req: IncomingMessage, res: ServerRespons
     deps.memory.ensureMetaRow(uid);
     deps.memory.patchMeta(uid, patch);
     const meta = deps.memory.metaRow(uid);
-    return sendJson(res, 200, { ok: true, config: { interestThreshold: deps.memory.effectiveInterestThreshold(uid), embeddingProviderId: meta.embeddingProviderId ?? null } });
+    return sendJson(res, 200, {
+      ok: true,
+      config: {
+        interestThreshold: deps.memory.effectiveInterestThreshold(uid),
+        embeddingProviderId: meta.embeddingProviderId ?? null,
+      },
+    });
   }
   if (path === "/api/memory/items" && method === "GET") {
     const kindParam = url.searchParams.get("kind");
     const statusParam = url.searchParams.get("status");
     const kind = (MEMORY_KINDS as readonly string[]).includes(kindParam ?? "") ? (kindParam as MemoryKind) : undefined;
-    const status = (MEMORY_STATUSES as readonly string[]).includes(statusParam ?? "") ? (statusParam as MemoryStatus) : undefined;
+    const status = (MEMORY_STATUSES as readonly string[]).includes(statusParam ?? "")
+      ? (statusParam as MemoryStatus)
+      : undefined;
     const limit = Math.min(200, Math.max(1, Number(url.searchParams.get("limit") ?? "100")) || 100);
     const offset = Math.max(0, Number(url.searchParams.get("offset") ?? "0") || 0);
     return sendJson(res, 200, { items: deps.memory.listItems(uid, { kind, status, limit, offset }) });
   }
   if (path === "/api/memory/items" && method === "POST") {
     const body = (await readBody(req)) as { kind?: string; content?: string; importance?: number; topic?: string };
-    const kind = (MEMORY_KINDS as readonly string[]).includes(String(body.kind ?? "")) ? (body.kind as MemoryKind) : "fact";
+    const kind = (MEMORY_KINDS as readonly string[]).includes(String(body.kind ?? ""))
+      ? (body.kind as MemoryKind)
+      : "fact";
     const content = String(body.content ?? "").trim();
     if (content === "") return sendError(res, 400, "content 必填");
     const result = deps.memory.insertItem(uid, {
@@ -1306,7 +1439,10 @@ async function handle(deps: ServerDeps, req: IncomingMessage, res: ServerRespons
   if (path === "/api/memory/export" && method === "GET") {
     const items = deps.memory.listItems(uid, { limit: 20000 });
     const body = JSON.stringify({ exportedAt: new Date().toISOString(), items }, null, 2);
-    res.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Content-Disposition": 'attachment; filename="openprism-memory.json"' });
+    res.writeHead(200, {
+      "Content-Type": "application/json; charset=utf-8",
+      "Content-Disposition": 'attachment; filename="openprism-memory.json"',
+    });
     res.end(body);
     return;
   }
@@ -1338,8 +1474,24 @@ async function handle(deps: ServerDeps, req: IncomingMessage, res: ServerRespons
     const blobs =
       referencedRefs.size === 0
         ? []
-        : (deps.db.prepare(`SELECT ref, media_type, data FROM conversation_blobs WHERE ref IN (${[...referencedRefs].map(() => "?").join(",")})`).all(...referencedRefs) as unknown as Array<{ ref: string; media_type: string; data: Uint8Array }>).map((row) => ({ ref: row.ref, mediaType: row.media_type, dataBase64: Buffer.from(row.data).toString("base64") }));
-    const input = { exportedAt: deps.env.now(), ledger: ledger.readAll(), conversations, ...(deps.widgets ? { widgets: deps.widgets.list(uid) } : {}), blobs };
+        : (
+            deps.db
+              .prepare(
+                `SELECT ref, media_type, data FROM conversation_blobs WHERE ref IN (${[...referencedRefs].map(() => "?").join(",")})`,
+              )
+              .all(...referencedRefs) as unknown as Array<{ ref: string; media_type: string; data: Uint8Array }>
+          ).map((row) => ({
+            ref: row.ref,
+            mediaType: row.media_type,
+            dataBase64: Buffer.from(row.data).toString("base64"),
+          }));
+    const input = {
+      exportedAt: deps.env.now(),
+      ledger: ledger.readAll(),
+      conversations,
+      ...(deps.widgets ? { widgets: deps.widgets.list(uid) } : {}),
+      blobs,
+    };
     const dateTag = new Date(input.exportedAt).toISOString().slice(0, 10).replace(/-/g, "");
     if (format === "json") {
       res.writeHead(200, {
@@ -1399,7 +1551,13 @@ async function handle(deps: ServerDeps, req: IncomingMessage, res: ServerRespons
   }
 
   if (method === "POST" && path === "/api/flows") {
-    const body = (await readBody(req)) as { category?: string; note?: string; value?: number; unit?: string; time?: string };
+    const body = (await readBody(req)) as {
+      category?: string;
+      note?: string;
+      value?: number;
+      unit?: string;
+      time?: string;
+    };
     const category = String(body.category ?? "").trim();
     if (category === "") return sendError(res, 400, "category 必填");
     const now = deps.env.now();
@@ -1458,8 +1616,17 @@ async function handle(deps: ServerDeps, req: IncomingMessage, res: ServerRespons
   }
 
   if (method === "POST" && path === "/api/plans") {
-    const body = (await readBody(req)) as { title?: string; scope?: string; due?: string; ndays?: number; timesPerPeriod?: number; goalId?: string; details?: string };
-    if (body.goalId !== undefined) return sendError(res, 400, "目标层级（方向/阶段/项目）已下线，计划都是独立待办，不收 goalId");
+    const body = (await readBody(req)) as {
+      title?: string;
+      scope?: string;
+      due?: string;
+      ndays?: number;
+      timesPerPeriod?: number;
+      goalId?: string;
+      details?: string;
+    };
+    if (body.goalId !== undefined)
+      return sendError(res, 400, "目标层级（方向/阶段/项目）已下线，计划都是独立待办，不收 goalId");
     const title = String(body.title ?? "").trim();
     if (title === "") return sendError(res, 400, "title 必填");
     const scopes = ["day", "week", "month", "year", "ndays", "deadline"] as const;
@@ -1472,12 +1639,16 @@ async function handle(deps: ServerDeps, req: IncomingMessage, res: ServerRespons
         return sendError(res, 400, "due 需为合法日期 YYYY-MM-DD（如 2026-10-04）");
       }
     }
-    if (scope === "ndays" && (typeof body.ndays !== "number" || body.ndays < 1)) return sendError(res, 400, "scope=ndays 需要 ndays ≥ 1");
+    if (scope === "ndays" && (typeof body.ndays !== "number" || body.ndays < 1))
+      return sendError(res, 400, "scope=ndays 需要 ndays ≥ 1");
     // 习惯配额（2026-09-30 习惯化）：与 create_plan 工具同规
     if (body.timesPerPeriod !== undefined && (!Number.isInteger(body.timesPerPeriod) || body.timesPerPeriod < 1)) {
       return sendError(res, 400, "timesPerPeriod 需为 ≥1 的整数");
     }
-    if (body.timesPerPeriod !== undefined && !(scope === "day" || scope === "week" || scope === "month" || scope === "year")) {
+    if (
+      body.timesPerPeriod !== undefined &&
+      !(scope === "day" || scope === "week" || scope === "month" || scope === "year")
+    ) {
       return sendError(res, 400, "timesPerPeriod 只支持 day | week | month | year（deadline/ndays 是一次性计划）");
     }
     // 执行内容（2026-10-17 计划执行内容存储与AI读取）：与工具侧同限；非 string（含 null）视为未提供（PUT 同口径）
@@ -1505,8 +1676,17 @@ async function handle(deps: ServerDeps, req: IncomingMessage, res: ServerRespons
   const planMatch = /^\/api\/plans\/([^/]+)$/.exec(path);
   if (planMatch && method === "PUT") {
     const planId = decodeURIComponent(planMatch[1]!);
-    const body = (await readBody(req)) as { title?: string; scope?: string; due?: string; ndays?: number; timesPerPeriod?: number; goalId?: string; details?: string };
-    if (body.goalId !== undefined) return sendError(res, 400, "目标层级（方向/阶段/项目）已下线，计划都是独立待办，不收 goalId");
+    const body = (await readBody(req)) as {
+      title?: string;
+      scope?: string;
+      due?: string;
+      ndays?: number;
+      timesPerPeriod?: number;
+      goalId?: string;
+      details?: string;
+    };
+    if (body.goalId !== undefined)
+      return sendError(res, 400, "目标层级（方向/阶段/项目）已下线，计划都是独立待办，不收 goalId");
     const ledger = await deps.ledgerFor(uid);
     const hit = ledger.activeRecords().find((r) => r.kind === "plan" && (r as { planId: string }).planId === planId);
     if (!hit) return sendError(res, 404, `planId "${planId}" 不存在`);
@@ -1529,7 +1709,11 @@ async function handle(deps: ServerDeps, req: IncomingMessage, res: ServerRespons
     if (method === "GET") {
       // 列表附每任务最近一次运行（2026-09-30）：触发失败在任务行直接可见，不用点开历史
       const [tasks, lastRuns] = await Promise.all([deps.tasks.list(uid), deps.tasks.lastRuns(uid)]);
-      return sendJson(res, 200, tasks.map((task) => ({ ...task, lastRun: lastRuns.get(task.id) ?? null })));
+      return sendJson(
+        res,
+        200,
+        tasks.map((task) => ({ ...task, lastRun: lastRuns.get(task.id) ?? null })),
+      );
     }
     const body = (await readBody(req)) as Record<string, unknown>;
     // id/builtin 是服务端专属（评审 2026-09-29 B3）：客户端提供的 id 会撞全局主键（内置确定性 id 可被抢占致种子永久卡死）、
@@ -1568,7 +1752,11 @@ async function handle(deps: ServerDeps, req: IncomingMessage, res: ServerRespons
         void deps.taskRunner(uid, task, { kind: "manual" }).then(
           async () => deps.tasks.recordRun(uid, tid, { ts: deps.env.now(), status: "ran" }),
           async (error) =>
-            deps.tasks.recordRun(uid, tid, { ts: deps.env.now(), status: "failed", detail: String((error as Error).message).slice(0, 200) }),
+            deps.tasks.recordRun(uid, tid, {
+              ts: deps.env.now(),
+              status: "failed",
+              detail: String((error as Error).message).slice(0, 200),
+            }),
         );
         return sendJson(res, 202, { ok: true });
       }
@@ -1588,12 +1776,10 @@ async function handle(deps: ServerDeps, req: IncomingMessage, res: ServerRespons
     return sendJson(res, 200, { ok: true });
   }
 
-
   // ── 盘面/成长（D7/D11.3，确定性折叠；归档名单存 archives 表） ──
   const readArchived = async (): Promise<string[]> => {
     const row = deps.db.prepare("SELECT list_json FROM archives WHERE uid = ?").get(uid) as
-      | { list_json: string }
-      | undefined;
+      { list_json: string } | undefined;
     if (!row) return [];
     try {
       const parsed = JSON.parse(row.list_json) as string[];
@@ -1627,7 +1813,9 @@ async function handle(deps: ServerDeps, req: IncomingMessage, res: ServerRespons
     const to = String(body.to ?? "").trim();
     if (from === "" || to === "" || from === to) return sendError(res, 400, "from/to 必填且不同");
     const ledger = await deps.ledgerFor(uid);
-    const flows = ledger.activeRecords().filter((r) => r.kind === "event" && (r as { category: string }).category === from);
+    const flows = ledger
+      .activeRecords()
+      .filter((r) => r.kind === "event" && (r as { category: string }).category === from);
     for (const record of flows) {
       const flow = record as import("./ledger").FlowRecord;
       await ledger.append({ kind: "void", source: "ui", targetSeq: flow.seq, reason: `合并到「${to}」` });
@@ -1649,7 +1837,9 @@ async function handle(deps: ServerDeps, req: IncomingMessage, res: ServerRespons
     if (name === "") return sendError(res, 400, "name 必填");
     const current = await readArchived();
     const next = path.endsWith("/archive")
-      ? current.includes(name) ? current : [...current, name]
+      ? current.includes(name)
+        ? current
+        : [...current, name]
       : current.filter((n) => n !== name);
     writeArchived(next);
     return sendJson(res, 200, { archived: next });
@@ -1660,7 +1850,16 @@ async function handle(deps: ServerDeps, req: IncomingMessage, res: ServerRespons
     const periodParam = url.searchParams.get("period") ?? "week";
     const period = (["today", "week", "month", "year"] as const).find((p) => p === periodParam) ?? "week";
     const ledger = await deps.ledgerFor(uid);
-    return sendJson(res, 200, categoryView(ledger.readAll(), { category: name, period, now: deps.env.now(), tzOffsetMinutes: -new Date().getTimezoneOffset() }));
+    return sendJson(
+      res,
+      200,
+      categoryView(ledger.readAll(), {
+        category: name,
+        period,
+        now: deps.env.now(),
+        tzOffsetMinutes: -new Date().getTimezoneOffset(),
+      }),
+    );
   }
 
   // ── 今天页自定义卡片（2026-10-12 工作台化一期）：Agent/用户共用 CRUD，uid 严格隔离 ──
@@ -1671,7 +1870,15 @@ async function handle(deps: ServerDeps, req: IncomingMessage, res: ServerRespons
     if (path === "/api/widgets" && method === "POST") {
       const body = (await readBody(req)) as { kind?: string; title?: string; payload?: unknown };
       try {
-        return sendJson(res, 200, deps.widgets.create(uid, { kind: String(body.kind ?? ""), title: String(body.title ?? ""), payload: body.payload }));
+        return sendJson(
+          res,
+          200,
+          deps.widgets.create(uid, {
+            kind: String(body.kind ?? ""),
+            title: String(body.title ?? ""),
+            payload: body.payload,
+          }),
+        );
       } catch (error) {
         return sendError(res, 400, String((error as Error).message));
       }
@@ -1700,7 +1907,11 @@ async function handle(deps: ServerDeps, req: IncomingMessage, res: ServerRespons
   sendError(res, 404, "not found");
 }
 
-export async function startServer(deps: ServerDeps, port = 8787, host = "0.0.0.0"): Promise<{ server: Server; port: number }> {
+export async function startServer(
+  deps: ServerDeps,
+  port = 8787,
+  host = "0.0.0.0",
+): Promise<{ server: Server; port: number }> {
   const server = createAppServer(deps);
   await new Promise<void>((resolveListen) => server.listen(port, host, resolveListen));
   const address = server.address() as { port: number };

@@ -21,11 +21,19 @@ describe("WidgetStore", () => {
   it("create/list：note 与 progress 各建一张，按创建序（sort 递增）排列", () => {
     const { store } = fresh();
     const note = store.create("u1", { kind: "note", title: "本周聚焦", payload: { text: "搞定发票报销" } });
-    const progress = store.create("u1", { kind: "progress", title: "《三体》阅读", payload: { value: 120, target: 300, unit: "页" } });
+    const progress = store.create("u1", {
+      kind: "progress",
+      title: "《三体》阅读",
+      payload: { value: 120, target: 300, unit: "页" },
+    });
     const list = store.list("u1");
     expect(list).toHaveLength(2);
     expect(list[0]).toMatchObject({ id: note.id, kind: "note", title: "本周聚焦", payload: { text: "搞定发票报销" } });
-    expect(list[1]).toMatchObject({ id: progress.id, kind: "progress", payload: { value: 120, target: 300, unit: "页" } });
+    expect(list[1]).toMatchObject({
+      id: progress.id,
+      kind: "progress",
+      payload: { value: 120, target: 300, unit: "页" },
+    });
     expect(list[1]!.sort).toBeGreaterThan(list[0]!.sort);
     expect(list[0]!.createdTs).toBe(NOW);
   });
@@ -34,16 +42,28 @@ describe("WidgetStore", () => {
     const { store } = fresh();
     expect(() => store.create("u1", { kind: "counter", title: "x", payload: {} })).toThrow("kind 必须是");
     expect(() => store.create("u1", { kind: "note", title: "  ", payload: { text: "x" } })).toThrow("title 必填");
-    expect(() => store.create("u1", { kind: "note", title: "x", payload: { text: "y".repeat(2001) } })).toThrow("正文过长");
+    expect(() => store.create("u1", { kind: "note", title: "x", payload: { text: "y".repeat(2001) } })).toThrow(
+      "正文过长",
+    );
     expect(() => store.create("u1", { kind: "note", title: "x", payload: { text: "  " } })).toThrow("正文不能为空");
-    expect(() => store.create("u1", { kind: "progress", title: "x", payload: { value: -1, target: 100 } })).toThrow("value");
-    expect(() => store.create("u1", { kind: "progress", title: "x", payload: { value: 0, target: 0 } })).toThrow("target");
-    expect(() => store.create("u1", { kind: "note", title: "x".repeat(201), payload: { text: "y" } })).toThrow("title 过长");
+    expect(() => store.create("u1", { kind: "progress", title: "x", payload: { value: -1, target: 100 } })).toThrow(
+      "value",
+    );
+    expect(() => store.create("u1", { kind: "progress", title: "x", payload: { value: 0, target: 0 } })).toThrow(
+      "target",
+    );
+    expect(() => store.create("u1", { kind: "note", title: "x".repeat(201), payload: { text: "y" } })).toThrow(
+      "title 过长",
+    );
   });
 
   it("update：progress 只传 value 字段级合并（target/unit 保留）；title 可改；合并结果整体校验；非对象 payload / 非 string title 拒绝；空串清除单位", () => {
     const { store } = fresh();
-    const card = store.create("u1", { kind: "progress", title: "读书", payload: { value: 120, target: 300, unit: "页" } });
+    const card = store.create("u1", {
+      kind: "progress",
+      title: "读书",
+      payload: { value: 120, target: 300, unit: "页" },
+    });
     const updated = store.update("u1", card.id, { payload: { value: 150 } });
     expect(updated.payload as ProgressPayload).toEqual({ value: 150, target: 300, unit: "页" });
     const retitled = store.update("u1", card.id, { title: "《三体》阅读" });
@@ -80,7 +100,12 @@ describe("WidgetStore", () => {
 describe("widget 工具契约", () => {
   it("四工具名与并发标记：list_widgets 只读并发安全，其余写库不安全", () => {
     const { tools } = fresh();
-    expect(tools.map((t) => t.name).sort()).toEqual(["create_widget", "delete_widget", "list_widgets", "update_widget"]);
+    expect(tools.map((t) => t.name).sort()).toEqual([
+      "create_widget",
+      "delete_widget",
+      "list_widgets",
+      "update_widget",
+    ]);
     expect(tools.find((t) => t.name === "list_widgets")!.isConcurrencySafe?.({})).toBe(true);
     expect(tools.filter((t) => t.name !== "list_widgets").every((t) => !t.isConcurrencySafe?.({}))).toBe(true);
   });
@@ -90,18 +115,31 @@ describe("widget 工具契约", () => {
     const tool = by("create_widget");
     expect(tool.description).toContain("用途");
     expect(tool.description).toContain("更新");
-    const value = await tool.execute({ kind: "progress", title: "《三体》阅读", payload: { value: 120, target: 300, unit: "页" } }, ctx);
+    const value = await tool.execute(
+      { kind: "progress", title: "《三体》阅读", payload: { value: 120, target: 300, unit: "页" } },
+      ctx,
+    );
     expect(value).toMatchObject({ kind: "progress", title: "《三体》阅读" });
     expect(store.list("u1")).toHaveLength(1);
-    expect(tool.output.render({}, value)[0]).toMatchObject({ type: "text", text: "已在「今天」页创建进度卡「《三体》阅读」" });
+    expect(tool.output.render({}, value)[0]).toMatchObject({
+      type: "text",
+      text: "已在「今天」页创建进度卡「《三体》阅读」",
+    });
   });
 
   it("update_widget：推进度回执带当前值；id 必填中文报错", async () => {
     const { by, store } = fresh();
-    const card = store.create("u1", { kind: "progress", title: "读书", payload: { value: 120, target: 300, unit: "页" } });
+    const card = store.create("u1", {
+      kind: "progress",
+      title: "读书",
+      payload: { value: 120, target: 300, unit: "页" },
+    });
     const value = await by("update_widget").execute({ id: card.id, payload: { value: 150 } }, ctx);
     expect((value as { payload: ProgressPayload }).payload.value).toBe(150);
-    expect(by("update_widget").output.render({}, value)[0]).toMatchObject({ type: "text", text: "已更新卡片「读书」（当前 150页/300）" });
+    expect(by("update_widget").output.render({}, value)[0]).toMatchObject({
+      type: "text",
+      text: "已更新卡片「读书」（当前 150页/300）",
+    });
     await expect(by("update_widget").execute({}, ctx)).rejects.toThrow("id 必填");
   });
 
@@ -109,15 +147,23 @@ describe("widget 工具契约", () => {
     const { by, store } = fresh();
     const card = store.create("u1", { kind: "note", title: "聚焦", payload: { text: "发票" } });
     const empty = await by("list_widgets").execute({}, ctx);
-    expect(by("list_widgets").output.render({}, empty)[0]).toMatchObject({ type: "text", text: "现有 1 张卡片：「聚焦」(note)" });
+    expect(by("list_widgets").output.render({}, empty)[0]).toMatchObject({
+      type: "text",
+      text: "现有 1 张卡片：「聚焦」(note)",
+    });
     await by("delete_widget").execute({ id: card.id }, ctx);
     const after = await by("list_widgets").execute({}, ctx);
-    expect(by("list_widgets").output.render({}, after)[0]).toMatchObject({ type: "text", text: "「今天」页还没有自定义卡片" });
+    expect(by("list_widgets").output.render({}, after)[0]).toMatchObject({
+      type: "text",
+      text: "「今天」页还没有自定义卡片",
+    });
   });
 
   it("错误路径中文：非法 kind / 缺 payload 从工具侧拒绝", async () => {
     const { by } = fresh();
-    await expect(by("create_widget").execute({ kind: "chart", title: "x", payload: {} }, ctx)).rejects.toThrow("kind 必须是");
+    await expect(by("create_widget").execute({ kind: "chart", title: "x", payload: {} }, ctx)).rejects.toThrow(
+      "kind 必须是",
+    );
     await expect(by("create_widget").execute({ kind: "note", title: "x" }, ctx)).rejects.toThrow("payload");
     await expect(by("delete_widget").execute({}, ctx)).rejects.toThrow("id 必填");
   });

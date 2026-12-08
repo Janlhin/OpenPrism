@@ -55,9 +55,7 @@ function sseResponse(sseText: string, sliceSize = 17): EnvFetchResponse {
     body: {
       getReader: () => ({
         read: async () =>
-          cursor < chunks.length
-            ? { done: false, value: chunks[cursor++] }
-            : { done: true, value: undefined },
+          cursor < chunks.length ? { done: false, value: chunks[cursor++] } : { done: true, value: undefined },
       }),
     },
   };
@@ -87,7 +85,7 @@ describe("非流式", () => {
             {
               message: {
                 content: "回答",
-                tool_calls: [{ id: "c9", function: { name: "echo", arguments: "{\"text\":\"嗨\"}" } }],
+                tool_calls: [{ id: "c9", function: { name: "echo", arguments: '{"text":"嗨"}' } }],
               },
               finish_reason: "tool_calls",
             },
@@ -105,11 +103,16 @@ describe("非流式", () => {
     expect(response.usage).toEqual({ input: 100, output: 7, cacheRead: 40 });
     expect(response.finishReason).toBe("tool_calls");
 
-    const messages = sentBody!.messages as { role: string; content?: string; tool_calls?: unknown[]; tool_call_id?: string }[];
+    const messages = sentBody!.messages as {
+      role: string;
+      content?: string;
+      tool_calls?: unknown[];
+      tool_call_id?: string;
+    }[];
     expect(messages[0]).toEqual({ role: "system", content: "SYS" });
     expect(messages[1]).toEqual({ role: "user", content: "你好" });
     expect(messages[2]!.tool_calls).toEqual([
-      { id: "c1", type: "function", function: { name: "echo", arguments: "{\"a\":1}" } },
+      { id: "c1", type: "function", function: { name: "echo", arguments: '{"a":1}' } },
     ]);
     expect(messages[3]).toEqual({ role: "tool", tool_call_id: "c1", content: "结果" });
     expect(sentBody!.max_tokens).toBe(512);
@@ -162,7 +165,10 @@ describe("非流式", () => {
       messages: [{ role: "user", content: [{ type: "image", mediaType: "image/png", data: "QUJD" }] }],
     });
     const messages = sentBody!.messages as { role: string; content: unknown }[];
-    expect(messages[1]).toEqual({ role: "user", content: [{ type: "image_url", image_url: { url: "data:image/png;base64,QUJD" } }] });
+    expect(messages[1]).toEqual({
+      role: "user",
+      content: [{ type: "image_url", image_url: { url: "data:image/png;base64,QUJD" } }],
+    });
   });
 
   it("空完成 → EMPTY_RESPONSE", async () => {
@@ -212,7 +218,7 @@ describe("SSE 流式", () => {
       'data: {"choices":[{"delta":{"reasoning_content":"怎么回答"}}]}',
       'data: {"choices":[{"delta":{"content":"答案是 42"}}]}',
       'data: {"choices":[{"finish_reason":"stop"}]}',
-      'data: [DONE]',
+      "data: [DONE]",
       "",
     ].join("\n\n");
     const adapter = createOpenAICompatAdapter(
@@ -220,7 +226,9 @@ describe("SSE 流式", () => {
         call += 1;
         if (call === 1) return sseResponse(sse, 11); // 切片切开中文，验证增量解码
         secondBody = JSON.parse(init!.body as string);
-        return sseResponse('data: {"choices":[{"delta":{"content":"好"}}]}\n\ndata: {"choices":[{"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n');
+        return sseResponse(
+          'data: {"choices":[{"delta":{"content":"好"}}]}\n\ndata: {"choices":[{"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+        );
       }),
       { baseURL: "https://x/v1", apiKey: "k" },
     );
@@ -251,15 +259,23 @@ describe("SSE 流式", () => {
 
   it("非流式 reasoning_content / reasoning 字段捕获", async () => {
     const adapter = createOpenAICompatAdapter(
-      envWith(async () => jsonResponse({ choices: [{ message: { content: "答", reasoning_content: "推理" }, finish_reason: "stop" }] })),
+      envWith(async () =>
+        jsonResponse({ choices: [{ message: { content: "答", reasoning_content: "推理" }, finish_reason: "stop" }] }),
+      ),
       { baseURL: "https://x/v1", apiKey: "k", stream: false },
     );
-    const response = await adapter.complete({ provider: "p", model: "m", system: "", messages: [{ role: "user", content: [{ type: "text", text: "q" }] }] });
+    const response = await adapter.complete({
+      provider: "p",
+      model: "m",
+      system: "",
+      messages: [{ role: "user", content: [{ type: "text", text: "q" }] }],
+    });
     expect(response.message.reasoning).toBe("推理");
   });
 
   it("多字节中文按单字节切片后重组无损", async () => {
-    const sse = 'data: {"choices":[{"delta":{"content":"你好吗"}}]}\n\ndata: {"choices":[{"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n';
+    const sse =
+      'data: {"choices":[{"delta":{"content":"你好吗"}}]}\n\ndata: {"choices":[{"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n';
     const collected: string[] = [];
     const adapter = createOpenAICompatAdapter(
       envWith(async () => sseResponse(sse, 7)), // 7 字节一切，必然切开中文
@@ -378,7 +394,10 @@ describe("智谱 coding 端点 thinking 方言（2026-10-13 dsh 对齐）", () =
     const adapter = createOpenAICompatAdapter(
       envWith(async (_url, init) => {
         sentBody = JSON.parse(init!.body as string);
-        return jsonResponse({ choices: [{ message: { content: "ok" }, finish_reason: "stop" }], usage: { prompt_tokens: 1, completion_tokens: 1 } });
+        return jsonResponse({
+          choices: [{ message: { content: "ok" }, finish_reason: "stop" }],
+          usage: { prompt_tokens: 1, completion_tokens: 1 },
+        });
       }),
       { baseURL, apiKey: "k", stream: false },
     );
@@ -387,13 +406,19 @@ describe("智谱 coding 端点 thinking 方言（2026-10-13 dsh 对齐）", () =
   };
 
   it("coding 端点三态：开 = enabled 且保留思维链；关/缺省 = disabled（pi-ai 的 zai thinkingFormat 缺省）", async () => {
-    expect(await thinkingOf("https://open.bigmodel.cn/api/coding/paas/v4", true)).toEqual({ type: "enabled", clear_thinking: false });
+    expect(await thinkingOf("https://open.bigmodel.cn/api/coding/paas/v4", true)).toEqual({
+      type: "enabled",
+      clear_thinking: false,
+    });
     expect(await thinkingOf("https://open.bigmodel.cn/api/coding/paas/v4", false)).toEqual({ type: "disabled" });
     expect(await thinkingOf("https://open.bigmodel.cn/api/coding/paas/v4")).toEqual({ type: "disabled" });
   });
 
   it("国际 coding 端点同方言；标准 API / 其他端点不发 thinking（不动既有行为的边界）", async () => {
-    expect(await thinkingOf("https://api.z.ai/api/coding/paas/v4", true)).toEqual({ type: "enabled", clear_thinking: false });
+    expect(await thinkingOf("https://api.z.ai/api/coding/paas/v4", true)).toEqual({
+      type: "enabled",
+      clear_thinking: false,
+    });
     expect(await thinkingOf("https://open.bigmodel.cn/api/paas/v4", true)).toBeUndefined();
     expect(await thinkingOf("https://api.deepseek.com", true)).toBeUndefined();
   });

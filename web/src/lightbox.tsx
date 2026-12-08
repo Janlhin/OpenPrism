@@ -44,11 +44,7 @@ export function LightboxHost({ children }: { children: ReactNode }) {
     <LightboxContext.Provider value={open}>
       {children}
       {image && (
-        <div
-          data-lightbox=""
-          className="fixed inset-0 z-50 flex flex-col bg-black/75 backdrop-blur-sm"
-          onClick={close}
-        >
+        <div data-lightbox="" className="fixed inset-0 z-50 flex flex-col bg-black/75 backdrop-blur-sm" onClick={close}>
           <div
             className="flex items-center gap-2 px-4 pb-3 pt-[calc(0.75rem+env(safe-area-inset-top))] text-white"
             onClick={(event) => event.stopPropagation()}

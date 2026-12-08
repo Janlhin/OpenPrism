@@ -13,7 +13,7 @@ export const MODEL_TEST_TIMEOUT_MS = 45_000;
 
 /** 已知需要额外头的网关 → 头表；未知 baseURL 返回空（不影响其余平台） */
 export function gatewayExtraHeaders(baseURL: string, sessionKey: string): Record<string, string> {
-  let host = "";
+  let host: string;
   try {
     host = new URL(baseURL).hostname.toLowerCase();
   } catch {

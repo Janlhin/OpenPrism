@@ -21,7 +21,13 @@ interface JsonRpcEnvelope {
 
 let nextRpcId = 1;
 
-async function parseResponse(contentType: string | null, response: { json(): Promise<unknown>; body?: { getReader(): { read(): Promise<{ done: boolean; value?: Uint8Array }> } } | null }): Promise<unknown> {
+async function parseResponse(
+  contentType: string | null,
+  response: {
+    json(): Promise<unknown>;
+    body?: { getReader(): { read(): Promise<{ done: boolean; value?: Uint8Array }> } } | null;
+  },
+): Promise<unknown> {
   if (contentType && contentType.includes("text/event-stream") && response.body) {
     // SSE 帧：取第一条 data: 行
     const reader = response.body.getReader();
@@ -39,8 +45,18 @@ async function parseResponse(contentType: string | null, response: { json(): Pro
   return response.json();
 }
 
-export async function mcpCall(env: PlatformEnv, server: McpServerConfig, method: string, params?: unknown): Promise<unknown> {
-  const envelope: JsonRpcEnvelope = { jsonrpc: "2.0", id: nextRpcId++, method, ...(params !== undefined ? { params } : {}) };
+export async function mcpCall(
+  env: PlatformEnv,
+  server: McpServerConfig,
+  method: string,
+  params?: unknown,
+): Promise<unknown> {
+  const envelope: JsonRpcEnvelope = {
+    jsonrpc: "2.0",
+    id: nextRpcId++,
+    method,
+    ...(params !== undefined ? { params } : {}),
+  };
   const response = await env.fetch(server.url, {
     method: "POST",
     headers: {
@@ -51,7 +67,10 @@ export async function mcpCall(env: PlatformEnv, server: McpServerConfig, method:
     body: JSON.stringify(envelope),
   });
   if (!response.ok) throw new Error(`MCP ${server.name}: HTTP ${response.status}`);
-  const payload = (await parseResponse(response.headers.get("content-type"), response)) as { result?: unknown; error?: { message?: string } };
+  const payload = (await parseResponse(response.headers.get("content-type"), response)) as {
+    result?: unknown;
+    error?: { message?: string };
+  };
   if (payload?.error) throw new Error(`MCP ${server.name}: ${payload.error.message ?? "rpc error"}`);
   return payload?.result ?? {};
 }
@@ -63,7 +82,11 @@ export interface McpRegistryDeps {
   randomUUID(): string;
 }
 
-function wrapTool(env: PlatformEnv, server: McpServerConfig, tool: { name: string; description?: string; inputSchema?: Record<string, unknown> }): ToolDefinition {
+function wrapTool(
+  env: PlatformEnv,
+  server: McpServerConfig,
+  tool: { name: string; description?: string; inputSchema?: Record<string, unknown> },
+): ToolDefinition {
   return {
     name: tool.name,
     description: tool.description ?? `来自 MCP「${server.name}」的工具`,
@@ -100,10 +123,18 @@ export class McpRegistry {
     }));
   }
 
-  async add(uid: string, input: { name: string; url: string; headers?: Record<string, string> }): Promise<McpServerConfig> {
+  async add(
+    uid: string,
+    input: { name: string; url: string; headers?: Record<string, string> },
+  ): Promise<McpServerConfig> {
     if (!/^https?:\/\//.test(input.url)) throw new Error("url 需以 http(s):// 开头（仅 remote 型 MCP）");
     // 安装时连接测试一次（信任边界：一次说清）
-    const probe: McpServerConfig = { id: "probe", name: input.name, url: input.url, ...(input.headers ? { headers: input.headers } : {}) };
+    const probe: McpServerConfig = {
+      id: "probe",
+      name: input.name,
+      url: input.url,
+      ...(input.headers ? { headers: input.headers } : {}),
+    };
     await mcpCall(this.deps.env, probe, "initialize", {
       protocolVersion: "2025-03-26",
       capabilities: {},
@@ -117,7 +148,14 @@ export class McpRegistry {
     };
     this.deps.db
       .prepare("INSERT INTO mcps (id, uid, name, url, headers_json, created_ts) VALUES (?, ?, ?, ?, ?, ?)")
-      .run(config.id, uid, config.name, config.url, config.headers ? JSON.stringify(config.headers) : null, this.deps.now());
+      .run(
+        config.id,
+        uid,
+        config.name,
+        config.url,
+        config.headers ? JSON.stringify(config.headers) : null,
+        this.deps.now(),
+      );
     return config;
   }
 

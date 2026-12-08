@@ -1,13 +1,7 @@
 // 批次4·panels fold：分类目录（归档过滤）、一分类一页（周期切片/30 天日序列/明细）、进步页四指标。全固定时钟。
 
 import { describe, expect, it } from "vitest";
-import {
-  categoryView,
-  listCategories,
-  progressView,
-  type LedgerAppend,
-  type LedgerRecord,
-} from "../src/app/fold";
+import { categoryView, listCategories, progressView, type LedgerAppend, type LedgerRecord } from "../src/app/fold";
 
 // 2026-09-03 12:00 UTC = 当地（UTC+8）周四 20:00；本周一 = 当地 8-31
 const TZ = 480;
@@ -18,7 +12,13 @@ function records(...items: Array<LedgerAppend & { ts: number; seq?: number }>): 
   return items.map((item, i) => ({ ...item, seq: item.seq ?? i }) as LedgerRecord);
 }
 const flow = (time: number, category: string, value?: number, seq?: number): LedgerAppend & { ts: number } => ({
-  kind: "event", ts: 1, source: "ui", time, category, ...(value !== undefined ? { value } : {}), ...(seq !== undefined ? { seq } : {}),
+  kind: "event",
+  ts: 1,
+  source: "ui",
+  time,
+  category,
+  ...(value !== undefined ? { value } : {}),
+  ...(seq !== undefined ? { seq } : {}),
 });
 
 describe("listCategories", () => {
@@ -38,9 +38,9 @@ describe("listCategories", () => {
 
 describe("categoryView", () => {
   const rs = records(
-    flow(NOW, "运动", 30),               // 当地周四 20:00（今天）
-    flow(NOW - 1 * DAY, "运动", 45),     // 周三
-    flow(NOW - 5 * DAY, "运动", 20),     // 上周六（本周之外：当地 8-29 < 8-31）
+    flow(NOW, "运动", 30), // 当地周四 20:00（今天）
+    flow(NOW - 1 * DAY, "运动", 45), // 周三
+    flow(NOW - 5 * DAY, "运动", 20), // 上周六（本周之外：当地 8-29 < 8-31）
     { kind: "plan", ts: NOW - DAY, source: "ui", planId: "p1", title: "晨跑", scope: "day" }, // 非流水不计
   );
 
@@ -76,8 +76,8 @@ describe("categoryView", () => {
 describe("categoryView B4 上期对照（2026-09-28）", () => {
   it("week 周期：lastPeriod = 上周的笔数与合计（归因句数据源）", () => {
     const rs = records(
-      flow(NOW - 2 * DAY, "餐饮", 28),  // 本周（当地 9-01 周二? NOW=当地周四 20:00，本周一 8-31 → -2 天=周二）
-      flow(NOW - 9 * DAY, "餐饮", 46),  // 上周
+      flow(NOW - 2 * DAY, "餐饮", 28), // 本周（当地 9-01 周二? NOW=当地周四 20:00，本周一 8-31 → -2 天=周二）
+      flow(NOW - 9 * DAY, "餐饮", 46), // 上周
       flow(NOW - 9 * DAY + 1000, "餐饮", 4),
     );
     const view = categoryView(rs, { category: "餐饮", period: "week", now: NOW, tzOffsetMinutes: TZ });
@@ -138,7 +138,14 @@ describe("progressView B4 基准与行为模式（2026-09-28）", () => {
     const evening = Date.UTC(2026, 8, 3, 10, 0, 0); // 当地 18:00
     const rs = records(
       ...Array.from({ length: 12 }, (_, i) => flow(evening + i * 1000, "餐饮", 20)),
-      ...Array.from({ length: 5 }, (_, i) => ({ kind: "checkin" as const, ts: NOW - 15 * DAY + i, source: "ui" as const, planId: "px", at: NOW - 15 * DAY + i, done: true })),
+      ...Array.from({ length: 5 }, (_, i) => ({
+        kind: "checkin" as const,
+        ts: NOW - 15 * DAY + i,
+        source: "ui" as const,
+        planId: "px",
+        at: NOW - 15 * DAY + i,
+        done: true,
+      })),
     );
     const view = progressView(rs, NOW, TZ);
     expect(view.hourBuckets.evening).toBe(12);

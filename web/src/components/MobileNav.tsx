@@ -32,7 +32,9 @@ export function BottomTabs({
       <span className="relative">
         <Icon className="h-5 w-5" />
         {badge !== undefined && badge > 0 && (
-          <span className="num absolute -right-2.5 -top-1.5 rounded-full bg-warm px-1.5 py-0.5 text-[10px] font-semibold leading-none text-white">{badge}</span>
+          <span className="num absolute -right-2.5 -top-1.5 rounded-full bg-warm px-1.5 py-0.5 text-[10px] font-semibold leading-none text-white">
+            {badge}
+          </span>
         )}
       </span>
       {label}
@@ -40,7 +42,10 @@ export function BottomTabs({
   );
   const { t } = useI18n();
   return (
-    <nav className="flex border-t border-line bg-surface2 pb-[env(safe-area-inset-bottom)] md:hidden" aria-label={t("nav.primary")}>
+    <nav
+      className="flex border-t border-line bg-surface2 pb-[env(safe-area-inset-bottom)] md:hidden"
+      aria-label={t("nav.primary")}
+    >
       {item("chat", t("nav.chat"), ChatIcon, view === "chat", () => onPick("chat"))}
       {item("today", t("nav.today"), TodayIcon, view === "today", () => onPick("today"))}
       {item("progress", t("nav.progress"), ProgressIcon, view === "progress", () => onPick("progress"))}

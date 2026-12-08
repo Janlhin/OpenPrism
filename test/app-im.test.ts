@@ -53,14 +53,21 @@ class FakeBot {
     asr?: string;
   }): void {
     for (const handler of this.handlers.get("message") ?? []) {
-      void handler({}, {
-        kind: msg.kind ?? "c2c",
-        author: { id: msg.authorId },
-        content: msg.content,
-        messageId: msg.messageId,
-        replyTarget: { scope: msg.kind ?? "c2c", targetId: msg.authorId, msgId: msg.messageId },
-        ...(msg.asr !== undefined ? { attachments: [{ content_type: "voice", url: "https://example.invalid/v.wav", asr_refer_text: msg.asr }] } : {}),
-      });
+      void handler(
+        {},
+        {
+          kind: msg.kind ?? "c2c",
+          author: { id: msg.authorId },
+          content: msg.content,
+          messageId: msg.messageId,
+          replyTarget: { scope: msg.kind ?? "c2c", targetId: msg.authorId, msgId: msg.messageId },
+          ...(msg.asr !== undefined
+            ? {
+                attachments: [{ content_type: "voice", url: "https://example.invalid/v.wav", asr_refer_text: msg.asr }],
+              }
+            : {}),
+        },
+      );
     }
   }
 }
@@ -75,7 +82,9 @@ function makeChannel(options?: { bot?: FakeBot; now?: () => number }) {
     masterKey: KEY,
     // handle 的「绑定码 / 未绑定」两条路径在进会话之前就返回，不需要真实会话池
     conversations: {} as ConversationStore,
-    notifications: { push: async (_uid: string, payload: { kind: string; text: string }) => notifications.push(payload) } as unknown as NotificationStore,
+    notifications: {
+      push: async (_uid: string, payload: { kind: string; text: string }) => notifications.push(payload),
+    } as unknown as NotificationStore,
     now: options?.now ?? (() => 1_700_000_000_000),
     log: () => {},
     botFactory: () => bot,

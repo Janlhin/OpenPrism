@@ -1,5 +1,19 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, api2, imageSrcOf, openConversationStream, type AgentLoose, type BlockLoose, type ConversationEntry, type ConversationMetaLoose, type FaceLoose, type LiveEventLoose, type ModelProvider, type SessionEventLoose, type SkillLoose } from "../api";
+import {
+  api,
+  api2,
+  imageSrcOf,
+  openConversationStream,
+  type AgentLoose,
+  type BlockLoose,
+  type ConversationEntry,
+  type ConversationMetaLoose,
+  type FaceLoose,
+  type LiveEventLoose,
+  type ModelProvider,
+  type SessionEventLoose,
+  type SkillLoose,
+} from "../api";
 import { takeChatPrefill } from "../prefill";
 import { CheckSolidIcon, ChevronDownIcon, CloseIcon, SlidersIcon, StopIcon, SwitchPartnerIcon } from "../icons";
 import { FaceAvatar } from "../components/FaceEditor";
@@ -13,13 +27,31 @@ const EVENTS_PAGE_SIZE = 50;
 /** 渲染项：从会话日志事件折叠出的 UI 气泡/回执/切换分割线 */
 type RenderItem =
   | { kind: "user"; key: string; text: string; images: BlockLoose[]; files: string[] }
-  | { kind: "assistant"; key: string; text: string; reasoning: string; agentId?: string; interrupted?: boolean; model?: string }
-  | { kind: "receipt"; key: string; name: string; ok: boolean; text: string; artifacts?: { sid: string; ref: string; name: string; mediaType: string }[] }
+  | {
+      kind: "assistant";
+      key: string;
+      text: string;
+      reasoning: string;
+      agentId?: string;
+      interrupted?: boolean;
+      model?: string;
+    }
+  | {
+      kind: "receipt";
+      key: string;
+      name: string;
+      ok: boolean;
+      text: string;
+      artifacts?: { sid: string; ref: string; name: string; mediaType: string }[];
+    }
   | { kind: "turn-error"; key: string }
   | { kind: "switch"; key: string; label: string };
 
 /** 工具回执文本拆出产物标记行（skill_exec 的 render 约定：〔artifact〕sid|ref|name|mediaType|size） */
-function parseReceiptContent(raw: string): { text: string; artifacts: { sid: string; ref: string; name: string; mediaType: string }[] } {
+function parseReceiptContent(raw: string): {
+  text: string;
+  artifacts: { sid: string; ref: string; name: string; mediaType: string }[];
+} {
   const lines = raw.split("\n");
   const artifacts = lines
     .filter((line) => line.startsWith("〔artifact〕"))
@@ -57,7 +89,10 @@ function foldEvents(
       items.push({
         kind: "user",
         key: `u${event.seq}`,
-        text: blocks.filter((b) => b.type === "text").map((b) => b.text ?? "").join(""),
+        text: blocks
+          .filter((b) => b.type === "text")
+          .map((b) => b.text ?? "")
+          .join(""),
         images: blocks.filter((b) => b.type === "image"),
         files: blocks.filter((b) => b.type === "file").map((b) => b.name ?? "附件"),
       });
@@ -96,10 +131,8 @@ function foldEvents(
 }
 
 export function Chat({
-  conversations,
   reloadConversations,
   activeConvId,
-  setActiveConvId,
   username,
   userFace,
 }: {
@@ -171,10 +204,7 @@ export function Chat({
   const flushInFlightRef = useRef(false);
   const deliverRef = useRef<(text: string, attachments: PendingAttachment[]) => Promise<boolean>>(async () => false);
 
-  const agentName = useCallback(
-    (id: string): string => agents.find((a) => a.id === id)?.name ?? "新伙伴",
-    [agents],
-  );
+  const agentName = useCallback((id: string): string => agents.find((a) => a.id === id)?.name ?? "新伙伴", [agents]);
   const currentAgent = agents.find((a) => a.id === currentAgentId);
 
   // 分段加载的载入态（2026-09-23）：loadedRef = 已载事件（升序）；historyEnd = 更早的历史已全部载入
@@ -192,7 +222,9 @@ export function Chat({
     async (cid: string) => {
       const [tail, meta] = await Promise.all([
         api.conversationEvents(cid, { limit: EVENTS_PAGE_SIZE }),
-        api2.convMeta(cid).catch(() => ({ switches: [] as { ts: number; agentId: string }[] }) as ConversationMetaLoose),
+        api2
+          .convMeta(cid)
+          .catch(() => ({ switches: [] as { ts: number; agentId: string }[] }) as ConversationMetaLoose),
       ]);
       if (loadedCidRef.current !== cid) {
         loadedRef.current = []; // 换会话：丢弃上一会话已载的事件
@@ -306,7 +338,9 @@ export function Chat({
         kind: "user",
         key: localKey,
         text,
-        images: outgoing.filter((item) => item.kind === "image").map((item) => ({ type: "image", mediaType: item.mediaType, data: item.dataBase64 })),
+        images: outgoing
+          .filter((item) => item.kind === "image")
+          .map((item) => ({ type: "image", mediaType: item.mediaType, data: item.dataBase64 })),
         files: outgoing.filter((item) => item.kind === "file").map((item) => item.name),
       },
     ]);
@@ -316,7 +350,8 @@ export function Chat({
     } catch (e) {
       const error = e as Error & { status?: number; code?: string };
       setItems((prev) => prev.filter((item) => item.key !== localKey));
-      if (error.code === "model_not_configured") setBanner("还没有配置模型——去左下角菜单「模型接入」填 baseURL / API Key / 模型");
+      if (error.code === "model_not_configured")
+        setBanner("还没有配置模型——去左下角菜单「模型接入」填 baseURL / API Key / 模型");
       else if (error.code === "model_not_multimodal") setComposerError(error.message);
       else setBanner(`发送失败：${error.message}`);
       return false;
@@ -424,7 +459,7 @@ export function Chat({
       } else if (event.type === "reasoning-delta") {
         setStream((s) => ({ reasoning: (s?.reasoning ?? "") + (event.text ?? ""), text: s?.text ?? "" }));
       } else if (event.type === "text-delta") {
-        setStream((s) => ({ reasoning: (s?.reasoning ?? ""), text: (s?.text ?? "") + (event.text ?? "") }));
+        setStream((s) => ({ reasoning: s?.reasoning ?? "", text: (s?.text ?? "") + (event.text ?? "") }));
       } else if (event.type === "assistant") {
         // 最终消息以日志为准，先把增量清掉；turn-end 时统一重放
         setStream(null);
@@ -471,7 +506,8 @@ export function Chat({
       } else if (event.type === "tool-result") {
         setItems((prev) =>
           prev.map((item) => {
-            if (!(item.kind === "receipt" && (item.key === `live-${event.id}` || item.key === `t${event.id}`))) return item;
+            if (!(item.kind === "receipt" && (item.key === `live-${event.id}` || item.key === `t${event.id}`)))
+              return item;
             const parsed = parseReceiptContent((event.content ?? []).map((b) => b.text ?? "").join(""));
             return {
               ...item,
@@ -541,22 +577,27 @@ export function Chat({
   };
 
   const partnerAvatar = (name: string, warm = false) => (
-    <span className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-sm font-semibold ${warm ? "bg-warm2 text-warm" : "bg-accent3 text-accent"}`}>
+    <span
+      className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-sm font-semibold ${warm ? "bg-warm2 text-warm" : "bg-accent3 text-accent"}`}
+    >
       {name.slice(0, 1)}
     </span>
   );
 
   const boundProvider = modelProviderId !== undefined ? providers.find((p) => p.id === modelProviderId) : undefined;
-  const agentDefaultProvider = currentAgent?.identity?.modelProviderId ? providers.find((p) => p.id === currentAgent.identity.modelProviderId) : undefined;
+  const agentDefaultProvider = currentAgent?.identity?.modelProviderId
+    ? providers.find((p) => p.id === currentAgent.identity.modelProviderId)
+    : undefined;
   const globalProvider = globalActiveId !== null ? providers.find((p) => p.id === globalActiveId) : undefined;
   const effectiveProvider = boundProvider ?? agentDefaultProvider ?? globalProvider;
-  const modelShortLabel = effectiveProvider ? `${effectiveProvider.platform || "自定义"} · ${effectiveProvider.model}` : "未配置模型";
-  const windowLabel = (p: ModelProvider): string => (p.contextWindow === null ? "默认 64K" : `${Math.round(p.contextWindow / 1000)}K`);
+  const modelShortLabel = effectiveProvider
+    ? `${effectiveProvider.platform || "自定义"} · ${effectiveProvider.model}`
+    : "未配置模型";
+  const windowLabel = (p: ModelProvider): string =>
+    p.contextWindow === null ? "默认 64K" : `${Math.round(p.contextWindow / 1000)}K`;
   // 图片能不能发，取决于当前生效的模型（会话绑定 → 伙伴默认 → 全局）
   const modelSupportsImages = effectiveProvider?.multimodal === true;
-  const imageBlockedHint = effectiveProvider
-    ? `当前模型 ${effectiveProvider.model} 不支持图片识别`
-    : "还没有配置模型";
+  const imageBlockedHint = effectiveProvider ? `当前模型 ${effectiveProvider.model} 不支持图片识别` : "还没有配置模型";
 
   return (
     <div className="flex h-full min-h-0 flex-1 overflow-hidden bg-surface">
@@ -566,9 +607,16 @@ export function Chat({
         <header className="relative flex items-center justify-between border-b border-line px-4 py-3" ref={headerRef}>
           <button
             className="flex items-center gap-2 rounded-lg px-1.5 py-1 transition hover:bg-surface2"
-            onClick={(e) => { e.stopPropagation(); setPickerOpen(!pickerOpen); }}
+            onClick={(e) => {
+              e.stopPropagation();
+              setPickerOpen(!pickerOpen);
+            }}
           >
-            {currentAgent ? <FaceAvatar name={currentAgent.name} face={currentAgent.identity} size={32} /> : partnerAvatar("助")}
+            {currentAgent ? (
+              <FaceAvatar name={currentAgent.name} face={currentAgent.identity} size={32} />
+            ) : (
+              partnerAvatar("助")
+            )}
             <div className="text-left">
               <div className="flex items-center gap-1 text-sm font-semibold text-ink">
                 <span>{currentAgent?.name ?? "默认助手"}</span>
@@ -580,10 +628,16 @@ export function Chat({
           <div className="flex items-center gap-2">
             <button
               className="hidden max-w-52 items-center gap-1.5 rounded-lg border border-line bg-surface px-3 py-1.5 text-sm font-medium text-ink transition hover:bg-surface2 md:flex"
-              onClick={(e) => { e.stopPropagation(); setPickerOpen(false); setModelPickerOpen(!modelPickerOpen); }}
+              onClick={(e) => {
+                e.stopPropagation();
+                setPickerOpen(false);
+                setModelPickerOpen(!modelPickerOpen);
+              }}
             >
               <span className="truncate">{modelShortLabel}</span>
-              <span className={`shrink-0 rounded px-1 py-0.5 text-[10px] font-normal ${boundProvider ? "bg-accent3 text-accent" : "bg-surface2 text-ink3"}`}>
+              <span
+                className={`shrink-0 rounded px-1 py-0.5 text-[10px] font-normal ${boundProvider ? "bg-accent3 text-accent" : "bg-surface2 text-ink3"}`}
+              >
                 {boundProvider ? "本会话" : agentDefaultProvider ? "伙伴默认" : "全局"}
               </span>
               <ChevronDownIcon className="h-3.5 w-3.5 shrink-0 text-ink3" />
@@ -591,14 +645,23 @@ export function Chat({
             <label className="hidden cursor-pointer items-center gap-2 text-xs text-ink2 md:flex">
               <span>思维链</span>
               <span className="relative inline-block h-5 w-9">
-                <input type="checkbox" className="peer sr-only" checked={showReasoning} onChange={(e) => toggleReasoning(e.target.checked)} />
+                <input
+                  type="checkbox"
+                  className="peer sr-only"
+                  checked={showReasoning}
+                  onChange={(e) => toggleReasoning(e.target.checked)}
+                />
                 <span className="absolute inset-0 rounded-full bg-ink3/40 transition peer-checked:bg-accent2" />
                 <span className="absolute left-0.5 top-0.5 h-4 w-4 rounded-full bg-surface shadow transition peer-checked:translate-x-4" />
               </span>
             </label>
             <button
               className="hidden items-center gap-1.5 rounded-lg border border-line bg-surface px-3 py-1.5 text-sm font-medium text-ink transition hover:bg-surface2 md:flex"
-              onClick={(e) => { e.stopPropagation(); setModelPickerOpen(false); setPickerOpen(!pickerOpen); }}
+              onClick={(e) => {
+                e.stopPropagation();
+                setModelPickerOpen(false);
+                setPickerOpen(!pickerOpen);
+              }}
             >
               <SwitchPartnerIcon className="h-4 w-4 text-ink2" />
               切换伙伴
@@ -606,7 +669,12 @@ export function Chat({
             {/* 窄屏：模型 / 思维链 / 切换伙伴收进这块可展开面板 */}
             <button
               className="flex items-center rounded-lg border border-line bg-surface px-2.5 py-2 text-ink2 transition hover:bg-surface2 md:hidden"
-              onClick={(e) => { e.stopPropagation(); setPickerOpen(false); setModelPickerOpen(false); setSessionPanel(!sessionPanel); }}
+              onClick={(e) => {
+                e.stopPropagation();
+                setPickerOpen(false);
+                setModelPickerOpen(false);
+                setSessionPanel(!sessionPanel);
+              }}
               title="会话设置"
             >
               <SlidersIcon className="h-4 w-4" />
@@ -654,7 +722,9 @@ export function Chat({
                 onClick={() => void pickModel(null)}
               >
                 <span className="min-w-0 flex-1">
-                  <span className="block truncate text-[14px] font-medium text-ink">自动{agentDefaultProvider ? `（${currentAgent?.name} 默认）` : ""}</span>
+                  <span className="block truncate text-[14px] font-medium text-ink">
+                    自动{agentDefaultProvider ? `（${currentAgent?.name} 默认）` : ""}
+                  </span>
                   <span className="block truncate text-xs text-ink3">
                     {(agentDefaultProvider ?? globalProvider)
                       ? `${(agentDefaultProvider ?? globalProvider)!.platform || "自定义"} · ${(agentDefaultProvider ?? globalProvider)!.model}`
@@ -672,7 +742,11 @@ export function Chat({
                   <span className="min-w-0 flex-1">
                     <span className="flex items-center gap-1.5 text-[14px] font-medium text-ink">
                       <span className="truncate">{p.platform || "自定义"}</span>
-                      {p.multimodal && <span className="shrink-0 rounded bg-accent3 px-1 py-0.5 text-[10px] font-normal text-accent">图片</span>}
+                      {p.multimodal && (
+                        <span className="shrink-0 rounded bg-accent3 px-1 py-0.5 text-[10px] font-normal text-accent">
+                          图片
+                        </span>
+                      )}
                     </span>
                     <span className="block truncate text-xs text-ink3">
                       {p.model} · 窗口 {windowLabel(p)}
@@ -693,10 +767,16 @@ export function Chat({
             <div className="absolute inset-x-0 top-full z-10 space-y-2 border-b border-line bg-surface px-4 py-3 shadow-sm md:hidden">
               <button
                 className="flex w-full items-center justify-between gap-2 rounded-lg border border-line bg-surface px-3 py-2 text-sm font-medium text-ink"
-                onClick={(e) => { e.stopPropagation(); setPickerOpen(false); setModelPickerOpen(!modelPickerOpen); }}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setPickerOpen(false);
+                  setModelPickerOpen(!modelPickerOpen);
+                }}
               >
                 <span className="truncate">{modelShortLabel}</span>
-                <span className={`shrink-0 rounded px-1 py-0.5 text-[10px] font-normal ${boundProvider ? "bg-accent3 text-accent" : "bg-surface2 text-ink3"}`}>
+                <span
+                  className={`shrink-0 rounded px-1 py-0.5 text-[10px] font-normal ${boundProvider ? "bg-accent3 text-accent" : "bg-surface2 text-ink3"}`}
+                >
                   {boundProvider ? "本会话" : agentDefaultProvider ? "伙伴默认" : "全局"}
                 </span>
                 <ChevronDownIcon className="h-3.5 w-3.5 shrink-0 text-ink3" />
@@ -704,14 +784,23 @@ export function Chat({
               <label className="flex cursor-pointer items-center justify-between text-sm text-ink2">
                 <span>思维链</span>
                 <span className="relative inline-block h-5 w-9">
-                  <input type="checkbox" className="peer sr-only" checked={showReasoning} onChange={(e) => toggleReasoning(e.target.checked)} />
+                  <input
+                    type="checkbox"
+                    className="peer sr-only"
+                    checked={showReasoning}
+                    onChange={(e) => toggleReasoning(e.target.checked)}
+                  />
                   <span className="absolute inset-0 rounded-full bg-ink3/40 transition peer-checked:bg-accent2" />
                   <span className="absolute left-0.5 top-0.5 h-4 w-4 rounded-full bg-surface shadow transition peer-checked:translate-x-4" />
                 </span>
               </label>
               <button
                 className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-line bg-surface px-3 py-2 text-sm font-medium text-ink transition hover:bg-surface2"
-                onClick={(e) => { e.stopPropagation(); setModelPickerOpen(false); setPickerOpen(!pickerOpen); }}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setModelPickerOpen(false);
+                  setPickerOpen(!pickerOpen);
+                }}
               >
                 <SwitchPartnerIcon className="h-4 w-4 text-ink2" />
                 切换伙伴
@@ -720,9 +809,7 @@ export function Chat({
           )}
         </header>
 
-        {banner && (
-          <div className="bg-warm2 px-4 py-2 text-sm text-warm">{banner}</div>
-        )}
+        {banner && <div className="bg-warm2 px-4 py-2 text-sm text-warm">{banner}</div>}
 
         {/* 消息流 */}
         <div
@@ -763,7 +850,12 @@ export function Chat({
                             className="cursor-zoom-in transition hover:opacity-90"
                             onClick={() => openImage({ src, name: `发送的图片 ${index + 1}` })}
                           >
-                            <img src={src} alt="发送的图片" loading="lazy" className="max-h-52 rounded-xl border border-line object-cover" />
+                            <img
+                              src={src}
+                              alt="发送的图片"
+                              loading="lazy"
+                              className="max-h-52 rounded-xl border border-line object-cover"
+                            />
                           </button>
                         );
                       })}
@@ -772,7 +864,10 @@ export function Chat({
                   {item.files.length > 0 && (
                     <div className="flex flex-wrap justify-end gap-1.5">
                       {item.files.map((name, index) => (
-                        <span key={index} className="rounded-lg border border-line bg-surface2 px-2.5 py-1.5 text-xs text-ink2">
+                        <span
+                          key={index}
+                          className="rounded-lg border border-line bg-surface2 px-2.5 py-1.5 text-xs text-ink2"
+                        >
                           📄 {name}
                         </span>
                       ))}
@@ -790,12 +885,18 @@ export function Chat({
               <div key={item.key} className="flex max-w-[85%] gap-2.5">
                 {(() => {
                   const speaker = agents.find((a) => a.id === item.agentId);
-                  return speaker ? <FaceAvatar name={speaker.name} face={speaker.identity} size={32} /> : partnerAvatar("助");
+                  return speaker ? (
+                    <FaceAvatar name={speaker.name} face={speaker.identity} size={32} />
+                  ) : (
+                    partnerAvatar("助")
+                  );
                 })()}
                 <div className="flex min-w-0 flex-1 flex-col gap-1.5">
                   {showReasoning && item.reasoning !== "" && (
                     <details className="group">
-                      <summary className="cursor-pointer list-none text-xs text-ink3 transition hover:text-ink">思考过程 · 点击展开</summary>
+                      <summary className="cursor-pointer list-none text-xs text-ink3 transition hover:text-ink">
+                        思考过程 · 点击展开
+                      </summary>
                       <div className="mt-1.5 rounded-lg border-l-2 border-accent bg-accent3/60 px-3 py-2 text-xs leading-relaxed text-ink2">
                         {item.reasoning}
                       </div>
@@ -808,13 +909,20 @@ export function Chat({
                     <span className="w-fit rounded-md bg-warm2 px-2 py-0.5 text-[11px] text-warm">已中止</span>
                   )}
                   {item.model !== undefined && (
-                    <span className="w-fit rounded-md bg-surface2 px-2 py-0.5 text-[11px] text-ink3" title="这条回复的生成模型">{item.model}</span>
+                    <span
+                      className="w-fit rounded-md bg-surface2 px-2 py-0.5 text-[11px] text-ink3"
+                      title="这条回复的生成模型"
+                    >
+                      {item.model}
+                    </span>
                   )}
                 </div>
               </div>
             ) : (
               <div key={item.key} className="flex gap-2.5">
-                <div className={`mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full ${item.ok ? "bg-accent3 text-accent" : "bg-warm2 text-warm"}`}>
+                <div
+                  className={`mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full ${item.ok ? "bg-accent3 text-accent" : "bg-warm2 text-warm"}`}
+                >
                   {item.ok ? <CheckSolidIcon className="h-4 w-4" /> : <span className="text-xs font-bold">✕</span>}
                 </div>
                 <div className="rounded-xl border border-line bg-accent3/50 px-3 py-2 text-sm">
@@ -869,13 +977,20 @@ export function Chat({
             onError={setComposerError}
           />
           {composerError && (
-            <p className="mb-2 rounded-lg border border-warm/40 bg-warm2/50 px-3 py-2 text-xs leading-relaxed text-warm">{composerError}</p>
+            <p className="mb-2 rounded-lg border border-warm/40 bg-warm2/50 px-3 py-2 text-xs leading-relaxed text-warm">
+              {composerError}
+            </p>
           )}
           {/* 等待队列（2026-09-27）：AI 输出期间发送的消息排队于此，回复完成后自动发出；可立即发送或删除 */}
           {queue.map((item) => (
-            <div key={item.key} className="mb-1.5 flex items-center gap-2 rounded-xl border border-line bg-surface2 px-3 py-2">
+            <div
+              key={item.key}
+              className="mb-1.5 flex items-center gap-2 rounded-xl border border-line bg-surface2 px-3 py-2"
+            >
               <div className="min-w-0 flex-1">
-                <p className="truncate text-sm text-ink">{item.text !== "" ? item.text : `（${item.attachments.length} 个附件）`}</p>
+                <p className="truncate text-sm text-ink">
+                  {item.text !== "" ? item.text : `（${item.attachments.length} 个附件）`}
+                </p>
                 <p className="text-xs text-ink3">
                   AI 回复完成后自动发送{item.attachments.length > 0 ? ` · ${item.attachments.length} 个附件` : ""}
                 </p>

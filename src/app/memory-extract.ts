@@ -129,10 +129,6 @@ interface LedgerRow {
   reason: string | null;
 }
 
-function fmtDate(ts: number): string {
-  return new Date(ts).toLocaleDateString("zh-CN");
-}
-
 /** 账本行 → 文本（void 行显式标注"已作废"——作废本身也是记忆事件） */
 export function renderLedgerRow(r: LedgerRow, planTitles: Map<string, string>): string {
   switch (r.kind) {
@@ -191,7 +187,9 @@ export function parseDecisionsJson(text: string): ExtractionResponse | null {
     if (!Array.isArray(parsed.memories)) return null;
     return {
       memories: parsed.memories.filter((d): d is ExtractionDecision => typeof d === "object" && d !== null),
-      ...(Array.isArray(parsed.topics) ? { topics: parsed.topics.filter((t): t is string => typeof t === "string") } : {}),
+      ...(Array.isArray(parsed.topics)
+        ? { topics: parsed.topics.filter((t): t is string => typeof t === "string") }
+        : {}),
     };
   } catch {
     return null;
@@ -260,7 +258,9 @@ export function buildExtractUserPrompt(input: {
     parts.push(`本会话更早的内容（只读上下文，不要从中记录）：\n${input.contextLines.map((l) => `- ${l}`).join("\n")}`);
   }
   if (input.knownTopics.length > 0) {
-    parts.push(`该用户已跟踪的主题（输出 topics 字段时尽量原样复用）：\n${input.knownTopics.map((t) => `- ${t}`).join("\n")}`);
+    parts.push(
+      `该用户已跟踪的主题（输出 topics 字段时尽量原样复用）：\n${input.knownTopics.map((t) => `- ${t}`).join("\n")}`,
+    );
   }
   parts.push(
     input.candidates.length === 0
@@ -268,7 +268,9 @@ export function buildExtractUserPrompt(input: {
       : `已有笔记（target 引用其序号）：\n${input.candidates.map((item, i) => `[${i}] (${KIND_LABELS[item.kind]}${item.topic !== "" ? `·${item.topic}` : ""}) ${item.content}`).join("\n")}`,
   );
   if (input.tombstoneTopics.length > 0) {
-    parts.push(`用户删除过以下主题的记忆，除非输入说了真正的新内容，不要重新记录：\n${input.tombstoneTopics.map((t) => `- ${t}`).join("\n")}`);
+    parts.push(
+      `用户删除过以下主题的记忆，除非输入说了真正的新内容，不要重新记录：\n${input.tombstoneTopics.map((t) => `- ${t}`).join("\n")}`,
+    );
   }
   parts.push(
     `输入（${input.segmentHeader}）：\n<transcript>\n${input.lines
@@ -328,7 +330,14 @@ export class MemoryExtractor {
     const now = this.deps.now();
     this.ensureMetaRow(uid);
     this.deps.memory.patchMeta(uid, { inFlightSince: now });
-    let summary: ExtractSummary = { segments: 0, added: 0, updated: 0, deleted: 0, cursorAdvanced: false, truncated: false };
+    let summary: ExtractSummary = {
+      segments: 0,
+      added: 0,
+      updated: 0,
+      deleted: 0,
+      cursorAdvanced: false,
+      truncated: false,
+    };
     try {
       const built = await this.deps.adapterFor(uid);
       if (!built) {
@@ -365,7 +374,13 @@ export class MemoryExtractor {
            AND c.cid NOT LIKE ?
          ORDER BY ce.id LIMIT 400`,
       )
-      .all(uid, cursor ?? 0, `${TASK_FEED_CID_PREFIX}%`) as unknown as { eid: number; cid: string; ts: number; role: string | null; event_json: string }[];
+      .all(uid, cursor ?? 0, `${TASK_FEED_CID_PREFIX}%`) as unknown as {
+      eid: number;
+      cid: string;
+      ts: number;
+      role: string | null;
+      event_json: string;
+    }[];
 
     type Msg = { eid: number; cid: string; ts: number; role: string; text: string };
     const msgs: Msg[] = [];
@@ -396,7 +411,11 @@ export class MemoryExtractor {
         currentCid = m.cid;
         currentCount = 0;
       }
-      segments[segments.length - 1]!.lines.push({ text: `${m.role === "assistant" ? "助手" : "用户"}: ${m.text}`, ts: m.ts, sourceRef: `chat:${m.cid}#${m.eid}` });
+      segments[segments.length - 1]!.lines.push({
+        text: `${m.role === "assistant" ? "助手" : "用户"}: ${m.text}`,
+        ts: m.ts,
+        sourceRef: `chat:${m.cid}#${m.eid}`,
+      });
       currentLastTs = m.ts;
       currentCount += 1;
     }
@@ -406,7 +425,9 @@ export class MemoryExtractor {
       const cid = seg.lines[0]?.sourceRef.split("#")[0].slice("chat:".length) ?? "";
       if (cid === "") continue;
       const prior = this.deps.db
-        .prepare("SELECT event_json FROM conversation_events WHERE cid = ? AND type = 'user/message' ORDER BY seq DESC LIMIT ?")
+        .prepare(
+          "SELECT event_json FROM conversation_events WHERE cid = ? AND type = 'user/message' ORDER BY seq DESC LIMIT ?",
+        )
         .all(cid, EXTRACT_CONTEXT_LINES) as unknown as { event_json: string }[];
       seg.context = prior
         .reverse()
@@ -424,14 +445,16 @@ export class MemoryExtractor {
     const capped = segments.slice(0, EXTRACT_MAX_CHAT_SEGMENTS);
     for (let i = 0; i < capped.length; i++) {
       const seg = capped[i]!;
-      seg.advance.chatEventId = Number((seg.lines[seg.lines.length - 1]?.sourceRef.split("#")[1] ?? cursor ?? 0));
+      seg.advance.chatEventId = Number(seg.lines[seg.lines.length - 1]?.sourceRef.split("#")[1] ?? cursor ?? 0);
     }
     return { segments: capped, truncated: segments.length > capped.length };
   }
 
   private ledgerSegment(uid: string, cursor: number | undefined): ExtractSegment | null {
     const rows = this.deps.db
-      .prepare("SELECT seq, kind, ts, time, category, note, value, unit, plan_id, title, scope, due, checkin_plan_id, done, target_seq, reason FROM ledger_entries WHERE uid = ? AND seq > ? ORDER BY seq LIMIT ?")
+      .prepare(
+        "SELECT seq, kind, ts, time, category, note, value, unit, plan_id, title, scope, due, checkin_plan_id, done, target_seq, reason FROM ledger_entries WHERE uid = ? AND seq > ? ORDER BY seq LIMIT ?",
+      )
       // 起点 -1：账本首笔 seq=0，seq > 0 会永久漏掉它（cursor ?? 0 的教训）
       .all(uid, cursor ?? -1, EXTRACT_MAX_ROWS_NON_CHAT + 1) as unknown as LedgerRow[];
     if (rows.length === 0) return null;
@@ -456,14 +479,18 @@ export class MemoryExtractor {
 
   private tasksSegment(uid: string): { segment: ExtractSegment | null; fingerprint: string } {
     const rows = this.deps.db
-      .prepare("SELECT id, title, instruction, trigger_json, enabled, last_run_ts, tz_offset_minutes FROM tasks WHERE uid = ? ORDER BY created_ts, id")
+      .prepare(
+        "SELECT id, title, instruction, trigger_json, enabled, last_run_ts, tz_offset_minutes FROM tasks WHERE uid = ? ORDER BY created_ts, id",
+      )
       .all(uid) as unknown as TaskRow[];
-    const canonical = rows.map((r) => `${r.id}|${r.title}|${r.instruction}|${r.trigger_json}|${r.enabled}|${r.last_run_ts ?? 0}`).join("\n");
+    const canonical = rows
+      .map((r) => `${r.id}|${r.title}|${r.instruction}|${r.trigger_json}|${r.enabled}|${r.last_run_ts ?? 0}`)
+      .join("\n");
     const fingerprint = createHash("sha1").update(canonical).digest("hex");
     const meta = this.deps.memory.metaRow(uid);
     if (rows.length === 0 || meta.tasksFingerprint === fingerprint) return { segment: null, fingerprint };
     const lines: ExtractLine[] = rows.slice(0, EXTRACT_MAX_ROWS_NON_CHAT).map((r) => {
-      let trigger = "";
+      let trigger: string;
       try {
         trigger = describeTrigger(JSON.parse(r.trigger_json) as TaskTrigger, r.tz_offset_minutes);
       } catch {
@@ -490,7 +517,14 @@ export class MemoryExtractor {
   // ── 提取主流程 ──
 
   async extractOnce(uid: string, adapter: LlmAdapter, model: string): Promise<ExtractSummary> {
-    const summary: ExtractSummary = { segments: 0, added: 0, updated: 0, deleted: 0, cursorAdvanced: false, truncated: false };
+    const summary: ExtractSummary = {
+      segments: 0,
+      added: 0,
+      updated: 0,
+      deleted: 0,
+      cursorAdvanced: false,
+      truncated: false,
+    };
     this.ensureMetaRow(uid);
     this.deps.memory.expireOverdue(uid); // 先清过期：过期条目不该出现在候选里
 
@@ -504,7 +538,8 @@ export class MemoryExtractor {
     summary.truncated = chat.truncated;
     if (segments.length === 0) {
       // 没有新输入也要更新任务指纹（任务被清空到与指纹一致的状态）
-      if (tasks.fingerprint !== meta.tasksFingerprint) this.deps.memory.patchMeta(uid, { tasksFingerprint: tasks.fingerprint });
+      if (tasks.fingerprint !== meta.tasksFingerprint)
+        this.deps.memory.patchMeta(uid, { tasksFingerprint: tasks.fingerprint });
       return { ...summary, skipped: "no_new_input" };
     }
 
@@ -524,7 +559,7 @@ export class MemoryExtractor {
         lines: segment.lines,
       });
 
-      let text = "";
+      let text: string;
       try {
         let response = await adapter.complete({
           provider: "memory",
@@ -533,7 +568,10 @@ export class MemoryExtractor {
           messages: [{ role: "user", content: [{ type: "text", text: userPrompt }] }],
           maxTokens: EXTRACT_BUDGET_TOKENS,
         });
-        text = response.message.content.filter((b): b is { type: "text"; text: string } => b.type === "text").map((b) => b.text).join("\n");
+        text = response.message.content
+          .filter((b): b is { type: "text"; text: string } => b.type === "text")
+          .map((b) => b.text)
+          .join("\n");
         let parsed = parseDecisionsJson(text);
         if (parsed === null) {
           // 截断/垃圾输出重试一次（推理模型可能把预算花在思考上）
@@ -544,7 +582,10 @@ export class MemoryExtractor {
             messages: [{ role: "user", content: [{ type: "text", text: userPrompt }] }],
             maxTokens: EXTRACT_BUDGET_RETRY_TOKENS,
           });
-          text = response.message.content.filter((b): b is { type: "text"; text: string } => b.type === "text").map((b) => b.text).join("\n");
+          text = response.message.content
+            .filter((b): b is { type: "text"; text: string } => b.type === "text")
+            .map((b) => b.text)
+            .join("\n");
           parsed = parseDecisionsJson(text);
         }
         if (parsed === null) {
@@ -592,7 +633,9 @@ export class MemoryExtractor {
   /** 候选旧条目：与该段相关的优先——语义（向量检索，2026-09-18）→ 词法 → importance/新近前缀（WeKnora narrowToRelevant）。
    *  interest 是主题机制专属的常驻锚点，对提取模型不可见（不可被 update/delete/合并取代） */
   private async selectCandidates(uid: string, segment: ExtractSegment): Promise<MemoryItem[]> {
-    const items = this.deps.memory.listItems(uid, { status: "active", limit: 200 }).filter((i) => i.kind !== "interest");
+    const items = this.deps.memory
+      .listItems(uid, { status: "active", limit: 200 })
+      .filter((i) => i.kind !== "interest");
     if (items.length <= EXTRACT_CANDIDATES) return items;
     const query = segment.lines.map((l) => l.text).join("\n");
     if (this.deps.vectorCandidates) {
@@ -604,7 +647,9 @@ export class MemoryExtractor {
     }
     const scored = items
       .map((item) => ({ item, score: lexicalScore(query, item) }))
-      .sort((a, b) => b.score - a.score || b.item.importance - a.item.importance || b.item.validFrom - a.item.validFrom);
+      .sort(
+        (a, b) => b.score - a.score || b.item.importance - a.item.importance || b.item.validFrom - a.item.validFrom,
+      );
     return scored.slice(0, EXTRACT_CANDIDATES).map((s) => s.item);
   }
 
@@ -622,7 +667,9 @@ export class MemoryExtractor {
       const action = String(decision.action ?? "").toLowerCase();
       const content = sanitizeMemoryContent(String(decision.content ?? ""));
       // interest 不对模型开放（只能由主题计数晋升产生）；模型输出未知 kind 一律按 fact
-      const kind = (["profile", "preference", "fact", "task"] as readonly string[]).includes(String(decision.kind)) ? (decision.kind as MemoryKind) : "fact";
+      const kind = (["profile", "preference", "fact", "task"] as readonly string[]).includes(String(decision.kind))
+        ? (decision.kind as MemoryKind)
+        : "fact";
       const sourceRef = this.resolveSource(segment, decision.source);
 
       if (action === "add" && content !== "") {
@@ -677,13 +724,16 @@ export class MemoryExtractor {
 
   private resolveSource(segment: ExtractSegment, source: number | null | undefined): string | undefined {
     if (segment.lines.length === 0) return undefined;
-    if (typeof source === "number" && source >= 1 && source <= segment.lines.length) return segment.lines[source - 1]!.sourceRef;
+    if (typeof source === "number" && source >= 1 && source <= segment.lines.length)
+      return segment.lines[source - 1]!.sourceRef;
     return segment.lines[0]!.sourceRef;
   }
 
   private advanceSegment(uid: string, segment: ExtractSegment, tasksFingerprint: string): void {
-    if (segment.advance.chatEventId !== undefined) this.deps.memory.patchMeta(uid, { extractCursor: segment.advance.chatEventId });
-    if (segment.advance.ledgerSeq !== undefined) this.deps.memory.patchMeta(uid, { ledgerCursor: segment.advance.ledgerSeq });
+    if (segment.advance.chatEventId !== undefined)
+      this.deps.memory.patchMeta(uid, { extractCursor: segment.advance.chatEventId });
+    if (segment.advance.ledgerSeq !== undefined)
+      this.deps.memory.patchMeta(uid, { ledgerCursor: segment.advance.ledgerSeq });
     if (segment.surface === "tasks") this.deps.memory.patchMeta(uid, { tasksFingerprint });
   }
 
@@ -698,7 +748,8 @@ export class MemoryExtractor {
       if (last !== undefined && now - last < CONSOLIDATE_FORCED_LIMIT_MS) return { ...summary, skipped: "too_soon" };
       this.lastForced.set(uid, now);
     } else {
-      if (meta.consolidatedTs !== undefined && now - meta.consolidatedTs < MEMORY_STALE_MS) return { ...summary, skipped: "too_soon" };
+      if (meta.consolidatedTs !== undefined && now - meta.consolidatedTs < MEMORY_STALE_MS)
+        return { ...summary, skipped: "too_soon" };
     }
 
     this.ensureMetaRow(uid);
@@ -729,7 +780,14 @@ export class MemoryExtractor {
 
   /** 近重复合并：词重叠(Jaccard)≥0.55 的条目组 → LLM 裁决合并为一句（≤3 组/次） */
   private async mergeRedundant(uid: string, adapter: LlmAdapter, model: string, items: MemoryItem[]): Promise<number> {
-    const tokenSets = items.map((item) => new Set(sanitizeMemoryContent(`${item.topic} ${item.content}`).toLowerCase().match(/[\u4e00-\u9fff]|[a-z0-9]+/g) ?? []));
+    const tokenSets = items.map(
+      (item) =>
+        new Set(
+          sanitizeMemoryContent(`${item.topic} ${item.content}`)
+            .toLowerCase()
+            .match(/[\u4e00-\u9fff]|[a-z0-9]+/g) ?? [],
+        ),
+    );
     const used = new Set<number>();
     const clusters: number[][] = [];
     for (let i = 0; i < items.length; i++) {
@@ -765,7 +823,10 @@ ${group.map((item, i) => `[${i}] (${KIND_LABELS[item.kind]}${item.topic !== "" ?
           messages: [{ role: "user", content: [{ type: "text", text: prompt }] }],
           maxTokens: 300,
         });
-        const text = response.message.content.filter((b): b is { type: "text"; text: string } => b.type === "text").map((b) => b.text).join("");
+        const text = response.message.content
+          .filter((b): b is { type: "text"; text: string } => b.type === "text")
+          .map((b) => b.text)
+          .join("");
         const start = text.indexOf("{");
         const end = text.lastIndexOf("}");
         if (start === -1 || end <= start) continue;
@@ -802,7 +863,8 @@ ${group.map((item, i) => `[${i}] (${KIND_LABELS[item.kind]}${item.topic !== "" ?
  * 幂等：meta 表 memory_v2_migrated 标记防重跑。
  */
 export function migrateLegacyMemory(db: DatabaseSync, deps: { now(): number; randomUUID(): string }): void {
-  const flag = db.prepare("SELECT value FROM meta WHERE key = 'memory_v2_migrated'").get() as { value: string } | undefined;
+  const flag = db.prepare("SELECT value FROM meta WHERE key = 'memory_v2_migrated'").get() as
+    { value: string } | undefined;
   if (flag) return;
 
   // 无旧表（schema v2 起不再建；老库由 dropLegacyTables 删）：新库无历史可迁，直接落标记
@@ -822,7 +884,9 @@ export function migrateLegacyMemory(db: DatabaseSync, deps: { now(): number; ran
   );
 
   // l2_entries → fact 条目
-  const l2rows = db.prepare("SELECT uid, surface, id, section, text, refs_json, created_ts FROM l2_entries").all() as unknown as {
+  const l2rows = db
+    .prepare("SELECT uid, surface, id, section, text, refs_json, created_ts FROM l2_entries")
+    .all() as unknown as {
     uid: string;
     surface: string;
     id: string;
@@ -831,7 +895,7 @@ export function migrateLegacyMemory(db: DatabaseSync, deps: { now(): number; ran
     refs_json: string;
     created_ts: number;
   }[];
-  let refs0: string | null = null;
+  let refs0: string | null;
   for (const row of l2rows) {
     try {
       const refs = JSON.parse(row.refs_json) as string[];
@@ -840,11 +904,27 @@ export function migrateLegacyMemory(db: DatabaseSync, deps: { now(): number; ran
       refs0 = null;
     }
     const content = [...row.text].slice(0, 600).join("");
-    insertItem.run(row.uid, `m_${row.id.replace(/-/g, "").slice(0, 20)}`, "fact", "extracted", row.section, memoryItemKey(row.section, content), content, 3, refs0 ?? `${row.surface}:legacy`, row.created_ts);
+    insertItem.run(
+      row.uid,
+      `m_${row.id.replace(/-/g, "").slice(0, 20)}`,
+      "fact",
+      "extracted",
+      row.section,
+      memoryItemKey(row.section, content),
+      content,
+      3,
+      refs0 ?? `${row.surface}:legacy`,
+      row.created_ts,
+    );
   }
 
   // memory_slots 非空槽 → 每槽一条 manual 条目（手编即免疫后台覆盖）
-  const slotKind: Record<string, MemoryKind> = { profile: "profile", scope: "task", recent: "fact", preferences: "preference" };
+  const slotKind: Record<string, MemoryKind> = {
+    profile: "profile",
+    scope: "task",
+    recent: "fact",
+    preferences: "preference",
+  };
   const slotRows = db.prepare("SELECT uid, slot, content_md, updated_ts FROM memory_slots").all() as unknown as {
     uid: string;
     slot: string;
@@ -856,17 +936,36 @@ export function migrateLegacyMemory(db: DatabaseSync, deps: { now(): number; ran
     if (!kind) continue;
     const content = [...stripFootnotes(row.content_md).trim()].slice(0, 600).join("");
     if (content === "") continue;
-    insertItem.run(row.uid, `m_slot_${row.slot}_${deps.randomUUID().slice(0, 8)}`, kind, "manual", row.slot, memoryItemKey(row.slot, content), content, 4, null, row.updated_ts ?? now);
+    insertItem.run(
+      row.uid,
+      `m_slot_${row.slot}_${deps.randomUUID().slice(0, 8)}`,
+      kind,
+      "manual",
+      row.slot,
+      memoryItemKey(row.slot, content),
+      content,
+      4,
+      null,
+      row.updated_ts ?? now,
+    );
   }
 
   // 水位线初始化 = 现状（chat 消息 / ledger seq / tasks 指纹）
-  const uids = db.prepare("SELECT DISTINCT uid FROM conversations UNION SELECT DISTINCT uid FROM ledger_entries UNION SELECT DISTINCT uid FROM users").all() as unknown as {
+  const uids = db
+    .prepare(
+      "SELECT DISTINCT uid FROM conversations UNION SELECT DISTINCT uid FROM ledger_entries UNION SELECT DISTINCT uid FROM users",
+    )
+    .all() as unknown as {
     uid: string;
   }[];
   const ensureMeta = db.prepare("INSERT OR IGNORE INTO memory_meta (uid, runs) VALUES (?, 0)");
-  const maxChat = db.prepare("SELECT MAX(ce.id) AS m FROM conversation_events ce JOIN conversations c ON c.cid = ce.cid WHERE c.uid = ?");
+  const maxChat = db.prepare(
+    "SELECT MAX(ce.id) AS m FROM conversation_events ce JOIN conversations c ON c.cid = ce.cid WHERE c.uid = ?",
+  );
   const maxLedger = db.prepare("SELECT MAX(seq) AS m FROM ledger_entries WHERE uid = ?");
-  const tasksRows = db.prepare("SELECT id, title, instruction, trigger_json, enabled, last_run_ts FROM tasks WHERE uid = ? ORDER BY created_ts, id");
+  const tasksRows = db.prepare(
+    "SELECT id, title, instruction, trigger_json, enabled, last_run_ts FROM tasks WHERE uid = ? ORDER BY created_ts, id",
+  );
   const patchMeta = db.prepare(
     "UPDATE memory_meta SET extract_cursor = ?, ledger_cursor = ?, tasks_fingerprint = ? WHERE uid = ?",
   );
@@ -878,7 +977,13 @@ export function migrateLegacyMemory(db: DatabaseSync, deps: { now(): number; ran
     const fingerprint =
       tasks.length === 0
         ? ""
-        : createHash("sha1").update(tasks.map((r) => `${r.id}|${r.title}|${r.instruction}|${r.trigger_json}|${r.enabled}|${r.last_run_ts ?? 0}`).join("\n")).digest("hex");
+        : createHash("sha1")
+            .update(
+              tasks
+                .map((r) => `${r.id}|${r.title}|${r.instruction}|${r.trigger_json}|${r.enabled}|${r.last_run_ts ?? 0}`)
+                .join("\n"),
+            )
+            .digest("hex");
     patchMeta.run(chat.m ?? 0, ledger.m ?? null, fingerprint, uid);
   }
 

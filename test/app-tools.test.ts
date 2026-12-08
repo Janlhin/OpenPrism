@@ -22,7 +22,16 @@ async function freshTools() {
   return { ledger, tools, by: (name: string) => tools.find((t) => t.name === name)! };
 }
 
-const ctx = { signal: new AbortController().signal, env: { fetch: async () => { throw new Error("no net"); }, now: () => 0, randomUUID: () => "x" } } as Parameters<ToolDefinition["execute"]>[1];
+const ctx = {
+  signal: new AbortController().signal,
+  env: {
+    fetch: async () => {
+      throw new Error("no net");
+    },
+    now: () => 0,
+    randomUUID: () => "x",
+  },
+} as Parameters<ToolDefinition["execute"]>[1];
 
 describe("record_flow", () => {
   it("落一笔 agent 来源流水：默认 time=now，actor 带会话归属", async () => {
@@ -81,7 +90,9 @@ describe("query_ledger", () => {
     expect(today.plans.length).toBe(1);
     const plans = (await by("query_ledger").execute({ what: "plans" }, ctx)) as { plans: { title: string }[] };
     expect(plans.plans[0]!.title).toBe("读书");
-    const flows = (await by("query_ledger").execute({ what: "flows", category: "运动" }, ctx)) as { flows: { seq: number; category: string }[] };
+    const flows = (await by("query_ledger").execute({ what: "flows", category: "运动" }, ctx)) as {
+      flows: { seq: number; category: string }[];
+    };
     expect(flows.flows.length).toBe(1);
     expect(flows.flows[0]!.category).toBe("运动");
     expect(Number.isInteger(flows.flows[0]!.seq)).toBe(true); // seq 是 void_flow 的引用凭据
@@ -91,7 +102,10 @@ describe("query_ledger", () => {
 describe("void_flow / cancel_plan（作废回路，2026-09-04 补）", () => {
   it("void_flow 按 seq 作废：折叠后不可见、审计层保留；坏 seq 抛错", async () => {
     const { ledger, by } = await freshTools();
-    const flow = (await by("record_flow").execute({ category: "餐饮", value: 999 }, ctx)) as { seq: number; category: string };
+    const flow = (await by("record_flow").execute({ category: "餐饮", value: 999 }, ctx)) as {
+      seq: number;
+      category: string;
+    };
     await by("void_flow").execute({ seq: flow.seq, reason: "记错金额" }, ctx);
     expect(ledger.activeRecords().some((r) => r.seq === flow.seq)).toBe(false); // 折叠剔除
     expect(ledger.readAll().some((r) => r.kind === "void")).toBe(true); // 审计保留
@@ -133,7 +147,10 @@ describe("工具契约", () => {
 
   it("render 产出文本块（模型输入与 UI 共用）", async () => {
     const { by } = await freshTools();
-    const blocks = by("record_flow").output.render({ category: "餐饮", value: 28 }, { seq: 0, time: NOW, category: "餐饮" });
+    const blocks = by("record_flow").output.render(
+      { category: "餐饮", value: 28 },
+      { seq: 0, time: NOW, category: "餐饮" },
+    );
     const first = blocks[0] as { type: string; text: string };
     expect(first.type).toBe("text");
     expect(first.text).toContain("餐饮");
@@ -143,7 +160,9 @@ describe("工具契约", () => {
 describe("目标层级下线（2026-09-30 SDD）：goal 工具不存在、goalId 入参明确报错、what=goals 下线", () => {
   it("create_plan/update_plan 传 goalId → 明确报错而非静默忽略（防老对话上下文错行为）", async () => {
     const { by } = await freshTools();
-    await expect(by("create_plan").execute({ title: "里程碑", scope: "deadline", due: "2026-10-15", goalId: "goal-any" }, ctx)).rejects.toThrow("已下线");
+    await expect(
+      by("create_plan").execute({ title: "里程碑", scope: "deadline", due: "2026-10-15", goalId: "goal-any" }, ctx),
+    ).rejects.toThrow("已下线");
     const plan = (await by("create_plan").execute({ title: "日记", scope: "day" }, ctx)) as { planId: string };
     await expect(by("update_plan").execute({ planId: plan.planId, goalId: "goal-any" }, ctx)).rejects.toThrow("已下线");
     await expect(by("update_plan").execute({ planId: plan.planId, goalId: "" }, ctx)).rejects.toThrow("已下线"); // 空串（原"解除挂载"语义）同样拒绝
@@ -161,32 +180,58 @@ describe("目标层级下线（2026-09-30 SDD）：goal 工具不存在、goalId
 describe("update_plan（2026-09-29 账本工具能力补全）", () => {
   it("改标题与顺延 due：planId 不变、旧记录被 void、查询反映新值", async () => {
     const { ledger, by } = await freshTools();
-    const plan = (await by("create_plan").execute({ title: "交报告", scope: "deadline", due: "2026-09-05" }, ctx)) as { planId: string };
-    const upd = (await by("update_plan").execute({ planId: plan.planId, title: "交年度报告", due: "2026-09-10" }, ctx)) as {
+    const plan = (await by("create_plan").execute({ title: "交报告", scope: "deadline", due: "2026-09-05" }, ctx)) as {
+      planId: string;
+    };
+    const upd = (await by("update_plan").execute(
+      { planId: plan.planId, title: "交年度报告", due: "2026-09-10" },
+      ctx,
+    )) as {
       planId: string;
       title: string;
     };
     expect(upd).toMatchObject({ planId: plan.planId, title: "交年度报告" });
-    const plans = (await by("query_ledger").execute({ what: "plans" }, ctx)) as { plans: { planId: string; title: string; due: string }[] };
+    const plans = (await by("query_ledger").execute({ what: "plans" }, ctx)) as {
+      plans: { planId: string; title: string; due: string }[];
+    };
     expect(plans.plans[0]).toMatchObject({ planId: plan.planId, title: "交年度报告", due: "2026-09-10" });
     // 折叠层只剩一条该 planId 的 plan；readAll 里旧记录被 void 引用（历史审计保留）
-    expect(ledger.activeRecords().filter((r) => r.kind === "plan" && (r as PlanRecord).planId === plan.planId)).toHaveLength(1);
+    expect(
+      ledger.activeRecords().filter((r) => r.kind === "plan" && (r as PlanRecord).planId === plan.planId),
+    ).toHaveLength(1);
     expect(ledger.readAll().filter((r) => r.kind === "void")).toHaveLength(1);
   });
 
   it("修订剥离历史 goalId（目标层级下线）：修订后的新版本不带 goalId，已打的卡不因修订丢失", async () => {
     const { ledger, by } = await freshTools();
     // 直写一笔带 goalId 的历史计划（工具面已无法产生，模拟存量数据）
-    const legacy = await ledger.append({ kind: "plan", source: "ui", planId: "plan-legacy01", title: "挂过树的旧打卡点", scope: "deadline", due: "2026-10-01", goalId: "goal-dead" }, 1000);
+    const legacy = await ledger.append(
+      {
+        kind: "plan",
+        source: "ui",
+        planId: "plan-legacy01",
+        title: "挂过树的旧打卡点",
+        scope: "deadline",
+        due: "2026-10-01",
+        goalId: "goal-dead",
+      },
+      1000,
+    );
     await by("checkin_plan").execute({ planId: "plan-legacy01" }, ctx);
     await by("update_plan").execute({ planId: "plan-legacy01", title: "改名后的旧打卡点" }, ctx);
-    const after = (await by("query_ledger").execute({ what: "plans" }, ctx)) as { plans: { planId: string; title: string }[] };
+    const after = (await by("query_ledger").execute({ what: "plans" }, ctx)) as {
+      plans: { planId: string; title: string }[];
+    };
     expect(after.plans.find((p) => p.planId === "plan-legacy01")!.title).toBe("改名后的旧打卡点");
     // 断言落到账本行（评审 2026-09-30 testing）：plans 投影无条件不含 goalId，测不到真剥离；
     // PUT /api/plans 与工具共用 mergePlanUpdate，这条同时守住两路
-    const activeRow = ledger.activeRecords().find((r) => r.kind === "plan" && (r as PlanRecord).planId === "plan-legacy01") as object;
+    const activeRow = ledger
+      .activeRecords()
+      .find((r) => r.kind === "plan" && (r as PlanRecord).planId === "plan-legacy01") as object;
     expect("goalId" in activeRow).toBe(false);
-    const today = (await by("query_ledger").execute({ what: "today" }, ctx)) as { plans: { planId: string; state: string }[] };
+    const today = (await by("query_ledger").execute({ what: "today" }, ctx)) as {
+      plans: { planId: string; state: string }[];
+    };
     expect(today.plans.find((p) => p.planId === "plan-legacy01")!.state).toBe("done"); // 打卡史保留
     expect(ledger.readAll().some((r) => r.seq === legacy.seq && r.kind === "plan")).toBe(true); // 旧行留痕未删
   });
@@ -203,13 +248,18 @@ describe("checkin_plan 补卡 + void_flow 撤卡（2026-09-29）", () => {
   it("date/time 补历史卡：at 落在指定当地日与时刻；回执带 seq（撤卡凭据）", async () => {
     const { by } = await freshTools();
     const plan = (await by("create_plan").execute({ title: "背单词", scope: "day" }, ctx)) as { planId: string };
-    const checkin = (await by("checkin_plan").execute({ planId: plan.planId, date: "2026-09-01", time: "09:30" }, ctx)) as {
+    const checkin = (await by("checkin_plan").execute(
+      { planId: plan.planId, date: "2026-09-01", time: "09:30" },
+      ctx,
+    )) as {
       at: number;
       seq: number;
     };
     expect(Number.isInteger(checkin.seq)).toBe(true);
     const d = new Date(checkin.at);
-    expect(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`).toBe("2026-09-01");
+    expect(
+      `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`,
+    ).toBe("2026-09-01");
     expect(`${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`).toBe("09:30");
   });
 
@@ -224,7 +274,9 @@ describe("checkin_plan 补卡 + void_flow 撤卡（2026-09-29）", () => {
   it("撤卡：day 型打完 void 后回到待做；deadline 型 doneEver 消失回到未开始", async () => {
     const { by } = await freshTools();
     const stateOf = async (planId: string) => {
-      const today = (await by("query_ledger").execute({ what: "today" }, ctx)) as { plans: { planId: string; state: string }[] };
+      const today = (await by("query_ledger").execute({ what: "today" }, ctx)) as {
+        plans: { planId: string; state: string }[];
+      };
       return today.plans.find((p) => p.planId === planId)!.state;
     };
     const day = (await by("create_plan").execute({ title: "跑步", scope: "day" }, ctx)) as { planId: string };
@@ -233,7 +285,9 @@ describe("checkin_plan 补卡 + void_flow 撤卡（2026-09-29）", () => {
     await by("void_flow").execute({ seq: c1.seq, reason: "打错了" }, ctx);
     expect(await stateOf(day.planId)).toBe("todo");
 
-    const dl = (await by("create_plan").execute({ title: "交报告", scope: "deadline", due: "2026-09-10" }, ctx)) as { planId: string };
+    const dl = (await by("create_plan").execute({ title: "交报告", scope: "deadline", due: "2026-09-10" }, ctx)) as {
+      planId: string;
+    };
     const c2 = (await by("checkin_plan").execute({ planId: dl.planId }, ctx)) as { seq: number };
     expect(await stateOf(dl.planId)).toBe("done");
     await by("void_flow").execute({ seq: c2.seq }, ctx);
@@ -246,7 +300,10 @@ describe("checkin_plan 补卡 + void_flow 撤卡（2026-09-29）", () => {
     const planSeq = ledger.activeRecords().find((r) => r.kind === "plan")!.seq;
     await expect(by("void_flow").execute({ seq: planSeq }, ctx)).rejects.toThrow("cancel_plan");
     // 历史 goal 行休眠保留（目标层级下线）：不可作废，报错明说
-    const goal = await ledger.append({ kind: "goal", source: "ui", goalId: "goal-hist", level: "direction", title: "健康", status: "active" }, 1000);
+    const goal = await ledger.append(
+      { kind: "goal", source: "ui", goalId: "goal-hist", level: "direction", title: "健康", status: "active" },
+      1000,
+    );
     await expect(by("void_flow").execute({ seq: goal.seq }, ctx)).rejects.toThrow("已下线");
   });
 });
@@ -257,10 +314,18 @@ describe("query_ledger 过滤限量 + 人话回执（2026-09-29）", () => {
     await by("create_plan").execute({ title: "a", scope: "day" }, ctx);
     await by("create_plan").execute({ title: "b", scope: "week" }, ctx);
     await by("create_plan").execute({ title: "c", scope: "day" }, ctx);
-    const all = (await by("query_ledger").execute({ what: "plans" }, ctx)) as { plans: { title: string }[]; total: number; truncated: boolean };
+    const all = (await by("query_ledger").execute({ what: "plans" }, ctx)) as {
+      plans: { title: string }[];
+      total: number;
+      truncated: boolean;
+    };
     expect(all.plans.map((p) => p.title).sort()).toEqual(["a", "b", "c"]);
     expect(all).toMatchObject({ total: 3, truncated: false });
-    const limited = (await by("query_ledger").execute({ what: "plans", limit: 2 }, ctx)) as { plans: unknown[]; total: number; truncated: boolean };
+    const limited = (await by("query_ledger").execute({ what: "plans", limit: 2 }, ctx)) as {
+      plans: unknown[];
+      total: number;
+      truncated: boolean;
+    };
     expect(limited.plans).toHaveLength(2);
     expect(limited).toMatchObject({ total: 3, truncated: true });
     await expect(by("query_ledger").execute({ what: "plans", limit: 0 }, ctx)).rejects.toThrow("limit");
@@ -325,24 +390,33 @@ describe("defaultAssistantPrompt", () => {
 });
 
 describe("习惯计划（2026-09-30 习惯化：timesPerPeriod）", () => {
-  const render = (tool: ToolDefinition, value: unknown): string => (tool.output!.render!({}, value) as { text: string }[])[0]!.text;
+  const render = (tool: ToolDefinition, value: unknown): string =>
+    (tool.output!.render!({}, value) as { text: string }[])[0]!.text;
 
   it("建习惯计划：账本行落 timesPerPeriod；回执带习惯口径；what=plans 投影与摘要可见配额（AC7）", async () => {
     const { ledger, by } = await freshTools();
-    const created = (await by("create_plan").execute({ title: "每周运动三天", scope: "week", timesPerPeriod: 3 }, ctx)) as { planId: string };
+    const created = (await by("create_plan").execute(
+      { title: "每周运动三天", scope: "week", timesPerPeriod: 3 },
+      ctx,
+    )) as { planId: string };
     const row = ledger.activeRecords().find((r) => r.kind === "plan") as PlanRecord;
     expect(row.timesPerPeriod).toBe(3);
     expect(render(by("create_plan"), { ...created, scope: "week" })).toContain("习惯：每周 3 天");
     const dayPlan = await by("create_plan").execute({ title: "每天喝两杯水", scope: "day", timesPerPeriod: 2 }, ctx);
     expect(render(by("create_plan"), dayPlan)).toContain("习惯：每天 2 次");
-    const plans = (await by("query_ledger").execute({ what: "plans" }, ctx)) as { plans: { title: string; timesPerPeriod?: number }[] };
+    const plans = (await by("query_ledger").execute({ what: "plans" }, ctx)) as {
+      plans: { title: string; timesPerPeriod?: number }[];
+    };
     expect(plans.plans.find((p) => p.title === "每周运动三天")!.timesPerPeriod).toBe(3);
     expect(render(by("query_ledger"), plans)).toContain("习惯3");
   });
 
   it("today 回执：习惯计划显示「本周 n/N」进度替代 state 词；top3 行带进度（AC1/AC7）", async () => {
     const { by } = await freshTools();
-    const habit = (await by("create_plan").execute({ title: "每周运动三天", scope: "week", timesPerPeriod: 3 }, ctx)) as { planId: string };
+    const habit = (await by("create_plan").execute(
+      { title: "每周运动三天", scope: "week", timesPerPeriod: 3 },
+      ctx,
+    )) as { planId: string };
     await by("checkin_plan").execute({ planId: habit.planId, date: "2026-09-01" }, ctx); // 周二补卡 → 本周 1/3（NOW 是周四，同周）
     const today = await by("query_ledger").execute({ what: "today" }, ctx);
     const text = render(by("query_ledger"), today);
@@ -353,15 +427,26 @@ describe("习惯计划（2026-09-30 习惯化：timesPerPeriod）", () => {
 
   it("校验（AC3）：timesPerPeriod 非正整数拒绝；deadline/ndays 是一次性计划，带配额明确报错", async () => {
     const { by } = await freshTools();
-    await expect(by("create_plan").execute({ title: "x", scope: "deadline", due: "2026-09-10", timesPerPeriod: 3 }, ctx)).rejects.toThrow("timesPerPeriod 只支持");
-    await expect(by("create_plan").execute({ title: "x", scope: "ndays", ndays: 7, timesPerPeriod: 3 }, ctx)).rejects.toThrow("timesPerPeriod 只支持");
-    await expect(by("create_plan").execute({ title: "x", scope: "week", timesPerPeriod: 0 }, ctx)).rejects.toThrow("≥1");
-    await expect(by("create_plan").execute({ title: "x", scope: "week", timesPerPeriod: 1.5 }, ctx)).rejects.toThrow("≥1");
+    await expect(
+      by("create_plan").execute({ title: "x", scope: "deadline", due: "2026-09-10", timesPerPeriod: 3 }, ctx),
+    ).rejects.toThrow("timesPerPeriod 只支持");
+    await expect(
+      by("create_plan").execute({ title: "x", scope: "ndays", ndays: 7, timesPerPeriod: 3 }, ctx),
+    ).rejects.toThrow("timesPerPeriod 只支持");
+    await expect(by("create_plan").execute({ title: "x", scope: "week", timesPerPeriod: 0 }, ctx)).rejects.toThrow(
+      "≥1",
+    );
+    await expect(by("create_plan").execute({ title: "x", scope: "week", timesPerPeriod: 1.5 }, ctx)).rejects.toThrow(
+      "≥1",
+    );
   });
 
   it("update_plan（AC7）：改配额生效；只改标题不掉习惯（timesPerPeriod 保留）；切 deadline 剥离配额且带配额报错", async () => {
     const { ledger, by } = await freshTools();
-    const habit = (await by("create_plan").execute({ title: "每周运动三天", scope: "week", timesPerPeriod: 3 }, ctx)) as { planId: string };
+    const habit = (await by("create_plan").execute(
+      { title: "每周运动三天", scope: "week", timesPerPeriod: 3 },
+      ctx,
+    )) as { planId: string };
     await by("update_plan").execute({ planId: habit.planId, timesPerPeriod: 4 }, ctx);
     expect((ledger.activeRecords().find((r) => r.kind === "plan") as PlanRecord).timesPerPeriod).toBe(4);
     await by("update_plan").execute({ planId: habit.planId, title: "每周运动四天" }, ctx); // 只改标题
@@ -370,7 +455,9 @@ describe("习惯计划（2026-09-30 习惯化：timesPerPeriod）", () => {
     const switched = ledger.activeRecords().find((r) => r.kind === "plan") as PlanRecord;
     expect(switched.scope).toBe("deadline");
     expect(switched.timesPerPeriod).toBeUndefined(); // 配额随周期专属字段剥离
-    await expect(by("update_plan").execute({ planId: habit.planId, scope: "ndays", ndays: 5, timesPerPeriod: 2 }, ctx)).rejects.toThrow("timesPerPeriod 只支持");
+    await expect(
+      by("update_plan").execute({ planId: habit.planId, scope: "ndays", ndays: 5, timesPerPeriod: 2 }, ctx),
+    ).rejects.toThrow("timesPerPeriod 只支持");
   });
 });
 
@@ -400,23 +487,33 @@ describe("档案时区口径（2026-09-29：tzOffsetMinutes 注入）", () => {
     const tools = createLedgerTools({ ledger, now: () => NOW2, tzOffsetMinutes: () => 480 });
     const by = (name: string) => tools.find((t) => t.name === name)!;
     await ledger.append({ kind: "event", source: "ui", time: Date.UTC(2026, 8, 3, 16, 30), category: "夜宵" }, NOW2); // 东八区 9-4 00:30
-    const today = (await by("query_ledger").execute({ what: "today" }, ctx)) as { date: string; flows: { category: string }[] };
+    const today = (await by("query_ledger").execute({ what: "today" }, ctx)) as {
+      date: string;
+      flows: { category: string }[];
+    };
     expect(today.date).toBe("2026-09-04");
     expect(today.flows.map((f) => f.category)).toContain("夜宵");
-    const flowsFrom4 = (await by("query_ledger").execute({ what: "flows", from: "2026-09-04" }, ctx)) as { flows: { category: string }[] };
+    const flowsFrom4 = (await by("query_ledger").execute({ what: "flows", from: "2026-09-04" }, ctx)) as {
+      flows: { category: string }[];
+    };
     expect(flowsFrom4.flows.some((f) => f.category === "夜宵")).toBe(true); // 东八区口径下属 9-4
-    const flowsFrom5 = (await by("query_ledger").execute({ what: "flows", from: "2026-09-05" }, ctx)) as { flows: unknown[] };
+    const flowsFrom5 = (await by("query_ledger").execute({ what: "flows", from: "2026-09-05" }, ctx)) as {
+      flows: unknown[];
+    };
     expect(flowsFrom5.flows).toHaveLength(0);
     const ledgerUtc = await Ledger.open(testDb(), "u-tz-2");
     await ledgerUtc.append({ kind: "event", source: "ui", time: Date.UTC(2026, 8, 3, 16, 30), category: "夜宵" }, NOW2);
     const toolsUtc = createLedgerTools({ ledger: ledgerUtc, now: () => NOW2 });
-    const todayUtc = (await toolsUtc.find((t) => t.name === "query_ledger")!.execute({ what: "today" }, ctx)) as { date: string };
+    const todayUtc = (await toolsUtc.find((t) => t.name === "query_ledger")!.execute({ what: "today" }, ctx)) as {
+      date: string;
+    };
     expect(todayUtc.date).toBe("2026-09-03"); // 缺省 UTC：同一时刻的"今天"还是 9-3
   });
 });
 
 describe("计划执行内容（2026-10-17 计划执行内容存储与AI读取：details）", () => {
-  const render = (tool: ToolDefinition, value: unknown): string => (tool.output!.render!({}, value) as { text: string }[])[0]!.text;
+  const render = (tool: ToolDefinition, value: unknown): string =>
+    (tool.output!.render!({}, value) as { text: string }[])[0]!.text;
 
   it("create_plan 带 details 落库；what=plans 列表只带 hasDetails 标记（全文不进摘要）；what=plan 单查返回全文", async () => {
     const { ledger, by } = await freshTools();
@@ -427,7 +524,9 @@ describe("计划执行内容（2026-10-17 计划执行内容存储与AI读取：
     expect(row.details).toBe(details); // 落库原文
 
     // 列表：标记位而无全文（防摘要膨胀）
-    const plans = (await by("query_ledger").execute({ what: "plans" }, ctx)) as { plans: { planId: string; hasDetails?: boolean; details?: string }[] };
+    const plans = (await by("query_ledger").execute({ what: "plans" }, ctx)) as {
+      plans: { planId: string; hasDetails?: boolean; details?: string }[];
+    };
     const listed = plans.plans[0]!;
     expect(listed.hasDetails).toBe(true);
     expect(listed.details).toBeUndefined();
@@ -435,7 +534,9 @@ describe("计划执行内容（2026-10-17 计划执行内容存储与AI读取：
     expect(render(by("query_ledger"), plans)).not.toContain("高位下拉"); // 摘要绝不含全文
 
     // 单查：全文 + 骨架
-    const single = (await by("query_ledger").execute({ what: "plan", planId: listed.planId }, ctx)) as { plan: { title: string; details?: string; scope: string } };
+    const single = (await by("query_ledger").execute({ what: "plan", planId: listed.planId }, ctx)) as {
+      plan: { title: string; details?: string; scope: string };
+    };
     expect(single.plan.title).toBe("周一拉日");
     expect(single.plan.details).toBe(details);
     const singleText = render(by("query_ledger"), single);
@@ -446,7 +547,10 @@ describe("计划执行内容（2026-10-17 计划执行内容存储与AI读取：
   it("today 视图：带详情计划出 hasDetails 标记（模型面无全文）；top3 行与未完成行渲染「有详情」提示", async () => {
     const { by } = await freshTools();
     await by("create_plan").execute({ title: "周一拉日", scope: "week", timesPerPeriod: 1, details: "腿举 4×10" }, ctx);
-    const today = (await by("query_ledger").execute({ what: "today" }, ctx)) as { plans: { hasDetails?: boolean; details?: string }[]; top3: { hasDetails?: boolean }[] };
+    const today = (await by("query_ledger").execute({ what: "today" }, ctx)) as {
+      plans: { hasDetails?: boolean; details?: string }[];
+      top3: { hasDetails?: boolean }[];
+    };
     expect(today.plans[0]!.hasDetails).toBe(true);
     expect(today.plans[0]!.details).toBeUndefined(); // 模型面绝不带全文
     expect(today.top3[0]!.hasDetails).toBe(true);
@@ -457,7 +561,10 @@ describe("计划执行内容（2026-10-17 计划执行内容存储与AI读取：
 
   it("update_plan 三态：不传=保持；非空=替换；空串=清除；修订后 planId 不变历史打卡在", async () => {
     const { ledger, by } = await freshTools();
-    const created = (await by("create_plan").execute({ title: "周三腿日", scope: "week", timesPerPeriod: 1, details: "腿举 4×10" }, ctx)) as { planId: string };
+    const created = (await by("create_plan").execute(
+      { title: "周三腿日", scope: "week", timesPerPeriod: 1, details: "腿举 4×10" },
+      ctx,
+    )) as { planId: string };
     await by("checkin_plan").execute({ planId: created.planId, date: "2026-09-01" }, ctx);
 
     await by("update_plan").execute({ planId: created.planId, title: "只改标题" }, ctx); // 不传 details
@@ -479,7 +586,9 @@ describe("计划执行内容（2026-10-17 计划执行内容存储与AI读取：
 
   it("超限拒绝（工具与 merge 同限 8000 字）；what=plan 缺 planId / 不存在报错引导", async () => {
     const { by } = await freshTools();
-    await expect(by("create_plan").execute({ title: "x", scope: "day", details: "长".repeat(8001) }, ctx)).rejects.toThrow("details 过长");
+    await expect(
+      by("create_plan").execute({ title: "x", scope: "day", details: "长".repeat(8001) }, ctx),
+    ).rejects.toThrow("details 过长");
     await expect(by("query_ledger").execute({ what: "plan" }, ctx)).rejects.toThrow("planId");
     await expect(by("query_ledger").execute({ what: "plan", planId: "plan-none" }, ctx)).rejects.toThrow("不存在");
   });
@@ -488,8 +597,15 @@ describe("计划执行内容（2026-10-17 计划执行内容存储与AI读取：
 // ── read_shadow（2026-11-10 Spill 回读：压缩遮蔽区间原文按 seq 取回）──
 
 describe("read_shadow", () => {
-  const shadowUser = (text: string) => ({ type: "user/message" as const, channel: "followup" as const, message: { role: "user" as const, content: [{ type: "text" as const, text }] } });
-  const shadowAssistant = (text: string) => ({ type: "assistant/message" as const, message: { role: "assistant" as const, content: [{ type: "text" as const, text }] } });
+  const shadowUser = (text: string) => ({
+    type: "user/message" as const,
+    channel: "followup" as const,
+    message: { role: "user" as const, content: [{ type: "text" as const, text }] },
+  });
+  const shadowAssistant = (text: string) => ({
+    type: "assistant/message" as const,
+    message: { role: "assistant" as const, content: [{ type: "text" as const, text }] },
+  });
 
   it("按 seq 区间取回原文：区间内逐行渲染，区间外不进", async () => {
     const log = new InMemorySessionLog(() => 0);
@@ -504,7 +620,12 @@ describe("read_shadow", () => {
         ],
       },
     }); // #1
-    await log.append({ type: "tool/result", id: "c1", isError: false, content: [{ type: "text", text: "支出 28 元" }] }); // #2
+    await log.append({
+      type: "tool/result",
+      id: "c1",
+      isError: false,
+      content: [{ type: "text", text: "支出 28 元" }],
+    }); // #2
     await log.append(shadowUser("新问题")); // #3
     const tool = createReadShadowTool({ log });
     const value = (await tool.execute({ start: 1, end: 2 }, ctx)) as { text: string; count: number };
@@ -528,7 +649,13 @@ describe("read_shadow", () => {
   it("空区间不报错：count 0 + 说明文案；失败工具结果带（失败）标记", async () => {
     const log = new InMemorySessionLog(() => 0);
     await log.append({ type: "turn/start", turn: 1 }); // #0：协议事件不渲染
-    await log.append({ type: "tool/result", id: "x", isError: true, code: "TOOL_ERROR", content: [{ type: "text", text: "炸了" }] }); // #1
+    await log.append({
+      type: "tool/result",
+      id: "x",
+      isError: true,
+      code: "TOOL_ERROR",
+      content: [{ type: "text", text: "炸了" }],
+    }); // #1
     const tool = createReadShadowTool({ log });
     const empty = (await tool.execute({ start: 3, end: 4 }, ctx)) as { text: string; count: number };
     expect(empty.count).toBe(0);

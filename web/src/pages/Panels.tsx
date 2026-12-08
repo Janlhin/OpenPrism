@@ -62,7 +62,8 @@ function streakFromDaily(daily: { date: string; count: number }[]): number {
   let streak = 0;
   for (let i = daily.length - 1; i >= 0; i--) {
     if (daily[i]!.count > 0) streak++;
-    else if (i === daily.length - 1) continue; // 今天还没记不打断
+    else if (i === daily.length - 1)
+      continue; // 今天还没记不打断
     else break;
   }
   return streak;
@@ -112,7 +113,9 @@ export function Panels() {
   // B4 图表层：有数值的分类画数值柱状+日均基准；无数值的只配一行 sparkline（诚实降级，不为像而像）
   const trend = (view?.daily ?? []).slice(-14);
   const hasValue = (view?.daily ?? []).some((d) => d.total > 0);
-  const avgValue = hasValue ? (view?.daily ?? []).reduce((s, d) => s + d.total, 0) / Math.max(1, (view?.daily ?? []).length) : 0;
+  const avgValue = hasValue
+    ? (view?.daily ?? []).reduce((s, d) => s + d.total, 0) / Math.max(1, (view?.daily ?? []).length)
+    : 0;
   const maxTrend = Math.max(1, ...trend.map((t) => (hasValue ? t.total : t.count)));
 
   const heatLevel = (count: number): number => {
@@ -175,7 +178,9 @@ export function Panels() {
             </button>
           );
         })}
-        {categories.length === 0 && <span className="self-center text-sm text-ink3">还没有记录——去聊天或今天页记一笔</span>}
+        {categories.length === 0 && (
+          <span className="self-center text-sm text-ink3">还没有记录——去聊天或今天页记一笔</span>
+        )}
       </div>
 
       {/* 周期切片 */}
@@ -194,9 +199,19 @@ export function Panels() {
       {/* 汇总卡（随分类切换换色；窄屏两列，第三张跨满行） */}
       <div className="mb-5 grid grid-cols-2 gap-3 md:grid-cols-3">
         {summaryCards.map(([label, num, unit], index) => (
-          <div key={label} className={index === 2 ? "col-span-2 rounded-xl border border-line bg-surface px-4 py-3 md:col-span-1" : "rounded-xl border border-line bg-surface px-4 py-3"}>
+          <div
+            key={label}
+            className={
+              index === 2
+                ? "col-span-2 rounded-xl border border-line bg-surface px-4 py-3 md:col-span-1"
+                : "rounded-xl border border-line bg-surface px-4 py-3"
+            }
+          >
             <div className="text-xs text-ink2">{label}</div>
-            <div className="num mt-1 text-xl font-semibold" style={{ color: label.startsWith("连续") ? "var(--warm)" : "var(--cat)" }}>
+            <div
+              className="num mt-1 text-xl font-semibold"
+              style={{ color: label.startsWith("连续") ? "var(--warm)" : "var(--cat)" }}
+            >
               {num}
               {unit && <span className="text-sm font-normal text-ink3"> {unit}</span>}
             </div>
@@ -207,7 +222,10 @@ export function Panels() {
       <section className="mb-5 rounded-xl border border-line bg-surface p-4">
         <div className="mb-3 flex items-baseline justify-between">
           <h2 className="text-sm font-semibold text-ink">近 14 天趋势</h2>
-          <span className="num text-xs text-ink3">单位：{hasValue ? "数值合计" : "次"}{hasValue ? ` · 日均 ${avgValue.toFixed(1)}` : ""}</span>
+          <span className="num text-xs text-ink3">
+            单位：{hasValue ? "数值合计" : "次"}
+            {hasValue ? ` · 日均 ${avgValue.toFixed(1)}` : ""}
+          </span>
         </div>
         {hasValue ? (
           <div>
@@ -237,7 +255,10 @@ export function Panels() {
                       key={t.date}
                       type="button"
                       className="flex-1 rounded-t transition-all"
-                      style={{ height: `${Math.max(1, (v / maxTrend) * 100)}%`, background: picked ? "var(--warm)" : v === 0 ? "var(--surface-2)" : "var(--cat)" }}
+                      style={{
+                        height: `${Math.max(1, (v / maxTrend) * 100)}%`,
+                        background: picked ? "var(--warm)" : v === 0 ? "var(--surface-2)" : "var(--cat)",
+                      }}
                       title={`${t.date}：${t.count} 笔${t.total ? ` / ${t.total}` : ""}`}
                       onClick={() => setPickedDate(picked ? null : t.date)}
                       aria-label={`${t.date} 详情`}
@@ -246,29 +267,34 @@ export function Panels() {
                 })}
               </div>
             </div>
-            {pickedDate !== null && (() => {
-              const t = trend.find((x) => x.date === pickedDate)!;
-              const v = t.total;
-              const ratio = avgValue > 0 ? v / avgValue : 0;
-              return (
-                <div className="mt-2 flex flex-wrap items-center gap-2 rounded-lg border border-line bg-surface2/60 px-3 py-2 text-sm">
-                  <span className="num font-medium text-ink">{pickedDate}</span>
-                  <span className="num text-ink2">{t.count} 笔{v > 0 ? ` · 合计 ${v}` : ""}</span>
-                  {v > 0 && avgValue > 0 && (
-                    <span className={`num text-xs ${ratio > 1.5 ? "text-warm" : ratio < 0.5 ? "text-ink3" : "text-accent"}`}>
-                      是日均的 {ratio.toFixed(1)} 倍
+            {pickedDate !== null &&
+              (() => {
+                const t = trend.find((x) => x.date === pickedDate)!;
+                const v = t.total;
+                const ratio = avgValue > 0 ? v / avgValue : 0;
+                return (
+                  <div className="mt-2 flex flex-wrap items-center gap-2 rounded-lg border border-line bg-surface2/60 px-3 py-2 text-sm">
+                    <span className="num font-medium text-ink">{pickedDate}</span>
+                    <span className="num text-ink2">
+                      {t.count} 笔{v > 0 ? ` · 合计 ${v}` : ""}
                     </span>
-                  )}
-                  <button
-                    type="button"
-                    className="ml-auto text-xs text-accent transition hover:text-accent2"
-                    onClick={() => setPickedDate(null)}
-                  >
-                    收起
-                  </button>
-                </div>
-              );
-            })()}
+                    {v > 0 && avgValue > 0 && (
+                      <span
+                        className={`num text-xs ${ratio > 1.5 ? "text-warm" : ratio < 0.5 ? "text-ink3" : "text-accent"}`}
+                      >
+                        是日均的 {ratio.toFixed(1)} 倍
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      className="ml-auto text-xs text-accent transition hover:text-accent2"
+                      onClick={() => setPickedDate(null)}
+                    >
+                      收起
+                    </button>
+                  </div>
+                );
+              })()}
             <div className="mt-1 flex justify-between text-[10px] text-ink3">
               <span>14 天前</span>
               <span>今天</span>
@@ -282,7 +308,10 @@ export function Panels() {
                   key={t.date}
                   title={`${t.date}：${t.count} 笔`}
                   className="flex-1 rounded-sm"
-                  style={{ height: `${Math.max(6, (t.count / maxTrend) * 100)}%`, background: t.count === 0 ? "var(--surface-2)" : "var(--cat)" }}
+                  style={{
+                    height: `${Math.max(6, (t.count / maxTrend) * 100)}%`,
+                    background: t.count === 0 ? "var(--surface-2)" : "var(--cat)",
+                  }}
                 />
               ))}
             </div>
@@ -290,31 +319,33 @@ export function Panels() {
         )}
       </section>
 
-
-
       {/* 热力图（B4 降级为折叠辅助：回答"坚持得匀不匀"，不与柱状主图抢首屏） */}
       <details className="mb-5 rounded-xl border border-line bg-surface px-4 py-3">
         <summary className="cursor-pointer text-sm font-semibold text-ink">
           近 30 天热力图 <span className="ml-1 text-xs font-normal text-ink3">坚持匀不匀 · 点开看</span>
         </summary>
         <div className="mt-3">
-        {/* 固定 12px 格宽，30 天约 26 列，窄屏会超宽：容器内横向滚动，页面不撑破 */}
-        <div className="overflow-x-auto">
-          <div id="heatmap">
-          {(view?.daily ?? []).map((d) => (
-            <span key={d.date} className={`heat-${heatLevel(d.count)} rounded-[3px]`} title={`${d.date}：${d.count} 笔${d.total ? ` / ${d.total}` : ""}`} />
-          ))}
+          {/* 固定 12px 格宽，30 天约 26 列，窄屏会超宽：容器内横向滚动，页面不撑破 */}
+          <div className="overflow-x-auto">
+            <div id="heatmap">
+              {(view?.daily ?? []).map((d) => (
+                <span
+                  key={d.date}
+                  className={`heat-${heatLevel(d.count)} rounded-[3px]`}
+                  title={`${d.date}：${d.count} 笔${d.total ? ` / ${d.total}` : ""}`}
+                />
+              ))}
+            </div>
           </div>
-        </div>
-        <div className="mt-3 flex items-center justify-end gap-1.5 text-xs text-ink3">
-          <span>少</span>
-          <span className="heat-0 h-3 w-3 rounded-sm" />
-          <span className="heat-1 h-3 w-3 rounded-sm" />
-          <span className="heat-2 h-3 w-3 rounded-sm" />
-          <span className="heat-3 h-3 w-3 rounded-sm" />
-          <span className="heat-4 h-3 w-3 rounded-sm" />
-          <span>多</span>
-        </div>
+          <div className="mt-3 flex items-center justify-end gap-1.5 text-xs text-ink3">
+            <span>少</span>
+            <span className="heat-0 h-3 w-3 rounded-sm" />
+            <span className="heat-1 h-3 w-3 rounded-sm" />
+            <span className="heat-2 h-3 w-3 rounded-sm" />
+            <span className="heat-3 h-3 w-3 rounded-sm" />
+            <span className="heat-4 h-3 w-3 rounded-sm" />
+            <span>多</span>
+          </div>
         </div>
       </details>
 
@@ -322,27 +353,29 @@ export function Panels() {
       <section>
         <div className="mb-2 flex flex-wrap items-baseline gap-x-2 gap-y-1">
           <h2 className="text-sm font-semibold text-ink">{PERIODS.find((p) => p.key === period)?.label ?? ""}记录</h2>
-          {view && (view.lastPeriod?.count ?? 0) > 0 && (() => {
-            const cur = hasValue ? view.total : view.count;
-            const lastP = view.lastPeriod!;
-            const last = hasValue ? lastP.total : lastP.count;
-            const up = cur >= last;
-            const deltaPct = last > 0 ? Math.round(((cur - last) / last) * 100) : null;
-            // 归因（确定性规则）：涨了且最大一笔占涨幅过半 → 点名它
-            let attribution = "";
-            if (up && deltaPct !== null && deltaPct > 0 && hasValue && view.flows.length > 0) {
-              const rise = cur - last;
-              const biggest = view.flows.reduce((a, b) => ((b.value ?? 0) > (a.value ?? 0) ? b : a));
-              if ((biggest.value ?? 0) >= rise * 0.5 && (biggest.value ?? 0) > 0) {
-                attribution = `，主要是「${biggest.note ?? biggest.category}」那笔 ${biggest.value}${biggest.unit ?? ""}`;
+          {view &&
+            (view.lastPeriod?.count ?? 0) > 0 &&
+            (() => {
+              const cur = hasValue ? view.total : view.count;
+              const lastP = view.lastPeriod!;
+              const last = hasValue ? lastP.total : lastP.count;
+              const up = cur >= last;
+              const deltaPct = last > 0 ? Math.round(((cur - last) / last) * 100) : null;
+              // 归因（确定性规则）：涨了且最大一笔占涨幅过半 → 点名它
+              let attribution = "";
+              if (up && deltaPct !== null && deltaPct > 0 && hasValue && view.flows.length > 0) {
+                const rise = cur - last;
+                const biggest = view.flows.reduce((a, b) => ((b.value ?? 0) > (a.value ?? 0) ? b : a));
+                if ((biggest.value ?? 0) >= rise * 0.5 && (biggest.value ?? 0) > 0) {
+                  attribution = `，主要是「${biggest.note ?? biggest.category}」那笔 ${biggest.value}${biggest.unit ?? ""}`;
+                }
               }
-            }
-            return (
-              <span className="num text-xs text-ink3">
-                比上一周期 {deltaPct === null ? "新增" : `${up ? "+" : ""}${deltaPct}%${attribution}`}
-              </span>
-            );
-          })()}
+              return (
+                <span className="num text-xs text-ink3">
+                  比上一周期 {deltaPct === null ? "新增" : `${up ? "+" : ""}${deltaPct}%${attribution}`}
+                </span>
+              );
+            })()}
           {pickedDate !== null && (
             <button
               className="rounded-full bg-accent3 px-2 py-0.5 text-xs text-accent transition hover:text-accent2"
@@ -354,23 +387,26 @@ export function Panels() {
         </div>
         <div className="divide-y divide-line rounded-xl border border-line bg-surface">
           {view && view.flows.length === 0 && <div className="px-4 py-3 text-sm text-ink3">该周期没有记录</div>}
-          {view?.flows.filter((f) => pickedDate === null || formatDate(f.time) === pickedDate).map((f) => (
-            <div key={f.seq} className="flex items-center gap-3 px-4 py-3">
-              <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ background: isAll ? catColor(f.category) : "var(--cat)" }} />
-              <div className="min-w-0 flex-1">
-                <div className="whitespace-pre-wrap break-words text-[15px] text-ink">{f.note ?? f.category}</div>
-                <div className="text-xs text-ink3">
-                  {isAll ? `${f.category} · ${hhmm(f.time)}` : hhmm(f.time)}
+          {view?.flows
+            .filter((f) => pickedDate === null || formatDate(f.time) === pickedDate)
+            .map((f) => (
+              <div key={f.seq} className="flex items-center gap-3 px-4 py-3">
+                <span
+                  className="h-2.5 w-2.5 shrink-0 rounded-full"
+                  style={{ background: isAll ? catColor(f.category) : "var(--cat)" }}
+                />
+                <div className="min-w-0 flex-1">
+                  <div className="whitespace-pre-wrap break-words text-[15px] text-ink">{f.note ?? f.category}</div>
+                  <div className="text-xs text-ink3">{isAll ? `${f.category} · ${hhmm(f.time)}` : hhmm(f.time)}</div>
                 </div>
+                {f.value !== undefined && (
+                  <span className="num text-[15px] font-medium text-ink">
+                    {f.value}
+                    {f.unit ?? ""}
+                  </span>
+                )}
               </div>
-              {f.value !== undefined && (
-                <span className="num text-[15px] font-medium text-ink">
-                  {f.value}
-                  {f.unit ?? ""}
-                </span>
-              )}
-            </div>
-          ))}
+            ))}
         </div>
       </section>
 

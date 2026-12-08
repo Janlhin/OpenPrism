@@ -27,9 +27,20 @@ export function sniffArtifactType(bytes: Buffer): string {
   if (bytes.length > 8 && bytes[0] === 0x89 && bytes.subarray(1, 4).toString("latin1") === "PNG") return "image/png";
   if (bytes.length > 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return "image/jpeg";
   if (bytes.length > 6 && bytes.subarray(0, 4).toString("latin1").startsWith("GIF8")) return "image/gif";
-  if (bytes.length > 12 && bytes.subarray(0, 4).toString("latin1") === "RIFF" && bytes.subarray(8, 12).toString("latin1") === "WEBP") return "image/webp";
+  if (
+    bytes.length > 12 &&
+    bytes.subarray(0, 4).toString("latin1") === "RIFF" &&
+    bytes.subarray(8, 12).toString("latin1") === "WEBP"
+  )
+    return "image/webp";
   if (bytes.length > 4 && bytes.subarray(0, 4).toString("latin1") === "%PDF") return "application/pdf";
-  if (bytes.length > 4 && bytes[0] === 0x50 && bytes[1] === 0x4b && (bytes[2] === 3 || bytes[2] === 5 || bytes[2] === 7)) return "application/zip";
+  if (
+    bytes.length > 4 &&
+    bytes[0] === 0x50 &&
+    bytes[1] === 0x4b &&
+    (bytes[2] === 3 || bytes[2] === 5 || bytes[2] === 7)
+  )
+    return "application/zip";
   // 文本嗅探：无 NUL、控制字符占比极低即按文本
   const sample = bytes.subarray(0, 4096);
   let controls = 0;
@@ -132,7 +143,10 @@ export function createSkillExecTool(deps: {
       properties: {
         skill_name: { type: "string", description: "技能名（目录层里的 name）" },
         command: { type: "string", description: "Bash 命令（≤8192 字符）；按 SKILL.md 的说明组织参数" },
-        timeout_sec: { type: "number", description: `超时秒数（默认 ${TIMEOUT_DEFAULT_SEC}，上限 ${TIMEOUT_MAX_SEC}）` },
+        timeout_sec: {
+          type: "number",
+          description: `超时秒数（默认 ${TIMEOUT_DEFAULT_SEC}，上限 ${TIMEOUT_MAX_SEC}）`,
+        },
       },
     },
     output: {
@@ -164,7 +178,9 @@ export function createSkillExecTool(deps: {
         const lines = [`exit_code=${result.exit_code ?? "?"}`];
         // 产物标记行：前端回执解析成下载链接（与 Chat.tsx 的解析约定成对维护）
         for (const artifact of result.artifacts ?? []) {
-          lines.push(`〔artifact〕${artifact.skillId}|${artifact.ref}|${artifact.name}|${artifact.mediaType}|${artifact.size}`);
+          lines.push(
+            `〔artifact〕${artifact.skillId}|${artifact.ref}|${artifact.name}|${artifact.mediaType}|${artifact.size}`,
+          );
         }
         if ((result.stdout ?? "") !== "") lines.push((result.stdout ?? "").slice(0, 300));
         return [{ type: "text", text: lines.join("\n") }];
@@ -173,7 +189,10 @@ export function createSkillExecTool(deps: {
     async execute(args) {
       const skillName = String((args as { skill_name?: string })?.skill_name ?? "");
       const command = String((args as { command?: string })?.command ?? "");
-      const timeoutSec = Math.min(Math.max(Number((args as { timeout_sec?: number })?.timeout_sec ?? TIMEOUT_DEFAULT_SEC), 1), TIMEOUT_MAX_SEC);
+      const timeoutSec = Math.min(
+        Math.max(Number((args as { timeout_sec?: number })?.timeout_sec ?? TIMEOUT_DEFAULT_SEC), 1),
+        TIMEOUT_MAX_SEC,
+      );
       if (command.length > COMMAND_MAX_CHARS) {
         throw new Error(`command ${command.length} 字符超过 ${COMMAND_MAX_CHARS} 上限`);
       }

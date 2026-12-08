@@ -152,7 +152,17 @@ export function insertLedgerRecord(db: DatabaseSync, uid: string, record: Ledger
     case "void":
       db.prepare(
         "INSERT INTO ledger_entries (uid, seq, kind, ts, source, actor_conv, actor_agent, target_seq, reason) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-      ).run(uid, record.seq, record.kind, record.ts, record.source, actorConv, actorAgent, record.targetSeq, record.reason ?? null);
+      ).run(
+        uid,
+        record.seq,
+        record.kind,
+        record.ts,
+        record.source,
+        actorConv,
+        actorAgent,
+        record.targetSeq,
+        record.reason ?? null,
+      );
       break;
     case "goal":
       db.prepare(
@@ -304,7 +314,9 @@ export class Ledger {
   /** 按用户懒加载：SELECT 全部行映射为记录（账本小，折叠层契约不变） */
   static async open(db: DatabaseSync, uid: string): Promise<Ledger> {
     const ledger = new Ledger(db, uid);
-    const rows = db.prepare("SELECT * FROM ledger_entries WHERE uid = ? ORDER BY seq").all(uid) as unknown as LedgerRow[];
+    const rows = db
+      .prepare("SELECT * FROM ledger_entries WHERE uid = ? ORDER BY seq")
+      .all(uid) as unknown as LedgerRow[];
     for (const row of rows) {
       const record = rowToRecord(row);
       if (record === null) continue;

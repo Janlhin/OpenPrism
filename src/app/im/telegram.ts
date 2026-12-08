@@ -27,7 +27,10 @@ interface FetchResponseLike {
   arrayBuffer?(): Promise<ArrayBuffer>;
 }
 
-type FetchLike = (url: string, init?: { method?: string; headers?: Record<string, string>; body?: string; signal?: AbortSignal }) => Promise<FetchResponseLike>;
+type FetchLike = (
+  url: string,
+  init?: { method?: string; headers?: Record<string, string>; body?: string; signal?: AbortSignal },
+) => Promise<FetchResponseLike>;
 
 interface TgMessage {
   message_id: number;
@@ -77,11 +80,12 @@ export class TelegramChannel implements ImChannelAdapter {
   }
 
   private log(line: string): void {
-    this.deps.log ? this.deps.log(line) : process.stdout.write(`${line}\n`);
+    if (this.deps.log) this.deps.log(line);
+    else process.stdout.write(`${line}\n`);
   }
 
   private fetcher(): FetchLike {
-    return this.deps.fetcher ?? ((this.deps.env.fetch as unknown as FetchLike));
+    return this.deps.fetcher ?? (this.deps.env.fetch as unknown as FetchLike);
   }
 
   private config(): { botToken: string } | null {
@@ -94,9 +98,9 @@ export class TelegramChannel implements ImChannelAdapter {
   configView(): { configured: boolean; public: Record<string, string>; updatedTs?: number } {
     const raw = readImConfig(this.deps.db, this.deps.masterKey, TELEGRAM_CHANNEL_ID);
     if (raw === null) return { configured: false, public: {} };
-    const row = this.deps.db.prepare("SELECT updated_ts FROM im_channel_config WHERE channel = ?").get(TELEGRAM_CHANNEL_ID) as unknown as
-      | { updated_ts: number }
-      | undefined;
+    const row = this.deps.db
+      .prepare("SELECT updated_ts FROM im_channel_config WHERE channel = ?")
+      .get(TELEGRAM_CHANNEL_ID) as unknown as { updated_ts: number } | undefined;
     return { configured: true, public: publicImConfig(raw), ...(row ? { updatedTs: row.updated_ts } : {}) };
   }
 
@@ -111,7 +115,9 @@ export class TelegramChannel implements ImChannelAdapter {
     if (this.polling || this.config() === null) return;
     this.stopped = false;
     this.polling = true;
-    void this.pollLoop().catch((error) => this.log(`[telegram] 轮询终止：${error instanceof Error ? error.message : String(error)}`));
+    void this.pollLoop().catch((error) =>
+      this.log(`[telegram] 轮询终止：${error instanceof Error ? error.message : String(error)}`),
+    );
   }
 
   async stop(): Promise<void> {
@@ -182,7 +188,9 @@ export class TelegramChannel implements ImChannelAdapter {
     const chatId = msg.chat.id;
     const externalId = String(msg.from?.id ?? chatId);
     if (msg.chat.type !== "private") return; // v1 只接私聊
-    const text = [msg.text, msg.caption].filter((part): part is string => typeof part === "string" && part.trim() !== "").join("\n");
+    const text = [msg.text, msg.caption]
+      .filter((part): part is string => typeof part === "string" && part.trim() !== "")
+      .join("\n");
 
     const boundUid = this.bindings.consumeCode(TELEGRAM_CHANNEL_ID, externalId, text);
     if (boundUid !== null) {
@@ -210,8 +218,17 @@ export class TelegramChannel implements ImChannelAdapter {
       return;
     }
     const prev = this.turnChains.get(bind.uid) ?? Promise.resolve();
-    const next = prev.then(() => this.runTurn(bind.uid, chatId, text, attachments.blocks), () => this.runTurn(bind.uid, chatId, text, attachments.blocks));
-    this.turnChains.set(bind.uid, next.then(() => undefined, () => undefined));
+    const next = prev.then(
+      () => this.runTurn(bind.uid, chatId, text, attachments.blocks),
+      () => this.runTurn(bind.uid, chatId, text, attachments.blocks),
+    );
+    this.turnChains.set(
+      bind.uid,
+      next.then(
+        () => undefined,
+        () => undefined,
+      ),
+    );
     await next;
   }
 
@@ -219,19 +236,27 @@ export class TelegramChannel implements ImChannelAdapter {
     const blocks: ContentBlock[] = [];
     let total = 0;
     for (const photo of (msg.photo ?? []).slice(-IMAGE_MAX_COUNT)) {
-      if ((photo.file_size ?? 0) > IMAGE_MAX_BYTES) return { failure: `图片超过 ${Math.round(IMAGE_MAX_BYTES / 1024 / 1024)}MB 上限，压缩后再发` };
+      if ((photo.file_size ?? 0) > IMAGE_MAX_BYTES)
+        return { failure: `图片超过 ${Math.round(IMAGE_MAX_BYTES / 1024 / 1024)}MB 上限，压缩后再发` };
       const cfg = this.config();
       if (cfg === null) return { failure: "通道未配置" };
       try {
-        const fileInfo = (await (await this.fetcher()(`${API}/bot${cfg.botToken}/getFile?file_id=${encodeURIComponent(photo.file_id)}`, { method: "GET" })).json()) as {
+        const fileInfo = (await (
+          await this.fetcher()(`${API}/bot${cfg.botToken}/getFile?file_id=${encodeURIComponent(photo.file_id)}`, {
+            method: "GET",
+          })
+        ).json()) as {
           ok?: boolean;
           result?: { file_path?: string };
         };
         if (fileInfo.ok !== true || fileInfo.result?.file_path === undefined) throw new Error("getFile 失败");
-        const blob = await this.fetcher()(`${API}/file/bot${cfg.botToken}/${fileInfo.result.file_path}`, { method: "GET" });
+        const blob = await this.fetcher()(`${API}/file/bot${cfg.botToken}/${fileInfo.result.file_path}`, {
+          method: "GET",
+        });
         if (!blob.ok || blob.arrayBuffer === undefined) throw new Error(`HTTP ${blob.status}`);
         const bytes = Buffer.from(await blob.arrayBuffer());
-        if (bytes.length > IMAGE_MAX_BYTES) return { failure: `图片超过 ${Math.round(IMAGE_MAX_BYTES / 1024 / 1024)}MB 上限，压缩后再发` };
+        if (bytes.length > IMAGE_MAX_BYTES)
+          return { failure: `图片超过 ${Math.round(IMAGE_MAX_BYTES / 1024 / 1024)}MB 上限，压缩后再发` };
         const mediaType = sniffImageType(bytes);
         if (mediaType === null) return { failure: "收到不支持的图片格式（支持 PNG / JPEG / WebP / GIF）" };
         total += bytes.length;
@@ -267,7 +292,10 @@ export class TelegramChannel implements ImChannelAdapter {
       .filter((event) => event.type === "assistant/message")
       .map((event) =>
         event.type === "assistant/message"
-          ? event.message.content.filter((b) => b.type === "text").map((b) => (b as { text?: string }).text ?? "").join("")
+          ? event.message.content
+              .filter((b) => b.type === "text")
+              .map((b) => (b as { text?: string }).text ?? "")
+              .join("")
           : "",
       )
       .filter((part) => part !== "")
@@ -311,7 +339,8 @@ export class TelegramChannel implements ImChannelAdapter {
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       this.log(`[telegram] 任务通知推送失败：${message}`);
-      if (/blocked|bot was blocked|user is deactivated|chat not found/i.test(message)) return { delivered: false, reason: "blocked", message };
+      if (/blocked|bot was blocked|user is deactivated|chat not found/i.test(message))
+        return { delivered: false, reason: "blocked", message };
       return { delivered: false, reason: "error", message };
     }
   }

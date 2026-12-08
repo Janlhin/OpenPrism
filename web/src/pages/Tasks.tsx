@@ -1,5 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api2, api3, apiIm, type AgentLoose, type NotificationLoose, type NotifyChannel, type TaskLoose, type TaskRunLoose, type TaskTriggerLoose } from "../api";
+import {
+  api2,
+  api3,
+  apiIm,
+  type AgentLoose,
+  type NotificationLoose,
+  type NotifyChannel,
+  type TaskLoose,
+  type TaskRunLoose,
+  type TaskTriggerLoose,
+} from "../api";
 import { Toggle } from "../ui";
 
 const WEEKDAY = ["", "一", "二", "三", "四", "五", "六", "日"];
@@ -40,9 +50,11 @@ const SCHEDULE_TYPES: { value: SchedKind; label: string }[] = [
 ];
 
 /** 自定义重复的频率短语：every=1 → 每天/每周…；>1 → 每 2 天 */
-const freqText = (every: number, unit: CustomUnit): string => (every === 1 ? `每${UNIT_CHAR[unit]}` : `每 ${every} ${UNIT_CHAR[unit]}`);
+const freqText = (every: number, unit: CustomUnit): string =>
+  every === 1 ? `每${UNIT_CHAR[unit]}` : `每 ${every} ${UNIT_CHAR[unit]}`;
 /** 历史数据兜底：unit 缺失/非法按「天」理解 */
-const asUnit = (unit: TaskTriggerLoose["unit"]): CustomUnit => (unit !== undefined && CUSTOM_UNITS.includes(unit) ? unit : "day");
+const asUnit = (unit: TaskTriggerLoose["unit"]): CustomUnit =>
+  unit !== undefined && CUSTOM_UNITS.includes(unit) ? unit : "day";
 
 const pad = (n: number): string => String(n).padStart(2, "0");
 const HOURS = Array.from({ length: 24 }, (_, i) => i);
@@ -53,36 +65,6 @@ const localDateStr = (d: Date): string => `${d.getFullYear()}-${pad(d.getMonth()
 const DAYS_31 = Array.from({ length: 31 }, (_, i) => i + 1);
 const TZ_OFFSET_MINUTES = -new Date().getTimezoneOffset(); // 本地时区（如 UTC+8 → 480）
 
-function triggerText(trigger: TaskTriggerLoose): string {
-  switch (trigger.kind) {
-    case "once":
-      return `单次 ${trigger.at ? new Date(trigger.at).toLocaleString() : ""}`;
-    case "daily":
-      return `每天 ${trigger.time}`;
-    case "weekly": {
-      const days = trigger.days ?? [];
-      if (WORKDAYS.every((d) => days.includes(d)) && days.length === WORKDAYS.length) return `每工作日 ${trigger.time}`;
-      return `每周${days.map((d) => WEEKDAY[d] ?? d).join("、")} ${trigger.time}`;
-    }
-    case "monthly":
-      return `每月 ${trigger.day} 日 ${trigger.time}`;
-    case "yearly":
-      return `每年 ${trigger.month}-${trigger.day} ${trigger.time}`;
-    case "interval": {
-      const end = trigger.endTs ? ` · 至 ${new Date(trigger.endTs).toLocaleDateString()}` : "";
-      const time = typeof trigger.time === "string" && trigger.time !== "" ? ` ${trigger.time}` : "";
-      return `${freqText(trigger.every ?? 1, asUnit(trigger.unit))}${time}${end}`;
-    }
-    case "cron": {
-      const hourly = /^(\d{1,2}) \* \* \* \*$/.exec(trigger.expr ?? "");
-      if (hourly) return `每小时第 ${hourly[1]!.padStart(2, "0")} 分`;
-      return `cron ${trigger.expr}`;
-    }
-    default:
-      return "?";
-  }
-}
-
 function triggerShort(trigger: TaskTriggerLoose): string {
   // 左侧时间列：每日 → HH:mm；每小时 → 每小时；每周 → 周X HH:mm；每月 → N日 HH:mm；其余 → 触发摘要
   switch (trigger.kind) {
@@ -90,7 +72,10 @@ function triggerShort(trigger: TaskTriggerLoose): string {
       return trigger.time ?? "";
     case "weekly": {
       const days = trigger.days ?? [];
-      const label = WORKDAYS.every((d) => days.includes(d)) && days.length === WORKDAYS.length ? "工作日" : days.map((d) => WEEKDAY[d] ?? d).join("");
+      const label =
+        WORKDAYS.every((d) => days.includes(d)) && days.length === WORKDAYS.length
+          ? "工作日"
+          : days.map((d) => WEEKDAY[d] ?? d).join("");
       return `${label} ${trigger.time ?? ""}`.trim();
     }
     case "monthly":
@@ -181,7 +166,14 @@ function reverseMapTrigger(t: TaskTriggerLoose | undefined): SchedState {
       return { ...base, kind: "monthly", monthDay: t.day ?? 1, hour, minuteOfHour };
     case "once": {
       const d = new Date(t.at ?? Date.now() + 86400000);
-      return { ...base, kind: "once", onceDate: localDateStr(d), onceHour: d.getHours(), onceMinute: d.getMinutes(), onceSecond: d.getSeconds() };
+      return {
+        ...base,
+        kind: "once",
+        onceDate: localDateStr(d),
+        onceHour: d.getHours(),
+        onceMinute: d.getMinutes(),
+        onceSecond: d.getSeconds(),
+      };
     }
     case "interval":
       return {
@@ -262,14 +254,22 @@ function schedSummary(s: SchedState): string {
     default: {
       const every = Math.max(1, Math.floor(s.customEvery) || 1);
       const end = s.customEnd === "date" && s.customEndDate !== "" ? ` · 至 ${s.customEndDate}` : " · 永不结束";
-      return isTimedUnit(s.customUnit) ? `${freqText(every, s.customUnit)} ${createTime}${end}` : `${freqText(every, s.customUnit)}${end}`;
+      return isTimedUnit(s.customUnit)
+        ? `${freqText(every, s.customUnit)} ${createTime}${end}`
+        : `${freqText(every, s.customUnit)}${end}`;
     }
   }
 }
 
 /** 调度选择器：内部持有全部调度状态（挂载时读 initial），用户每改一次就上抛构建好的触发器；
  *  没动过就不上抛——编辑面板据此保留原触发器（表不了的 cron 不会被意外改写） */
-function ScheduleFields({ initial, onChange }: { initial?: TaskTriggerLoose; onChange: (trigger: TaskTriggerLoose | null) => void }) {
+function ScheduleFields({
+  initial,
+  onChange,
+}: {
+  initial?: TaskTriggerLoose;
+  onChange: (trigger: TaskTriggerLoose | null) => void;
+}) {
   const [st, setSt] = useState<SchedState>(() => reverseMapTrigger(initial));
   const [customOpen, setCustomOpen] = useState(false);
   const update = (patch: Partial<SchedState>): void => {
@@ -292,7 +292,11 @@ function ScheduleFields({ initial, onChange }: { initial?: TaskTriggerLoose; onC
         {st.kind === "hourly" && (
           <>
             <span className="text-sm text-ink2">第</span>
-            <select className={selectCls} value={st.minute} onChange={(e) => update({ minute: Number(e.target.value) })}>
+            <select
+              className={selectCls}
+              value={st.minute}
+              onChange={(e) => update({ minute: Number(e.target.value) })}
+            >
               {MINUTES.map((m) => (
                 <option key={m} value={m}>
                   {pad(m)}
@@ -309,9 +313,17 @@ function ScheduleFields({ initial, onChange }: { initial?: TaskTriggerLoose; onC
                 key={d}
                 type="button"
                 className={`h-8 w-8 rounded-lg border text-xs transition ${
-                  st.weekdays.includes(d) ? "border-accent bg-accent3 font-medium text-accent" : "border-line text-ink3 hover:border-accent hover:text-ink"
+                  st.weekdays.includes(d)
+                    ? "border-accent bg-accent3 font-medium text-accent"
+                    : "border-line text-ink3 hover:border-accent hover:text-ink"
                 }`}
-                onClick={() => update({ weekdays: st.weekdays.includes(d) ? st.weekdays.filter((x) => x !== d) : [...st.weekdays, d].sort((a, b) => a - b) })}
+                onClick={() =>
+                  update({
+                    weekdays: st.weekdays.includes(d)
+                      ? st.weekdays.filter((x) => x !== d)
+                      : [...st.weekdays, d].sort((a, b) => a - b),
+                  })
+                }
               >
                 {WEEKDAY[d]}
               </button>
@@ -319,7 +331,11 @@ function ScheduleFields({ initial, onChange }: { initial?: TaskTriggerLoose; onC
           </span>
         )}
         {st.kind === "monthly" && (
-          <select className={selectCls} value={st.monthDay} onChange={(e) => update({ monthDay: Number(e.target.value) })}>
+          <select
+            className={selectCls}
+            value={st.monthDay}
+            onChange={(e) => update({ monthDay: Number(e.target.value) })}
+          >
             {DAYS_31.map((d) => (
               <option key={d} value={d}>
                 {d} 号
@@ -329,22 +345,43 @@ function ScheduleFields({ initial, onChange }: { initial?: TaskTriggerLoose; onC
         )}
         {st.kind === "once" && (
           <>
-            <input type="date" className={selectCls} value={st.onceDate} onChange={(e) => update({ onceDate: e.target.value })} aria-label="日期" />
-            <select className={selectCls} value={st.onceHour} onChange={(e) => update({ onceHour: Number(e.target.value) })} aria-label="小时">
+            <input
+              type="date"
+              className={selectCls}
+              value={st.onceDate}
+              onChange={(e) => update({ onceDate: e.target.value })}
+              aria-label="日期"
+            />
+            <select
+              className={selectCls}
+              value={st.onceHour}
+              onChange={(e) => update({ onceHour: Number(e.target.value) })}
+              aria-label="小时"
+            >
               {HOURS.map((h) => (
                 <option key={h} value={h}>
                   {pad(h)}
                 </option>
               ))}
             </select>
-            <select className={selectCls} value={st.onceMinute} onChange={(e) => update({ onceMinute: Number(e.target.value) })} aria-label="分钟">
+            <select
+              className={selectCls}
+              value={st.onceMinute}
+              onChange={(e) => update({ onceMinute: Number(e.target.value) })}
+              aria-label="分钟"
+            >
               {MINUTES.map((m) => (
                 <option key={m} value={m}>
                   {pad(m)}
                 </option>
               ))}
             </select>
-            <select className={selectCls} value={st.onceSecond} onChange={(e) => update({ onceSecond: Number(e.target.value) })} aria-label="秒">
+            <select
+              className={selectCls}
+              value={st.onceSecond}
+              onChange={(e) => update({ onceSecond: Number(e.target.value) })}
+              aria-label="秒"
+            >
               {SECONDS.map((s) => (
                 <option key={s} value={s}>
                   {pad(s)}
@@ -353,17 +390,31 @@ function ScheduleFields({ initial, onChange }: { initial?: TaskTriggerLoose; onC
             </select>
           </>
         )}
-        {(st.kind === "daily" || st.kind === "workday" || st.kind === "weekly" || st.kind === "monthly" || (st.kind === "custom" && isTimedUnit(st.customUnit))) && (
+        {(st.kind === "daily" ||
+          st.kind === "workday" ||
+          st.kind === "weekly" ||
+          st.kind === "monthly" ||
+          (st.kind === "custom" && isTimedUnit(st.customUnit))) && (
           <>
             <span className="text-sm text-ink2">于</span>
-            <select className={selectCls} value={st.hour} onChange={(e) => update({ hour: Number(e.target.value) })} aria-label="小时">
+            <select
+              className={selectCls}
+              value={st.hour}
+              onChange={(e) => update({ hour: Number(e.target.value) })}
+              aria-label="小时"
+            >
               {HOURS.map((h) => (
                 <option key={h} value={h}>
                   {pad(h)}
                 </option>
               ))}
             </select>
-            <select className={selectCls} value={st.minuteOfHour} onChange={(e) => update({ minuteOfHour: Number(e.target.value) })} aria-label="分钟">
+            <select
+              className={selectCls}
+              value={st.minuteOfHour}
+              onChange={(e) => update({ minuteOfHour: Number(e.target.value) })}
+              aria-label="分钟"
+            >
               {MINUTES.map((m) => (
                 <option key={m} value={m}>
                   {pad(m)}
@@ -390,11 +441,21 @@ function ScheduleFields({ initial, onChange }: { initial?: TaskTriggerLoose; onC
 
       {/* 自定义重复弹窗：每 N 天/周/月/年 + 结束条件（落 interval 触发器） */}
       {customOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 px-4" onClick={() => setCustomOpen(false)}>
-          <div className="w-full max-w-sm rounded-2xl border border-line bg-surface p-5 shadow-xl" onClick={(e) => e.stopPropagation()}>
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 px-4"
+          onClick={() => setCustomOpen(false)}
+        >
+          <div
+            className="w-full max-w-sm rounded-2xl border border-line bg-surface p-5 shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
             <div className="flex items-center justify-between">
               <h3 className="text-[15px] font-semibold text-ink">自定义重复</h3>
-              <button className="text-lg leading-none text-ink3 transition hover:text-ink" onClick={() => setCustomOpen(false)} aria-label="关闭">
+              <button
+                className="text-lg leading-none text-ink3 transition hover:text-ink"
+                onClick={() => setCustomOpen(false)}
+                aria-label="关闭"
+              >
                 ×
               </button>
             </div>
@@ -408,7 +469,12 @@ function ScheduleFields({ initial, onChange }: { initial?: TaskTriggerLoose; onC
                 onChange={(e) => update({ customEvery: Number(e.target.value) })}
                 aria-label="重复间隔"
               />
-              <select className={`${inputCls} flex-1`} value={st.customUnit} onChange={(e) => update({ customUnit: e.target.value as CustomUnit })} aria-label="重复单位">
+              <select
+                className={`${inputCls} flex-1`}
+                value={st.customUnit}
+                onChange={(e) => update({ customUnit: e.target.value as CustomUnit })}
+                aria-label="重复单位"
+              >
                 {CUSTOM_UNITS.map((u) => (
                   <option key={u} value={u}>
                     {UNIT_CHAR[u]}
@@ -419,19 +485,35 @@ function ScheduleFields({ initial, onChange }: { initial?: TaskTriggerLoose; onC
             <div className="mt-4 text-sm font-medium text-ink">结束</div>
             <div className="mt-2 space-y-2">
               <label className="flex items-center gap-2 text-sm text-ink2">
-                <input type="radio" checked={st.customEnd === "never"} onChange={() => update({ customEnd: "never" })} /> 永不结束
+                <input
+                  type="radio"
+                  checked={st.customEnd === "never"}
+                  onChange={() => update({ customEnd: "never" })}
+                />{" "}
+                永不结束
               </label>
               <label className="flex items-center gap-2 text-sm text-ink2">
-                <input type="radio" checked={st.customEnd === "date"} onChange={() => update({ customEnd: "date" })} /> 指定日期
+                <input type="radio" checked={st.customEnd === "date"} onChange={() => update({ customEnd: "date" })} />{" "}
+                指定日期
               </label>
-              {st.customEnd === "date" && <input type="date" className={inputCls} value={st.customEndDate} onChange={(e) => update({ customEndDate: e.target.value })} />}
+              {st.customEnd === "date" && (
+                <input
+                  type="date"
+                  className={inputCls}
+                  value={st.customEndDate}
+                  onChange={(e) => update({ customEndDate: e.target.value })}
+                />
+              )}
             </div>
             <div className="mt-4 flex items-center justify-between">
               <span className="text-xs text-ink3">
                 {freqText(Math.max(1, Math.floor(st.customEvery) || 1), st.customUnit)}
                 {st.customEnd === "date" && st.customEndDate !== "" ? ` · 至 ${st.customEndDate}` : " · 永不结束"}
               </span>
-              <button className="rounded-lg bg-accent2 px-4 py-2 text-sm font-semibold text-white transition hover:opacity-90" onClick={() => setCustomOpen(false)}>
+              <button
+                className="rounded-lg bg-accent2 px-4 py-2 text-sm font-semibold text-white transition hover:opacity-90"
+                onClick={() => setCustomOpen(false)}
+              >
                 确认
               </button>
             </div>
@@ -502,7 +584,9 @@ function TaskEditPanel({
       <div className="grid grid-cols-2 gap-2">
         <input className={inputCls} value={title} onChange={(e) => setTitle(e.target.value)} aria-label="标题" />
         <div className="flex items-center gap-2 text-xs text-ink3">
-          {task.builtin !== undefined && task.customized === true && <span className="rounded bg-warm/10 px-1.5 py-0.5 text-[10px] text-warm">文案已自定义</span>}
+          {task.builtin !== undefined && task.customized === true && (
+            <span className="rounded bg-warm/10 px-1.5 py-0.5 text-[10px] text-warm">文案已自定义</span>
+          )}
           {task.builtin !== undefined && <span className="text-ink3">内置任务：改过文案后不再被启动同步覆盖</span>}
         </div>
       </div>
@@ -514,7 +598,11 @@ function TaskEditPanel({
         aria-label="指令"
       />
       <div className="mt-2">
-        <select className={inputCls} value={notifyChannel} onChange={(e) => setNotifyChannel(e.target.value as NotifyChannel)}>
+        <select
+          className={inputCls}
+          value={notifyChannel}
+          onChange={(e) => setNotifyChannel(e.target.value as NotifyChannel)}
+        >
           {NOTIFY_OPTIONS.map((option) => (
             <option key={option.value} value={option.value}>{`通知渠道：${option.label}`}</option>
           ))}
@@ -525,14 +613,23 @@ function TaskEditPanel({
       </div>
       {msg && <p className="mt-2 text-xs text-ink3">{msg}</p>}
       <div className="mt-3 flex flex-wrap items-center gap-2">
-        <button className="rounded-lg bg-accent2 px-4 py-2 text-sm font-semibold text-white transition hover:opacity-90 disabled:opacity-50" disabled={busy} onClick={() => void save()}>
+        <button
+          className="rounded-lg bg-accent2 px-4 py-2 text-sm font-semibold text-white transition hover:opacity-90 disabled:opacity-50"
+          disabled={busy}
+          onClick={() => void save()}
+        >
           保存
         </button>
         <button className="text-sm text-ink3 transition hover:text-ink" onClick={onClose}>
           收起
         </button>
         {task.builtin !== undefined && tplDef !== undefined && (
-          <button className="ml-auto text-xs text-accent hover:underline" disabled={busy} onClick={() => void resetInstruction()} title={`恢复为默认文案：${tplDef.instruction.slice(0, 60)}…`}>
+          <button
+            className="ml-auto text-xs text-accent hover:underline"
+            disabled={busy}
+            onClick={() => void resetInstruction()}
+            title={`恢复为默认文案：${tplDef.instruction.slice(0, 60)}…`}
+          >
             恢复默认文案
           </button>
         )}
@@ -549,13 +646,23 @@ export function Tasks({ unread, onUnreadChange }: { unread: number; onUnreadChan
   const [message, setMessage] = useState<string | null>(null);
   // 「立即跑」结果轮询句柄（2026-09-30）：换页/卸载时停表，避免对已卸载组件 setState
   const pollRef = useRef<number | null>(null);
-  useEffect(() => () => { if (pollRef.current !== null) window.clearInterval(pollRef.current); }, []);
+  useEffect(
+    () => () => {
+      if (pollRef.current !== null) window.clearInterval(pollRef.current);
+    },
+    [],
+  );
   const [createOpen, setCreateOpen] = useState(false);
   const [notifications, setNotifications] = useState<NotificationLoose[]>([]);
   // 内置三件套模板（评审 2026-09-29 #13 单源）：服务端 BUILTIN_TASK_DEFS 投影，模板按钮唯一文案来源
-  const [templates, setTemplates] = useState<{ builtin: string; title: string; instruction: string; trigger: TaskTriggerLoose; label: string }[] | null>(null);
+  const [templates, setTemplates] = useState<
+    { builtin: string; title: string; instruction: string; trigger: TaskTriggerLoose; label: string }[] | null
+  >(null);
   useEffect(() => {
-    void api3.taskTemplates().then(setTemplates).catch(() => undefined);
+    void api3
+      .taskTemplates()
+      .then(setTemplates)
+      .catch(() => undefined);
   }, []);
   const applyTemplate = (t: { title: string; instruction: string; trigger: TaskTriggerLoose }): void => {
     setTitle(t.title);
@@ -582,10 +689,17 @@ export function Tasks({ unread, onUnreadChange }: { unread: number; onUnreadChan
   }, []);
   useEffect(() => {
     void reload().catch(() => undefined);
-    void api2.listAgents().then(setAgents).catch(() => undefined);
+    void api2
+      .listAgents()
+      .then(setAgents)
+      .catch(() => undefined);
     void apiIm
       .channels()
-      .then((res) => setChannelBound(Object.fromEntries(res.channels.filter((c) => c.channel !== "inapp").map((c) => [c.channel, c.bound]))))
+      .then((res) =>
+        setChannelBound(
+          Object.fromEntries(res.channels.filter((c) => c.channel !== "inapp").map((c) => [c.channel, c.bound])),
+        ),
+      )
       .catch(() => undefined);
   }, [reload]);
 
@@ -640,7 +754,9 @@ export function Tasks({ unread, onUnreadChange }: { unread: number; onUnreadChan
 
   const taskRow = (task: TaskLoose) => (
     <>
-      <div className={`flex items-center gap-3 rounded-xl border border-line bg-surface px-4 py-3 ${task.enabled ? "" : "opacity-70"}`}>
+      <div
+        className={`flex items-center gap-3 rounded-xl border border-line bg-surface px-4 py-3 ${task.enabled ? "" : "opacity-70"}`}
+      >
         <span className={`num w-20 shrink-0 text-sm font-medium ${task.enabled ? "text-ink" : "text-ink3"}`}>
           {triggerShort(task.trigger)}
         </span>
@@ -648,12 +764,18 @@ export function Tasks({ unread, onUnreadChange }: { unread: number; onUnreadChan
           <div className="flex items-center gap-1.5">
             <span className="truncate text-[15px] text-ink">{task.title}</span>
             {task.builtin !== undefined && (
-              <span className="shrink-0 rounded bg-accent/15 px-1.5 py-0.5 text-[10px] font-medium text-accent" title="内置任务：注册时自动创建，可改可关，删除后可用模板重建">
+              <span
+                className="shrink-0 rounded bg-accent/15 px-1.5 py-0.5 text-[10px] font-medium text-accent"
+                title="内置任务：注册时自动创建，可改可关，删除后可用模板重建"
+              >
                 内置
               </span>
             )}
             {task.builtin !== undefined && task.customized === true && (
-              <span className="shrink-0 rounded bg-warm/10 px-1.5 py-0.5 text-[10px] text-warm" title="指令文案已被你改过：启动时的默认文案同步会跳过这条任务">
+              <span
+                className="shrink-0 rounded bg-warm/10 px-1.5 py-0.5 text-[10px] text-warm"
+                title="指令文案已被你改过：启动时的默认文案同步会跳过这条任务"
+              >
                 已自定义
               </span>
             )}
@@ -677,8 +799,7 @@ export function Tasks({ unread, onUnreadChange }: { unread: number; onUnreadChan
           {history[task.id] && (
             <div className="mt-1 text-xs text-ink3">
               {history[task.id]!.length === 0 && "（无运行记录）"}
-              {history[task.id]!
-                .slice(-5)
+              {history[task.id]!.slice(-5)
                 .reverse()
                 .map((run, i) => (
                   <div key={i}>
@@ -693,7 +814,10 @@ export function Tasks({ unread, onUnreadChange }: { unread: number; onUnreadChan
           <button className="text-xs text-ink3 transition hover:text-ink" onClick={() => void showHistory(task.id)}>
             历史
           </button>
-          <button className="text-xs text-ink3 transition hover:text-ink" onClick={() => setEditingId(editingId === task.id ? null : task.id)}>
+          <button
+            className="text-xs text-ink3 transition hover:text-ink"
+            onClick={() => setEditingId(editingId === task.id ? null : task.id)}
+          >
             编辑
           </button>
           <button
@@ -780,7 +904,12 @@ export function Tasks({ unread, onUnreadChange }: { unread: number; onUnreadChan
       {createOpen && (
         <div className="mb-5 rounded-xl border border-line bg-surface p-4">
           <div className="grid grid-cols-2 gap-2">
-            <input className={inputCls} placeholder="标题（如：23点睡觉提醒）" value={title} onChange={(e) => setTitle(e.target.value)} />
+            <input
+              className={inputCls}
+              placeholder="标题（如：23点睡觉提醒）"
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+            />
             <select className={inputCls} value={agentId} onChange={(e) => setAgentId(e.target.value)}>
               <option value="">伙伴：默认助手</option>
               {agents.map((a) => (
@@ -791,7 +920,11 @@ export function Tasks({ unread, onUnreadChange }: { unread: number; onUnreadChan
             </select>
           </div>
           <div className="mt-2">
-            <select className={inputCls} value={notifyChannel} onChange={(e) => setNotifyChannel(e.target.value as NotifyChannel)}>
+            <select
+              className={inputCls}
+              value={notifyChannel}
+              onChange={(e) => setNotifyChannel(e.target.value as NotifyChannel)}
+            >
               {NOTIFY_OPTIONS.map((option) => (
                 <option key={option.value} value={option.value}>{`通知渠道：${option.label}`}</option>
               ))}
@@ -844,7 +977,8 @@ export function Tasks({ unread, onUnreadChange }: { unread: number; onUnreadChan
       {/* 统计行 */}
       <div className="mb-5 rounded-xl border border-line bg-surface px-4 py-3 text-sm text-ink2">
         共 <span className="num font-semibold text-ink">{tasks.length}</span> 个任务 ·{" "}
-        <span className="text-accent">{enabled.length} 启用</span> / <span className="text-ink3">{disabled.length} 停用</span>
+        <span className="text-accent">{enabled.length} 启用</span> /{" "}
+        <span className="text-ink3">{disabled.length} 停用</span>
         <span className="ml-2 text-xs text-ink3">错过不足 24h 补跑，更久跳过留痕</span>
       </div>
 
@@ -896,7 +1030,12 @@ export function Tasks({ unread, onUnreadChange }: { unread: number; onUnreadChan
       <section>
         <div className="mb-2 flex items-center justify-between">
           <h2 className="text-sm font-semibold text-ink">
-            最近通知 {unread > 0 && <span className="ml-1 rounded-full bg-warm px-2 py-0.5 text-[11px] font-semibold text-white">{unread} 未读</span>}
+            最近通知{" "}
+            {unread > 0 && (
+              <span className="ml-1 rounded-full bg-warm px-2 py-0.5 text-[11px] font-semibold text-white">
+                {unread} 未读
+              </span>
+            )}
           </h2>
           <button
             className="text-xs text-accent hover:underline"

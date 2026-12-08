@@ -54,10 +54,17 @@ const latin1 = new TextDecoder("latin1");
 
 /** 图片 magic bytes 嗅探（iLink 图片不报格式，WeKnora 盲命名 .png；与 attachments.ts 的签名校验同口径，方向相反：定类型而非验声明） */
 export function sniffImageType(bytes: Uint8Array): SniffedImageType | null {
-  if (bytes.length > 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) return "image/png";
+  if (bytes.length > 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47)
+    return "image/png";
   if (bytes.length > 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return "image/jpeg";
-  if (bytes.length > 6 && bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x38) return "image/gif";
-  if (bytes.length > 12 && latin1.decode(bytes.subarray(0, 4)) === "RIFF" && latin1.decode(bytes.subarray(8, 12)) === "WEBP") return "image/webp";
+  if (bytes.length > 6 && bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x38)
+    return "image/gif";
+  if (
+    bytes.length > 12 &&
+    latin1.decode(bytes.subarray(0, 4)) === "RIFF" &&
+    latin1.decode(bytes.subarray(8, 12)) === "WEBP"
+  )
+    return "image/webp";
   return null;
 }
 

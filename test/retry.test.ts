@@ -2,12 +2,7 @@
 
 import { describe, expect, it } from "vitest";
 import { llmFailure } from "../src/harness/llm/errors";
-import {
-  DEFAULT_RETRY_POLICY,
-  computeRetryDelayMs,
-  withRetry,
-  type RetryPolicy,
-} from "../src/harness/retry/retry";
+import { DEFAULT_RETRY_POLICY, computeRetryDelayMs, withRetry, type RetryPolicy } from "../src/harness/retry/retry";
 
 const policy: RetryPolicy = { ...DEFAULT_RETRY_POLICY };
 
@@ -126,9 +121,12 @@ describe("withRetry", () => {
 
   it("非 LlmFailure 的普通错误直接穿透", async () => {
     await expect(
-      withRetry(async () => {
-        throw new Error("bug");
-      }, { policy }),
+      withRetry(
+        async () => {
+          throw new Error("bug");
+        },
+        { policy },
+      ),
     ).rejects.toThrow("bug");
   });
 });

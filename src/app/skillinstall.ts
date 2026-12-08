@@ -16,15 +16,7 @@ import {
   type SkillSource,
 } from "./skillpkg";
 
-export type InstallPhase =
-  | "container"
-  | "copyin"
-  | "agent"
-  | "verify"
-  | "repair"
-  | "commit"
-  | "done"
-  | "failed";
+export type InstallPhase = "container" | "copyin" | "agent" | "verify" | "repair" | "commit" | "done" | "failed";
 
 export interface InstallProgress {
   percent: number;
@@ -86,7 +78,9 @@ function shQuote(value: string): string {
 
 /** 输出限幅（安装命令回给模型的截断） */
 function clip(text: string, max: number): string {
-  return text.length <= max ? text : `${text.slice(0, Math.floor(max * 0.7))}\n…［截断］…\n${text.slice(-Math.floor(max * 0.2))}`;
+  return text.length <= max
+    ? text
+    : `${text.slice(0, Math.floor(max * 0.7))}\n…［截断］…\n${text.slice(-Math.floor(max * 0.2))}`;
 }
 
 function parseRequirements(content: string): string[] {
@@ -94,7 +88,7 @@ function parseRequirements(content: string): string[] {
     .split("\n")
     .map((line) => line.trim())
     .filter((line) => line !== "" && !line.startsWith("#") && !line.startsWith("-"))
-    .map((line) => line.split(/[<>=~!;\[ {]/)[0]!.trim())
+    .map((line) => line.split(/[<>=~!;[ {]/)[0]!.trim())
     .filter((name) => /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name));
 }
 
@@ -228,7 +222,13 @@ export class SkillInstaller {
     );
   }
 
-  private async runPipeline(uid: string, sid: string, prevTag: string | null, pkgSha: string, version?: string): Promise<void> {
+  private async runPipeline(
+    uid: string,
+    sid: string,
+    prevTag: string | null,
+    pkgSha: string,
+    version?: string,
+  ): Promise<void> {
     let container: string | null = null;
     try {
       this.emit(uid, sid, { percent: 20, phase: "container", message: "检查基础镜像并启动安装容器" });
@@ -312,7 +312,13 @@ export class SkillInstaller {
           properties: { exit_code: { type: "number" }, stdout: { type: "string" }, stderr: { type: "string" } },
         },
         render: (_args, value) => [
-          { type: "text", text: `exit=${(value as { exit_code?: number }).exit_code ?? "?"} ${(value as { stdout?: string }).stdout ?? ""}`.slice(0, 200) },
+          {
+            type: "text",
+            text: `exit=${(value as { exit_code?: number }).exit_code ?? "?"} ${(value as { stdout?: string }).stdout ?? ""}`.slice(
+              0,
+              200,
+            ),
+          },
         ],
       },
       async execute(args) {
@@ -366,7 +372,10 @@ export class SkillInstaller {
     const reportRead = await run("cat /home/skill/.openprism/install-report.json");
     let report: { commands?: unknown; blockers?: unknown; notes?: unknown } | undefined;
     if (reportRead.code !== 0) {
-      failures.push({ kind: "repairable", detail: "缺 /home/skill/.openprism/install-report.json（安装智能体没写报告）" });
+      failures.push({
+        kind: "repairable",
+        detail: "缺 /home/skill/.openprism/install-report.json（安装智能体没写报告）",
+      });
     } else {
       try {
         report = JSON.parse(reportRead.stdout) as typeof report;
@@ -387,7 +396,8 @@ export class SkillInstaller {
         }
         // 已通过正则校验的裸命令名，无需引号
         const check = await run(`command -v ${command}`);
-        if (check.code !== 0) failures.push({ kind: "repairable", detail: `运行前提命令 ${command} 不在容器里（command -v 失败）` });
+        if (check.code !== 0)
+          failures.push({ kind: "repairable", detail: `运行前提命令 ${command} 不在容器里（command -v 失败）` });
       }
     }
 
@@ -396,7 +406,8 @@ export class SkillInstaller {
     const pyFiles = [...files.keys()].filter((p) => p.endsWith(".py")).slice(0, 50);
     for (const path of pyFiles) {
       const check = await run(`cd /home/skill && ${venvPython} -m py_compile ${shQuote(path)}`);
-      if (check.code !== 0) failures.push({ kind: "repairable", detail: `Python 脚本 ${path} 无法通过编译（缺依赖或语法错）` });
+      if (check.code !== 0)
+        failures.push({ kind: "repairable", detail: `Python 脚本 ${path} 无法通过编译（缺依赖或语法错）` });
     }
     const jsFiles = [...files.keys()].filter((p) => p.endsWith(".js") || p.endsWith(".mjs")).slice(0, 50);
     for (const path of jsFiles) {
@@ -417,7 +428,8 @@ export class SkillInstaller {
             const check = await run(
               `cd /home/skill && .venv/bin/python -c "import importlib.metadata as m; m.version(${shQuote(dep)})"`,
             );
-            if (check.code !== 0) failures.push({ kind: "repairable", detail: `requirements.txt 声明的 ${dep} 未装进 .venv` });
+            if (check.code !== 0)
+              failures.push({ kind: "repairable", detail: `requirements.txt 声明的 ${dep} 未装进 .venv` });
           }
         }
       }
@@ -425,7 +437,10 @@ export class SkillInstaller {
     const packageJson = files.get("package.json");
     if (packageJson !== undefined) {
       try {
-        const parsed = JSON.parse(packageJson.toString()) as { dependencies?: Record<string, string>; devDependencies?: Record<string, string> };
+        const parsed = JSON.parse(packageJson.toString()) as {
+          dependencies?: Record<string, string>;
+          devDependencies?: Record<string, string>;
+        };
         const deps = Object.keys({ ...parsed.dependencies, ...parsed.devDependencies }).slice(0, 50);
         const hasModules = await run("test -d /home/skill/node_modules");
         if (deps.length > 0 && hasModules.code !== 0) {
@@ -433,7 +448,8 @@ export class SkillInstaller {
         } else {
           for (const dep of deps) {
             const check = await run(`cd /home/skill && node -e "require(${shQuote(dep)})"`);
-            if (check.code !== 0) failures.push({ kind: "repairable", detail: `package.json 声明的 ${dep} 无法 require` });
+            if (check.code !== 0)
+              failures.push({ kind: "repairable", detail: `package.json 声明的 ${dep} 无法 require` });
           }
         }
       } catch {
@@ -447,7 +463,10 @@ export class SkillInstaller {
 function hintFor(source: SkillSource): { subdir?: string; slugHint?: string } {
   if (source.kind === "github" && source.subdir !== undefined) return { subdir: source.subdir };
   if (source.kind === "skills-sh") {
-    const segments = new URL(source.url).pathname.replace(/^\/+|\/+$/g, "").split("/").filter((s) => s !== "");
+    const segments = new URL(source.url).pathname
+      .replace(/^\/+|\/+$/g, "")
+      .split("/")
+      .filter((s) => s !== "");
     return { slugHint: segments[2] ?? "" };
   }
   return {};

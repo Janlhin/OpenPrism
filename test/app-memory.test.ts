@@ -6,7 +6,6 @@ import { describe, expect, it } from "vitest";
 import {
   MemoryStore,
   bigrams,
-  contentBagKey,
   isMostlyRedacted,
   memoryFingerprint,
   memoryItemKey,
@@ -55,13 +54,28 @@ describe("纯函数群", () => {
 describe("insertItem 生命周期", () => {
   it("创建 active；同键同内容幂等 duplicate；同主题新说法 supersede 旧条", () => {
     const s = store();
-    const first = s.insertItem("u1", { kind: "fact", content: "生产库用的是 MySQL", topic: "在用的数据库", origin: "extracted" });
+    const first = s.insertItem("u1", {
+      kind: "fact",
+      content: "生产库用的是 MySQL",
+      topic: "在用的数据库",
+      origin: "extracted",
+    });
     expect(first.outcome).toBe("created");
     expect(first.item?.status).toBe("active");
-    const again = s.insertItem("u1", { kind: "fact", content: "生产库用的是 MySQL", topic: "在用的数据库", origin: "extracted" });
+    const again = s.insertItem("u1", {
+      kind: "fact",
+      content: "生产库用的是 MySQL",
+      topic: "在用的数据库",
+      origin: "extracted",
+    });
     expect(again.outcome).toBe("duplicate");
     expect(again.item?.id).toBe(first.item?.id);
-    const newer = s.insertItem("u1", { kind: "fact", content: "生产库已迁到 PostgreSQL", topic: "在用的数据库", origin: "extracted" });
+    const newer = s.insertItem("u1", {
+      kind: "fact",
+      content: "生产库已迁到 PostgreSQL",
+      topic: "在用的数据库",
+      origin: "extracted",
+    });
     expect(newer.outcome).toBe("created");
     const old = s.getItem("u1", first.item!.id)!;
     expect(old.status).toBe("superseded");
@@ -72,7 +86,13 @@ describe("insertItem 生命周期", () => {
 
   it("inferred → pending（永不注入）；confirmItem 转正", () => {
     const s = store();
-    const r = s.insertItem("u1", { kind: "profile", content: "可能在负责门店排班", origin: "extracted", inferred: true, importance: 2 });
+    const r = s.insertItem("u1", {
+      kind: "profile",
+      content: "可能在负责门店排班",
+      origin: "extracted",
+      inferred: true,
+      importance: 2,
+    });
     expect(r.item?.status).toBe("pending");
     expect(s.recallBlockSync("u1", "排班")).not.toContain("门店排班"); // pending 不进注入
     s.confirmItem("u1", r.item!.id);
@@ -81,13 +101,23 @@ describe("insertItem 生命周期", () => {
 
   it("墓碑：deleteItem 后同内容/同源再插入被拒（防蒸馏复活）", () => {
     const s = store();
-    const r = s.insertItem("u1", { kind: "fact", content: "用户讨厌加班", origin: "extracted", sourceRef: "chat:c1#9" });
+    const r = s.insertItem("u1", {
+      kind: "fact",
+      content: "用户讨厌加班",
+      origin: "extracted",
+      sourceRef: "chat:c1#9",
+    });
     s.deleteItem("u1", r.item!.id);
     expect(s.insertItem("u1", { kind: "fact", content: "用户讨厌加班", origin: "extracted" }).outcome).toBe("rejected");
     // 换措辞但同源（1h 窗口内的后台重推导）也被拒
-    expect(s.insertItem("u1", { kind: "fact", content: "用户不喜欢加班", origin: "extracted", sourceRef: "chat:c1#9" }).outcome).toBe("rejected");
+    expect(
+      s.insertItem("u1", { kind: "fact", content: "用户不喜欢加班", origin: "extracted", sourceRef: "chat:c1#9" })
+        .outcome,
+    ).toBe("rejected");
     // 显式来源（用户主动要求记住）不受源窗限制，但内容指纹相同仍拒
-    expect(s.insertItem("u1", { kind: "fact", content: "换个说法的事实", origin: "explicit", sourceRef: "chat:c1#9" }).item).not.toBeNull(); // 显式来源不受源窗限制
+    expect(
+      s.insertItem("u1", { kind: "fact", content: "换个说法的事实", origin: "explicit", sourceRef: "chat:c1#9" }).item,
+    ).not.toBeNull(); // 显式来源不受源窗限制
   });
 
   it("rejectItem：pending 拒绝 = 删除 + 墓碑", () => {
@@ -95,7 +125,9 @@ describe("insertItem 生命周期", () => {
     const r = s.insertItem("u1", { kind: "profile", content: "猜测的身份", origin: "extracted", inferred: true });
     s.rejectItem("u1", r.item!.id);
     expect(s.getItem("u1", r.item!.id)).toBeNull();
-    expect(s.insertItem("u1", { kind: "profile", content: "猜测的身份", origin: "extracted" }).outcome).toBe("rejected");
+    expect(s.insertItem("u1", { kind: "profile", content: "猜测的身份", origin: "extracted" }).outcome).toBe(
+      "rejected",
+    );
   });
 
   it("updateItemContent → origin=manual（手编免疫后台覆盖）", () => {
@@ -208,7 +240,12 @@ describe("searchMemoryById 与注入 id 前缀（2026-11-10 链式召回）", ()
   it("按 id 精查任意 status 条目 + 链邻接按旧→新；注入块条目行带 [id] 前缀", () => {
     const s = store();
     const first = s.insertItem("u1", { kind: "fact", content: "健身目标是减脂", topic: "健身", origin: "extracted" });
-    const second = s.insertItem("u1", { kind: "fact", content: "健身目标改为增肌", topic: "健身", origin: "extracted" });
+    const second = s.insertItem("u1", {
+      kind: "fact",
+      content: "健身目标改为增肌",
+      topic: "健身",
+      origin: "extracted",
+    });
     const mid = second.item!;
     const deep = s.searchMemoryById("u1", mid.id);
     expect(deep.item?.id).toBe(mid.id);
@@ -230,14 +267,38 @@ describe("容量淘汰（2026-09-18）", () => {
   it("archiveOverflow：interest 常驻锚点豁免淘汰，容量额度只计非 interest 条目", () => {
     const s = store();
     for (let i = 0; i < 199; i += 1) {
-      s.insertItem("u1", { kind: "fact", content: `填充事实条目编号 ${i} 号内容`, topic: `主题${i}`, origin: "extracted", importance: 5 });
+      s.insertItem("u1", {
+        kind: "fact",
+        content: `填充事实条目编号 ${i} 号内容`,
+        topic: `主题${i}`,
+        origin: "extracted",
+        importance: 5,
+      });
     }
-    s.insertItem("u1", { kind: "fact", content: "最低重要度的事实条目应被先淘汰", topic: "低位", origin: "extracted", importance: 1 });
-    s.insertItem("u1", { kind: "interest", content: "门店排班管理", topic: "门店排班管理", origin: "extracted", importance: 1 });
+    s.insertItem("u1", {
+      kind: "fact",
+      content: "最低重要度的事实条目应被先淘汰",
+      topic: "低位",
+      origin: "extracted",
+      importance: 1,
+    });
+    s.insertItem("u1", {
+      kind: "interest",
+      content: "门店排班管理",
+      topic: "门店排班管理",
+      origin: "extracted",
+      importance: 1,
+    });
     // 201 条 active 未触发淘汰：interest 不占容量额度
     expect(s.listItems("u1", { kind: "interest", status: "active" })).toHaveLength(1);
     expect(s.listItems("u1", { kind: "fact", status: "active", limit: 500 })).toHaveLength(200);
-    s.insertItem("u1", { kind: "fact", content: "再塞一条触发容量淘汰的新事实", topic: "触发", origin: "extracted", importance: 5 });
+    s.insertItem("u1", {
+      kind: "fact",
+      content: "再塞一条触发容量淘汰的新事实",
+      topic: "触发",
+      origin: "extracted",
+      importance: 5,
+    });
     // importance 1 的 interest 仍在库；淘汰的是最低重要度的非 interest 条目
     expect(s.listItems("u1", { kind: "interest", status: "active" })).toHaveLength(1);
     const lowFact = s.listItems("u1", { status: "archived" }).find((i) => i.content.includes("最低重要度"));

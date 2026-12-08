@@ -124,9 +124,8 @@ function rowToConfig(row: ProviderRow): ModelConfig {
 }
 
 function getRow(db: DatabaseSync, uid: string, id: string): ProviderRow | undefined {
-  return db
-    .prepare("SELECT * FROM model_providers WHERE id = ? AND uid = ?")
-    .get(id, uid) as unknown as ProviderRow | undefined;
+  return db.prepare("SELECT * FROM model_providers WHERE id = ? AND uid = ?").get(id, uid) as unknown as
+    ProviderRow | undefined;
 }
 
 function activateIfFirst(db: DatabaseSync, uid: string, id: string): void {
@@ -137,18 +136,31 @@ function activateIfFirst(db: DatabaseSync, uid: string, id: string): void {
 export function addModelProvider(
   db: DatabaseSync,
   uid: string,
-  input: { baseURL: string; model: string; contextWindow?: number | null; keyEnc?: string; platform?: string; kind?: ModelProviderKind; multimodal?: boolean },
+  input: {
+    baseURL: string;
+    model: string;
+    contextWindow?: number | null;
+    keyEnc?: string;
+    platform?: string;
+    kind?: ModelProviderKind;
+    multimodal?: boolean;
+  },
 ): ModelConfig & { id: string } {
   const config: ModelConfig = {
     baseURL: input.baseURL,
     model: input.model,
-    ...(input.contextWindow !== undefined && input.contextWindow !== null ? { contextWindow: input.contextWindow } : {}),
+    ...(input.contextWindow !== undefined && input.contextWindow !== null
+      ? { contextWindow: input.contextWindow }
+      : {}),
     ...(input.keyEnc !== undefined ? { keyEnc: input.keyEnc } : {}),
     ...(input.kind !== undefined ? { kind: input.kind } : {}),
     ...(input.multimodal ? { multimodal: true } : {}),
   };
   const id = randomUUID();
-  const platform = input.platform?.trim() !== "" && input.platform !== undefined ? input.platform.trim() : platformFromBaseURL(input.baseURL);
+  const platform =
+    input.platform?.trim() !== "" && input.platform !== undefined
+      ? input.platform.trim()
+      : platformFromBaseURL(input.baseURL);
   db.prepare(
     "INSERT INTO model_providers (id, uid, platform, base_url, model, context_window, key_enc, created_ts, kind, multimodal) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
   ).run(
@@ -171,7 +183,14 @@ export function updateModelProvider(
   db: DatabaseSync,
   uid: string,
   id: string,
-  patch: { baseURL?: string; model?: string; contextWindow?: number | null; keyEnc?: string; kind?: ModelProviderKind; multimodal?: boolean },
+  patch: {
+    baseURL?: string;
+    model?: string;
+    contextWindow?: number | null;
+    keyEnc?: string;
+    kind?: ModelProviderKind;
+    multimodal?: boolean;
+  },
 ): void {
   const row = getRow(db, uid, id);
   if (!row) throw new Error(`model provider "${id}" 不存在`);
@@ -195,10 +214,12 @@ export function removeModelProvider(db: DatabaseSync, uid: string, id: string): 
   // 引用清理（防悬空 409）：会话级绑定与伙伴默认模型一并置空（回落全局激活）；记忆 embedding 绑定同此
   db.prepare("UPDATE conversations SET model_provider_id = NULL WHERE uid = ? AND model_provider_id = ?").run(uid, id);
   db.prepare("UPDATE agents SET model_provider_id = NULL WHERE uid = ? AND model_provider_id = ?").run(uid, id);
-  db.prepare("UPDATE memory_meta SET embedding_provider_id = NULL WHERE uid = ? AND embedding_provider_id = ?").run(uid, id);
+  db.prepare("UPDATE memory_meta SET embedding_provider_id = NULL WHERE uid = ? AND embedding_provider_id = ?").run(
+    uid,
+    id,
+  );
   const active = db.prepare("SELECT provider_id FROM model_active WHERE uid = ?").get(uid) as
-    | { provider_id: string }
-    | undefined;
+    { provider_id: string } | undefined;
   if (active?.provider_id === id) {
     // 删的是激活行：自动切到最近配置的剩余供应商；没有剩余则清空激活
     const latest = db
@@ -227,17 +248,16 @@ export function listModelProviders(db: DatabaseSync, uid: string): ModelProvider
 
 export function activeModelId(db: DatabaseSync, uid: string): string | null {
   const row = db.prepare("SELECT provider_id FROM model_active WHERE uid = ?").get(uid) as
-    | { provider_id: string }
-    | undefined;
+    { provider_id: string } | undefined;
   return row?.provider_id ?? null;
 }
 
 export function setActiveModel(db: DatabaseSync, uid: string, id: string): void {
   const row = getRow(db, uid, id);
   if (!row) throw new Error(`model provider "${id}" 不存在`);
-  db
-    .prepare("INSERT INTO model_active (uid, provider_id) VALUES (?, ?) ON CONFLICT(uid) DO UPDATE SET provider_id = excluded.provider_id")
-    .run(uid, id);
+  db.prepare(
+    "INSERT INTO model_active (uid, provider_id) VALUES (?, ?) ON CONFLICT(uid) DO UPDATE SET provider_id = excluded.provider_id",
+  ).run(uid, id);
 }
 
 /** 激活供应商的运行时视图（adapterFactory / 压缩器判压用）；无激活 → null */

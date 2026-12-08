@@ -11,7 +11,6 @@ import {
   prepareSkillFiles,
   unpackSkillArchive,
   validateSkillIdentity,
-  type SkillSource,
 } from "../src/app/skillpkg";
 import type { PlatformEnv } from "../src/harness/index";
 
@@ -127,9 +126,9 @@ describe("unpackSkillArchive：解包与防护", () => {
     await expect(
       unpackSkillArchive(zipOf({ a: "x".repeat(150), b: "x".repeat(150), c: "x".repeat(150) }), "p.zip", LIMITS),
     ).rejects.toThrow(/总/);
-    await expect(
-      unpackSkillArchive(zipOf({ a: "1", b: "2", c: "3", d: "4" }), "p.zip", LIMITS),
-    ).rejects.toThrow(/条目/);
+    await expect(unpackSkillArchive(zipOf({ a: "1", b: "2", c: "3", d: "4" }), "p.zip", LIMITS)).rejects.toThrow(
+      /条目/,
+    );
   });
 
   it("目录条目与 __MACOSX/.DS_Store 元数据跳过", async () => {
@@ -167,7 +166,10 @@ describe("locateSkillRoot：根定位", () => {
 
 describe("validateSkillIdentity：frontmatter 身份约束（市面规范口径）", () => {
   it("合法身份通过（含 CJK 名字）", () => {
-    expect(validateSkillIdentity("压缩图片", "按需压缩图片")).toEqual({ name: "压缩图片", description: "按需压缩图片" });
+    expect(validateSkillIdentity("压缩图片", "按需压缩图片")).toEqual({
+      name: "压缩图片",
+      description: "按需压缩图片",
+    });
   });
 
   it("name 超 64 码点拒绝；非法字符（空格/点/斜杠）拒绝；保留词 anthropic/claude 拒绝", () => {
@@ -187,9 +189,7 @@ describe("validateSkillIdentity：frontmatter 身份约束（市面规范口径�
 // ---------------------------------------------------------------------------
 // fetchSkillPackage：URL 转换 + 下载（fake env.fetch，零网络）
 
-function fakeEnv(
-  handler: (url: string) => Promise<{ ok: boolean; status: number; bytes?: Buffer }>,
-): PlatformEnv {
+function fakeEnv(handler: (url: string) => Promise<{ ok: boolean; status: number; bytes?: Buffer }>): PlatformEnv {
   return {
     async fetch(url: string) {
       const result = await handler(url);

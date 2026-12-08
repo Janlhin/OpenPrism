@@ -63,10 +63,16 @@ describe("循环层：基础回合", () => {
     const types = eventsOf(log).map((event) => event.type);
     expect(types).toContain("tool/call");
     expect(types).toContain("tool/result");
-    const call = eventsOf(log).find((event) => event.type === "tool/call") as Extract<SessionEvent, { type: "tool/call" }>;
+    const call = eventsOf(log).find((event) => event.type === "tool/call") as Extract<
+      SessionEvent,
+      { type: "tool/call" }
+    >;
     expect(call.name).toBe("echo");
     expect(call.args).toEqual({ text: "嗨" });
-    const result = eventsOf(log).find((event) => event.type === "tool/result") as Extract<SessionEvent, { type: "tool/result" }>;
+    const result = eventsOf(log).find((event) => event.type === "tool/result") as Extract<
+      SessionEvent,
+      { type: "tool/result" }
+    >;
     expect(result.isError).toBe(false);
     expect(result.content).toEqual([{ type: "text", text: "嗨" }]);
 
@@ -115,7 +121,10 @@ describe("循环层：Inbox 三通道", () => {
     agent.steer("直接开始");
     await agent.whenIdle();
     expect(mock.requests).toHaveLength(1);
-    const opener = eventsOf(log).find((event) => event.type === "user/message") as Extract<SessionEvent, { type: "user/message" }>;
+    const opener = eventsOf(log).find((event) => event.type === "user/message") as Extract<
+      SessionEvent,
+      { type: "user/message" }
+    >;
     expect(opener.channel).toBe("steer");
   });
 });
@@ -143,9 +152,10 @@ describe("循环层：cancel", () => {
     agent.cancel();
     await agent.whenIdle();
 
-    const partial = eventsOf(log).find(
-      (event) => event.type === "assistant/message",
-    ) as Extract<SessionEvent, { type: "assistant/message" }>;
+    const partial = eventsOf(log).find((event) => event.type === "assistant/message") as Extract<
+      SessionEvent,
+      { type: "assistant/message" }
+    >;
     expect(partial.message.interrupted).toBe(true);
     expect(partial.message.content).toEqual([{ type: "text", text: "部分回答" }]);
     expect(reasons(log)).toEqual(["aborted"]);
@@ -199,9 +209,10 @@ describe("循环层：Turn Budget 与 max-tokens 粘性", () => {
 
     expect(mock.requests).toHaveLength(1); // 第二步没发
     expect(reasons(log)).toEqual(["budget-exhausted"]);
-    const budgetResult = eventsOf(log).find(
-      (event) => event.type === "tool/result",
-    ) as Extract<SessionEvent, { type: "tool/result" }>;
+    const budgetResult = eventsOf(log).find((event) => event.type === "tool/result") as Extract<
+      SessionEvent,
+      { type: "tool/result" }
+    >;
     expect(budgetResult.isError).toBe(true);
     expect(budgetResult.code).toBe("TURN_BUDGET");
     expect((budgetResult.content[0] as { text: string }).text).toBe("Error: turn budget exhausted");
@@ -211,7 +222,9 @@ describe("循环层：Turn Budget 与 max-tokens 粘性", () => {
     const visible = deriveMessages(eventsOf(log));
     const callIds = new Set(
       visible.flatMap((message) =>
-        message.role === "assistant" ? message.content.filter((b) => b.type === "tool_call").map((b) => (b as { id: string }).id) : [],
+        message.role === "assistant"
+          ? message.content.filter((b) => b.type === "tool_call").map((b) => (b as { id: string }).id)
+          : [],
       ),
     );
     const resultIds = visible
@@ -285,9 +298,10 @@ describe("循环层：思维链", () => {
       .map((event) => (event as { text: string }).text)
       .join("");
     expect(reasoning).toBe("先想一步再答");
-    const assistantEvent = eventsOf(log).find(
-      (event) => event.type === "assistant/message",
-    ) as Extract<SessionEvent, { type: "assistant/message" }>;
+    const assistantEvent = eventsOf(log).find((event) => event.type === "assistant/message") as Extract<
+      SessionEvent,
+      { type: "assistant/message" }
+    >;
     expect(assistantEvent.message.reasoning).toBe("先想一步再答");
   });
 
@@ -308,9 +322,10 @@ describe("循环层：思维链", () => {
     await started.promise;
     agent.cancel();
     await agent.whenIdle();
-    const partial = eventsOf(log).find(
-      (event) => event.type === "assistant/message",
-    ) as Extract<SessionEvent, { type: "assistant/message" }>;
+    const partial = eventsOf(log).find((event) => event.type === "assistant/message") as Extract<
+      SessionEvent,
+      { type: "assistant/message" }
+    >;
     expect(partial.message.interrupted).toBe(true);
     expect(partial.message.reasoning).toBe("想了一半");
     expect((partial.message.content[0] as { text: string }).text).toBe("答了一半");
@@ -350,7 +365,10 @@ describe("循环层：turn-stopping 与请求组装", () => {
 
   it("request/header 仅在指纹变更时记；system 变更触发新 header", async () => {
     let system = "S1";
-    const mock = createMockLlmAdapter([{ kind: "text", text: "一" }, { kind: "text", text: "二" }]);
+    const mock = createMockLlmAdapter([
+      { kind: "text", text: "一" },
+      { kind: "text", text: "二" },
+    ]);
     const log = new InMemorySessionLog(() => 0);
     const agent = createAgent({
       env: fakeEnv(),
@@ -376,7 +394,10 @@ describe("循环层：turn-stopping 与请求组装", () => {
     agent.followup("一");
     await agent.whenIdle();
     expect(mock.requests[0]!.model).toBe("small");
-    const header = eventsOf(log).find((event) => event.type === "request/header") as Extract<SessionEvent, { type: "request/header" }>;
+    const header = eventsOf(log).find((event) => event.type === "request/header") as Extract<
+      SessionEvent,
+      { type: "request/header" }
+    >;
     expect(header.model).toBe("small"); // header 反映实际请求
   });
 

@@ -10,7 +10,7 @@
 /** 推送结局（与微信桥 WechatPushOutcome 同源语义，便于装配层统一降级） */
 export type ImPushOutcome =
   | { delivered: true }
-    | {
+  | {
       delivered: false;
       /** unbound=从未绑定（静默）；rebind=绑定失效需重绑；stale-context=平台侧对话窗口过期；
        * blocked=平台侧关闭了主动消息；unconfigured=部署凭证未填；error=其他 */

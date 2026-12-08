@@ -24,7 +24,10 @@ interface FetchResponseLike {
   status: number;
   json(): Promise<unknown>;
 }
-type FetchLike = (url: string, init?: { method?: string; headers?: Record<string, string>; body?: string }) => Promise<FetchResponseLike>;
+type FetchLike = (
+  url: string,
+  init?: { method?: string; headers?: Record<string, string>; body?: string },
+) => Promise<FetchResponseLike>;
 
 interface DiscordMessage {
   id: string;
@@ -77,7 +80,8 @@ export class DiscordChannel implements ImChannelAdapter {
   }
 
   private log(line: string): void {
-    this.deps.log ? this.deps.log(line) : process.stdout.write(`${line}\n`);
+    if (this.deps.log) this.deps.log(line);
+    else process.stdout.write(`${line}\n`);
   }
 
   private fetcher(): FetchLike {
@@ -93,9 +97,9 @@ export class DiscordChannel implements ImChannelAdapter {
   configView(): { configured: boolean; public: Record<string, string>; updatedTs?: number } {
     const raw = readImConfig(this.deps.db, this.deps.masterKey, DISCORD_CHANNEL_ID);
     if (raw === null) return { configured: false, public: {} };
-    const row = this.deps.db.prepare("SELECT updated_ts FROM im_channel_config WHERE channel = ?").get(DISCORD_CHANNEL_ID) as unknown as
-      | { updated_ts: number }
-      | undefined;
+    const row = this.deps.db
+      .prepare("SELECT updated_ts FROM im_channel_config WHERE channel = ?")
+      .get(DISCORD_CHANNEL_ID) as unknown as { updated_ts: number } | undefined;
     return { configured: true, public: publicImConfig(raw), ...(row ? { updatedTs: row.updated_ts } : {}) };
   }
 
@@ -109,9 +113,7 @@ export class DiscordChannel implements ImChannelAdapter {
 
   async start(): Promise<void> {
     if (this.socket !== null || this.config() === null) return;
-    const factory =
-      this.deps.socketFactory ??
-      ((url: string) => new WebSocket(url) as unknown as SocketLike);
+    const factory = this.deps.socketFactory ?? ((url: string) => new WebSocket(url) as unknown as SocketLike);
     const ws = factory(GATEWAY);
     this.socket = ws;
     ws.onopen = () => this.log("[discord] 网关已连接");
@@ -147,10 +149,22 @@ export class DiscordChannel implements ImChannelAdapter {
     if (frame.s !== undefined) this.seq = frame.s;
     if (frame.op === 10) {
       const hello = frame.d as { heartbeat_interval?: number } | undefined;
-      this.socket?.send(JSON.stringify({ op: 2, d: { token: this.config()?.botToken ?? "", intents: INTENTS, properties: { os: "linux", browser: "openprism", device: "openprism" } } }));
+      this.socket?.send(
+        JSON.stringify({
+          op: 2,
+          d: {
+            token: this.config()?.botToken ?? "",
+            intents: INTENTS,
+            properties: { os: "linux", browser: "openprism", device: "openprism" },
+          },
+        }),
+      );
       if (hello?.heartbeat_interval !== undefined) {
         this.clearHeartbeat();
-        this.heartbeat = setInterval(() => this.socket?.send(JSON.stringify({ op: 1, d: this.seq })), hello.heartbeat_interval);
+        this.heartbeat = setInterval(
+          () => this.socket?.send(JSON.stringify({ op: 1, d: this.seq })),
+          hello.heartbeat_interval,
+        );
       }
       return;
     }
@@ -166,7 +180,10 @@ export class DiscordChannel implements ImChannelAdapter {
     }
     if (frame.op === 0 && frame.t === "MESSAGE_CREATE") {
       const message = frame.d as DiscordMessage | undefined;
-      if (message) void this.handleMessage(message).catch((error) => this.log(`[discord] 入站处理失败：${error instanceof Error ? error.message : String(error)}`));
+      if (message)
+        void this.handleMessage(message).catch((error) =>
+          this.log(`[discord] 入站处理失败：${error instanceof Error ? error.message : String(error)}`),
+        );
     }
   }
 
@@ -204,12 +221,18 @@ export class DiscordChannel implements ImChannelAdapter {
     const boundUid = this.bindings.consumeCode(DISCORD_CHANNEL_ID, externalId, text);
     if (boundUid !== null) {
       this.bindings.touch(DISCORD_CHANNEL_ID, externalId, msg.id, this.now());
-      await this.sendToChannel(msg.channel_id, "绑定成功！以后直接在这里跟我说话就行；建定时任务时把通知渠道选成 Discord。");
+      await this.sendToChannel(
+        msg.channel_id,
+        "绑定成功！以后直接在这里跟我说话就行；建定时任务时把通知渠道选成 Discord。",
+      );
       return;
     }
     const bind = this.bindings.byExternal(DISCORD_CHANNEL_ID, externalId);
     if (bind === null) {
-      await this.sendToChannel(msg.channel_id, "这个 Discord 账号还没绑定——到网页端「IM 通道」页生成一个 6 位绑定码，发给我就行。");
+      await this.sendToChannel(
+        msg.channel_id,
+        "这个 Discord 账号还没绑定——到网页端「IM 通道」页生成一个 6 位绑定码，发给我就行。",
+      );
       return;
     }
     this.bindings.touch(DISCORD_CHANNEL_ID, externalId, msg.id, this.now());
@@ -219,8 +242,17 @@ export class DiscordChannel implements ImChannelAdapter {
     }
     if (text.trim() === "") return;
     const prev = this.turnChains.get(bind.uid) ?? Promise.resolve();
-    const next = prev.then(() => this.runTurn(bind.uid, msg.channel_id, text), () => this.runTurn(bind.uid, msg.channel_id, text));
-    this.turnChains.set(bind.uid, next.then(() => undefined, () => undefined));
+    const next = prev.then(
+      () => this.runTurn(bind.uid, msg.channel_id, text),
+      () => this.runTurn(bind.uid, msg.channel_id, text),
+    );
+    this.turnChains.set(
+      bind.uid,
+      next.then(
+        () => undefined,
+        () => undefined,
+      ),
+    );
     await next;
   }
 
@@ -246,7 +278,10 @@ export class DiscordChannel implements ImChannelAdapter {
       .filter((event) => event.type === "assistant/message")
       .map((event) =>
         event.type === "assistant/message"
-          ? event.message.content.filter((b) => b.type === "text").map((b) => (b as { text?: string }).text ?? "").join("")
+          ? event.message.content
+              .filter((b) => b.type === "text")
+              .map((b) => (b as { text?: string }).text ?? "")
+              .join("")
           : "",
       )
       .filter((part) => part !== "")

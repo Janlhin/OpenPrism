@@ -32,7 +32,7 @@ describe("nodeFileIO", () => {
 
   it("readAll 过滤空白行（外部产物的尾部换行/空行不进日志）", async () => {
     const path = join(root, "blank.jsonl");
-    await writeFile(path, 'x\n\n   \ny\n', "utf8");
+    await writeFile(path, "x\n\n   \ny\n", "utf8");
     expect(await nodeFileIO.readAll(path)).toEqual(["x", "y"]);
   });
 });
@@ -58,7 +58,9 @@ describe("appPaths", () => {
 describe("openDb", () => {
   it("幂等建表；schema_version 写入 meta；重复 open 不抛", () => {
     const db = openDb(join(root, "d3", "openprism.db"));
-    const version = db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get() as unknown as { value: string };
+    const version = db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get() as unknown as {
+      value: string;
+    };
     expect(version.value).toBe(String(SCHEMA_VERSION));
     const reopened = openDb(join(root, "d3", "openprism.db"));
     const tables = reopened
@@ -68,14 +70,33 @@ describe("openDb", () => {
     db.close(); // Windows：句柄不释放 afterAll 的 rm 会 EBUSY
     reopened.close();
     for (const expected of [
-      "users", "sessions", "ledger_entries", "conversations", "conversation_events",
-      "agents", "skills", "mcps", "tasks", "task_runs", "notifications",
-      "memory_meta", "archives", "meta",
+      "users",
+      "sessions",
+      "ledger_entries",
+      "conversations",
+      "conversation_events",
+      "agents",
+      "skills",
+      "mcps",
+      "tasks",
+      "task_runs",
+      "notifications",
+      "memory_meta",
+      "archives",
+      "meta",
     ]) {
       expect(names).toContain(expected);
     }
     // 遗留七表已删（2026-10-01，schema v2）：新库不再建
-    for (const legacy of ["l1_entities", "l1_changes", "l2_entries", "l2_meta", "l3_meta", "memory_slots", "model_config"]) {
+    for (const legacy of [
+      "l1_entities",
+      "l1_changes",
+      "l2_entries",
+      "l2_meta",
+      "l3_meta",
+      "memory_slots",
+      "model_config",
+    ]) {
       expect(names).not.toContain(legacy);
     }
   });
@@ -84,7 +105,9 @@ describe("openDb", () => {
     const db = openDb(":memory:");
     expect(() =>
       db
-        .prepare("INSERT INTO ledger_entries (uid, seq, kind, ts, source, time, category) VALUES ('u1', 0, 'nope', 1, 'ui', 1, 'x')")
+        .prepare(
+          "INSERT INTO ledger_entries (uid, seq, kind, ts, source, time, category) VALUES ('u1', 0, 'nope', 1, 'ui', 1, 'x')",
+        )
         .run(),
     ).toThrow();
   });

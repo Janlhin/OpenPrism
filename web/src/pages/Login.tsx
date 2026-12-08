@@ -21,9 +21,7 @@ export function Login({ onLoggedIn }: { onLoggedIn: (username: string) => void }
     setBusy(true);
     try {
       const me =
-        mode === "login"
-          ? await api.login(username.trim(), password)
-          : await api.register(username.trim(), password);
+        mode === "login" ? await api.login(username.trim(), password) : await api.register(username.trim(), password);
       onLoggedIn(me.username);
     } catch (e) {
       setError((e as Error).message === "username already taken" ? "用户名已被注册" : String((e as Error).message));
@@ -59,9 +57,17 @@ export function Login({ onLoggedIn }: { onLoggedIn: (username: string) => void }
         </button>
       </div>
 
-      <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); void submit(); }}>
+      <form
+        className="space-y-4"
+        onSubmit={(e) => {
+          e.preventDefault();
+          void submit();
+        }}
+      >
         <div>
-          <label className="mb-1.5 block text-sm font-medium text-ink" htmlFor="user">用户名</label>
+          <label className="mb-1.5 block text-sm font-medium text-ink" htmlFor="user">
+            用户名
+          </label>
           <input
             id="user"
             type="text"
@@ -73,7 +79,9 @@ export function Login({ onLoggedIn }: { onLoggedIn: (username: string) => void }
           />
         </div>
         <div>
-          <label className="mb-1.5 block text-sm font-medium text-ink" htmlFor="pass">密码</label>
+          <label className="mb-1.5 block text-sm font-medium text-ink" htmlFor="pass">
+            密码
+          </label>
           <input
             id="pass"
             type="password"
@@ -86,7 +94,9 @@ export function Login({ onLoggedIn }: { onLoggedIn: (username: string) => void }
         </div>
         {mode === "register" && (
           <div>
-            <label className="mb-1.5 block text-sm font-medium text-ink" htmlFor="confirm">确认密码</label>
+            <label className="mb-1.5 block text-sm font-medium text-ink" htmlFor="confirm">
+              确认密码
+            </label>
             <input
               id="confirm"
               type="password"

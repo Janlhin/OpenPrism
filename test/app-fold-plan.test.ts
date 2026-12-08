@@ -22,8 +22,24 @@ describe("top3", () => {
   it("排序：逾期 > 今日截止 > 覆盖今天的未完成，封顶 3；今日已 done 不进", () => {
     const items = top3(
       records(
-        { kind: "plan", ts: NOW - 9000, source: "ui", planId: "a", title: "过期任务", scope: "deadline", due: "2026-09-26" },
-        { kind: "plan", ts: NOW - 8000, source: "ui", planId: "b", title: "今日截止任务", scope: "deadline", due: TODAY },
+        {
+          kind: "plan",
+          ts: NOW - 9000,
+          source: "ui",
+          planId: "a",
+          title: "过期任务",
+          scope: "deadline",
+          due: "2026-09-26",
+        },
+        {
+          kind: "plan",
+          ts: NOW - 8000,
+          source: "ui",
+          planId: "b",
+          title: "今日截止任务",
+          scope: "deadline",
+          due: TODAY,
+        },
         { kind: "plan", ts: NOW - 7000, source: "ui", planId: "c", title: "今日计划", scope: "day" },
         { kind: "plan", ts: NOW - 6000, source: "ui", planId: "d", title: "已完成的今日计划", scope: "day" },
         { kind: "plan", ts: NOW - 5000, source: "ui", planId: "e", title: "多余候选", scope: "day" },
@@ -39,17 +55,40 @@ describe("top3", () => {
   it("无补位终端（目标层级 2026-09-30 下线）：候选不足 3 就短着，未来的 deadline 不顶上来", () => {
     const items = top3(
       records(
-        { kind: "plan", ts: NOW - 9000, source: "ui", planId: "future", title: "明天的任务", scope: "deadline", due: "2026-09-29" },
-        { kind: "plan", ts: NOW - 8000, source: "ui", planId: "next-week", title: "下周的任务", scope: "deadline", due: "2026-10-05" },
+        {
+          kind: "plan",
+          ts: NOW - 9000,
+          source: "ui",
+          planId: "future",
+          title: "明天的任务",
+          scope: "deadline",
+          due: "2026-09-29",
+        },
+        {
+          kind: "plan",
+          ts: NOW - 8000,
+          source: "ui",
+          planId: "next-week",
+          title: "下周的任务",
+          scope: "deadline",
+          due: "2026-10-05",
+        },
       ),
       NOW,
       TZ,
     );
     expect(items).toEqual([]); // 历史上的 goal 挂树计划（goalId 残留）也一样：只按计划本体判定
     const withLegacyGoalId = top3(
-      records(
-        { kind: "plan", ts: NOW - 9000, source: "ui", planId: "legacy", title: "挂过树的旧打卡点", scope: "deadline", due: "2026-09-26", goalId: "goal-dead" },
-      ),
+      records({
+        kind: "plan",
+        ts: NOW - 9000,
+        source: "ui",
+        planId: "legacy",
+        title: "挂过树的旧打卡点",
+        scope: "deadline",
+        due: "2026-09-26",
+        goalId: "goal-dead",
+      }),
       NOW,
       TZ,
     );
@@ -59,24 +98,79 @@ describe("top3", () => {
 });
 
 describe("todayView 计划折叠", () => {
-  it("计划状态折叠（2026-09-28 用户验收）：已过期收编且排最前；未开始/进行中/待做/已完成各就各位；历史完成且已过期的沉出", () => {    const view = todayView(
+  it("计划状态折叠（2026-09-28 用户验收）：已过期收编且排最前；未开始/进行中/待做/已完成各就各位；历史完成且已过期的沉出", () => {
+    const view = todayView(
       records(
-        { kind: "plan", ts: NOW - 90000, source: "ui", planId: "a", title: "逾期任务", scope: "deadline", due: "2026-09-26" },
+        {
+          kind: "plan",
+          ts: NOW - 90000,
+          source: "ui",
+          planId: "a",
+          title: "逾期任务",
+          scope: "deadline",
+          due: "2026-09-26",
+        },
         { kind: "plan", ts: NOW - 80000, source: "ui", planId: "b", title: "今日截止", scope: "deadline", due: TODAY },
-        { kind: "plan", ts: NOW - 70000, source: "ui", planId: "c", title: "明天的任务", scope: "deadline", due: "2026-09-29" },
-        { kind: "plan", ts: Date.UTC(2026, 8, 10), source: "ui", planId: "d", title: "上月做完的旧任务", scope: "deadline", due: "2026-09-09" },
-        { kind: "checkin", ts: Date.UTC(2026, 8, 10, 2), source: "ui", planId: "d", at: Date.UTC(2026, 8, 10, 2), done: true },
+        {
+          kind: "plan",
+          ts: NOW - 70000,
+          source: "ui",
+          planId: "c",
+          title: "明天的任务",
+          scope: "deadline",
+          due: "2026-09-29",
+        },
+        {
+          kind: "plan",
+          ts: Date.UTC(2026, 8, 10),
+          source: "ui",
+          planId: "d",
+          title: "上月做完的旧任务",
+          scope: "deadline",
+          due: "2026-09-09",
+        },
+        {
+          kind: "checkin",
+          ts: Date.UTC(2026, 8, 10, 2),
+          source: "ui",
+          planId: "d",
+          at: Date.UTC(2026, 8, 10, 2),
+          done: true,
+        },
         { kind: "plan", ts: Date.UTC(2026, 8, 20), source: "ui", planId: "e", title: "月度习惯", scope: "month" },
-        { kind: "checkin", ts: Date.UTC(2026, 8, 25, 2), source: "ui", planId: "e", at: Date.UTC(2026, 8, 25, 2), done: true },
+        {
+          kind: "checkin",
+          ts: Date.UTC(2026, 8, 25, 2),
+          source: "ui",
+          planId: "e",
+          at: Date.UTC(2026, 8, 25, 2),
+          done: true,
+        },
         { kind: "plan", ts: NOW - 60000, source: "ui", planId: "f", title: "今日习惯", scope: "day" },
-        { kind: "plan", ts: NOW - 50000, source: "ui", planId: "g", title: "已完成的未来任务", scope: "deadline", due: "2026-10-02" },
+        {
+          kind: "plan",
+          ts: NOW - 50000,
+          source: "ui",
+          planId: "g",
+          title: "已完成的未来任务",
+          scope: "deadline",
+          due: "2026-10-02",
+        },
         { kind: "checkin", ts: NOW - 1000, source: "ui", planId: "g", at: NOW - 1000, done: true },
       ),
       NOW,
       TZ,
     );
     // 顺序：逾期 > 今天截止 > 进行中（月内做过、今日未做）> 待做 > 未开始（明天）> 已完成（含历史存档，2026-09-29 全量收编）
-    expect(view.plans.map((p) => p.state)).toEqual(["overdue", "dueToday", "doing", "todo", "upcoming", "done", "done"]);
+    expect(view.plans.map((p) => p.state)).toEqual([
+      "overdue",
+      "dueToday",
+      "doing",
+      "todo",
+      "upcoming",
+      "done",
+      "done",
+    ]);
     expect(view.plans.map((p) => p.planId)).toEqual(["a", "b", "e", "f", "c", "d", "g"]);
     expect(view.plans.every((p) => typeof p.seq === "number")).toBe(true); // 跳过（作废 plan）定位用
     const d = view.plans.find((p) => p.planId === "d")!;
@@ -89,8 +183,25 @@ describe("todayView 计划折叠", () => {
   it("挂树历史计划降级为独立待办（目标层级下线，AC4 口径）：goalId 残留被投影层忽略，不带 goalTitle，状态机照常", () => {
     const view = todayView(
       records(
-        { kind: "plan", ts: NOW - 9000, source: "ui", planId: "m1", title: "约教练做体测", scope: "deadline", due: "2026-10-02", goalId: "goal-dead" },
-        { kind: "plan", ts: NOW - 8000, source: "ui", planId: "t1", title: "买手机壳", scope: "deadline", due: "2026-09-29" },
+        {
+          kind: "plan",
+          ts: NOW - 9000,
+          source: "ui",
+          planId: "m1",
+          title: "约教练做体测",
+          scope: "deadline",
+          due: "2026-10-02",
+          goalId: "goal-dead",
+        },
+        {
+          kind: "plan",
+          ts: NOW - 8000,
+          source: "ui",
+          planId: "t1",
+          title: "买手机壳",
+          scope: "deadline",
+          due: "2026-09-29",
+        },
       ),
       NOW,
       TZ,
@@ -107,8 +218,23 @@ describe("todayView 计划折叠", () => {
       records(
         { kind: "plan", ts: NOW - 9000, source: "ui", planId: "h1", title: "每日习惯", scope: "day" },
         { kind: "checkin", ts: NOW - 1000, source: "ui", planId: "h1", at: NOW - 1000, done: true },
-        { kind: "plan", ts: NOW - 50000, source: "ui", planId: "old", title: "老存档", scope: "deadline", due: "2026-08-01" },
-        { kind: "checkin", ts: Date.UTC(2026, 7, 20, 2), source: "ui", planId: "old", at: Date.UTC(2026, 7, 20, 2), done: true },
+        {
+          kind: "plan",
+          ts: NOW - 50000,
+          source: "ui",
+          planId: "old",
+          title: "老存档",
+          scope: "deadline",
+          due: "2026-08-01",
+        },
+        {
+          kind: "checkin",
+          ts: Date.UTC(2026, 7, 20, 2),
+          source: "ui",
+          planId: "old",
+          at: Date.UTC(2026, 7, 20, 2),
+          done: true,
+        },
       ),
       NOW,
       TZ,
@@ -123,7 +249,15 @@ describe("todayView 计划折叠", () => {
   it("doneToday 与 done 分离（评审 #14）：上周完成的任务 state=done 但 doneToday=false——晚间汇报不再把历史完成算进今天", () => {
     const view = todayView(
       records(
-        { kind: "plan", ts: NOW - 90000, source: "ui", planId: "m-old", title: "上周做完的任务", scope: "deadline", due: "2026-09-25" },
+        {
+          kind: "plan",
+          ts: NOW - 90000,
+          source: "ui",
+          planId: "m-old",
+          title: "上周做完的任务",
+          scope: "deadline",
+          due: "2026-09-25",
+        },
         { kind: "checkin", ts: NOW - 3 * 86400000, source: "ui", planId: "m-old", at: NOW - 3 * 86400000, done: true },
       ),
       NOW,
@@ -139,16 +273,52 @@ describe("todayView 计划折叠", () => {
 describe("习惯计划折叠（2026-09-30 习惯化：timesPerPeriod）", () => {
   const at = (month: number, day: number, hour = 4): number => Date.UTC(2026, month, day, hour); // 2026 年，04:00 UTC = 12:00 本地
   // 9-28 是周一：本周 = 9-28..10-04，上周 = 9-21..9-27
-  const habitRun = { kind: "plan" as const, ts: at(8, 22), source: "ui" as const, planId: "run3", title: "每周运动三天", scope: "week" as const, timesPerPeriod: 3 };
+  const habitRun = {
+    kind: "plan" as const,
+    ts: at(8, 22),
+    source: "ui" as const,
+    planId: "run3",
+    title: "每周运动三天",
+    scope: "week" as const,
+    timesPerPeriod: 3,
+  };
 
   it("按天计数（AC1/AC4）：同日两卡算 1 天，三个不同日打满 done；撤销口径=今日存活卡", () => {
     const THU = at(8, 30, 4); // 周四 12:00 本地
     const base = [
       habitRun,
-      { kind: "checkin" as const, ts: at(8, 28, 5), source: "ui" as const, planId: "run3", at: at(8, 28, 5), done: true }, // 周一 13:00 本地
-      { kind: "checkin" as const, ts: at(8, 28, 6), source: "ui" as const, planId: "run3", at: at(8, 28, 6), done: true }, // 周一 14:00 本地（同日第二卡）
-      { kind: "checkin" as const, ts: at(8, 29, 5), source: "ui" as const, planId: "run3", at: at(8, 29, 5), done: true }, // 周二
-      { kind: "checkin" as const, ts: at(8, 30, 2), source: "ui" as const, planId: "run3", at: at(8, 30, 2), done: true }, // 周四上午（今天）
+      {
+        kind: "checkin" as const,
+        ts: at(8, 28, 5),
+        source: "ui" as const,
+        planId: "run3",
+        at: at(8, 28, 5),
+        done: true,
+      }, // 周一 13:00 本地
+      {
+        kind: "checkin" as const,
+        ts: at(8, 28, 6),
+        source: "ui" as const,
+        planId: "run3",
+        at: at(8, 28, 6),
+        done: true,
+      }, // 周一 14:00 本地（同日第二卡）
+      {
+        kind: "checkin" as const,
+        ts: at(8, 29, 5),
+        source: "ui" as const,
+        planId: "run3",
+        at: at(8, 29, 5),
+        done: true,
+      }, // 周二
+      {
+        kind: "checkin" as const,
+        ts: at(8, 30, 2),
+        source: "ui" as const,
+        planId: "run3",
+        at: at(8, 30, 2),
+        done: true,
+      }, // 周四上午（今天）
     ];
     const p = todayView(records(...base), THU, TZ).plans.find((x) => x.planId === "run3")!;
     expect(p.timesPerPeriod).toBe(3);
@@ -157,14 +327,29 @@ describe("习惯计划折叠（2026-09-30 习惯化：timesPerPeriod）", () => 
     expect(p.done).toBe(true);
     expect(p.doneSeqs).toEqual([4]); // 撤销 = 今日存活卡 seq（seq 由 records 顺序编号：plan=0，卡=1..4）
     // 撤销今天的卡 → 回到 2/3 进行中
-    const undone = todayView(records(...base, { kind: "void", ts: THU - 1000, source: "ui", targetSeq: 4 }), THU, TZ).plans.find((x) => x.planId === "run3")!;
+    const undone = todayView(
+      records(...base, { kind: "void", ts: THU - 1000, source: "ui", targetSeq: 4 }),
+      THU,
+      TZ,
+    ).plans.find((x) => x.planId === "run3")!;
     expect(undone.state).toBe("doing");
     expect(undone.periodCount).toBe(2);
     expect(undone.done).toBe(false);
   });
 
   it("打 1 天=进行中 1/3、0 天=待做（AC1）：不因今天打过一次卡就显示已完成", () => {
-    const one = todayView(records(habitRun, { kind: "checkin", ts: NOW - 3600_000, source: "ui", planId: "run3", at: NOW - 3600_000, done: true }), NOW, TZ).plans.find((x) => x.planId === "run3")!;
+    const one = todayView(
+      records(habitRun, {
+        kind: "checkin",
+        ts: NOW - 3600_000,
+        source: "ui",
+        planId: "run3",
+        at: NOW - 3600_000,
+        done: true,
+      }),
+      NOW,
+      TZ,
+    ).plans.find((x) => x.planId === "run3")!;
     expect(one.state).toBe("doing");
     expect(one.periodCount).toBe(1);
     expect(one.done).toBe(false);
@@ -194,13 +379,42 @@ describe("习惯计划折叠（2026-09-30 习惯化：timesPerPeriod）", () => 
   });
 
   it("day 配额按打卡次数（AC4）：同日两卡各算一次；旧 day 习惯永远覆盖今天（跨周期续期）", () => {
-    const water = { kind: "plan" as const, ts: at(8, 18), source: "ui" as const, planId: "water2", title: "每天喝两杯", scope: "day" as const, timesPerPeriod: 2 }; // 上上周创建
+    const water = {
+      kind: "plan" as const,
+      ts: at(8, 18),
+      source: "ui" as const,
+      planId: "water2",
+      title: "每天喝两杯",
+      scope: "day" as const,
+      timesPerPeriod: 2,
+    }; // 上上周创建
     const view = todayView(
       records(
         water,
-        { kind: "checkin" as const, ts: NOW - 86400_000, source: "ui" as const, planId: "water2", at: NOW - 86400_000, done: true }, // 昨天的卡不算今天
-        { kind: "checkin" as const, ts: NOW - 7200_000, source: "ui" as const, planId: "water2", at: NOW - 7200_000, done: true },
-        { kind: "checkin" as const, ts: NOW - 3600_000, source: "ui" as const, planId: "water2", at: NOW - 3600_000, done: true },
+        {
+          kind: "checkin" as const,
+          ts: NOW - 86400_000,
+          source: "ui" as const,
+          planId: "water2",
+          at: NOW - 86400_000,
+          done: true,
+        }, // 昨天的卡不算今天
+        {
+          kind: "checkin" as const,
+          ts: NOW - 7200_000,
+          source: "ui" as const,
+          planId: "water2",
+          at: NOW - 7200_000,
+          done: true,
+        },
+        {
+          kind: "checkin" as const,
+          ts: NOW - 3600_000,
+          source: "ui" as const,
+          planId: "water2",
+          at: NOW - 3600_000,
+          done: true,
+        },
       ),
       NOW,
       TZ,
@@ -214,16 +428,31 @@ describe("习惯计划折叠（2026-09-30 习惯化：timesPerPeriod）", () => 
 
   it("无 timesPerPeriod 的周期计划保持旧语义（AC2 回归锚）：上周的 week 计划本周不再出现", () => {
     const NEXT_MON = at(9, 5, 4);
-    const view = todayView(records({ kind: "plan", ts: at(8, 22), source: "ui", planId: "once-week", title: "上周的周计划", scope: "week" }), NEXT_MON, TZ);
+    const view = todayView(
+      records({ kind: "plan", ts: at(8, 22), source: "ui", planId: "once-week", title: "上周的周计划", scope: "week" }),
+      NEXT_MON,
+      TZ,
+    );
     expect(view.plans.some((p) => p.planId === "once-week")).toBe(false); // 一次性本周期计划照旧过期淡出
-    const top = top3(records({ kind: "plan", ts: at(8, 22), source: "ui", planId: "once-week", title: "上周的周计划", scope: "week" }), NEXT_MON, TZ);
+    const top = top3(
+      records({ kind: "plan", ts: at(8, 22), source: "ui", planId: "once-week", title: "上周的周计划", scope: "week" }),
+      NEXT_MON,
+      TZ,
+    );
     expect(top).toEqual([]);
   });
 
   it("top3：习惯未达配额进今天桶带进度，打满即出列（AC1）", () => {
     const THU = at(8, 30, 4);
     const partial = top3(
-      records(habitRun, { kind: "checkin", ts: at(8, 29, 5), source: "ui", planId: "run3", at: at(8, 29, 5), done: true }),
+      records(habitRun, {
+        kind: "checkin",
+        ts: at(8, 29, 5),
+        source: "ui",
+        planId: "run3",
+        at: at(8, 29, 5),
+        done: true,
+      }),
       THU,
       TZ,
     );
@@ -271,7 +500,15 @@ describe("goal 持久化（历史数据休眠保留，2026-09-30 下线）", () 
     const reopened = await Ledger.open(db, "u1");
     const all = reopened.readAll();
     const goalBack = all.find((r): r is GoalRecord => r.kind === "goal")!;
-    expect(goalBack).toMatchObject({ goalId: "g-1", level: "phase", parentId: "d-1", title: "8 周减脂", due: "2026-11-20", nextStep: "约教练", status: "active" });
+    expect(goalBack).toMatchObject({
+      goalId: "g-1",
+      level: "phase",
+      parentId: "d-1",
+      title: "8 周减脂",
+      due: "2026-11-20",
+      nextStep: "约教练",
+      status: "active",
+    });
     expect(goalBack.actor?.agentName).toBe("助手");
     expect("why" in goalBack).toBe(false); // 未填可选项不出现（与旧 JSON 透传同构）
     const planBack = all.find((r) => r.kind === "plan") as { goalId?: string };
@@ -295,11 +532,24 @@ describe("goal 持久化（历史数据休眠保留，2026-09-30 下线）", () 
     ensureGoalKind(db);
     ensureGoalKind(db); // 幂等
     // 旧数据原样保留
-    const oldRow = db.prepare("SELECT plan_id, title FROM ledger_entries WHERE uid = 'u1' AND seq = 0").get() as unknown as { plan_id: string; title: string };
+    const oldRow = db
+      .prepare("SELECT plan_id, title FROM ledger_entries WHERE uid = 'u1' AND seq = 0")
+      .get() as unknown as { plan_id: string; title: string };
     expect(oldRow).toEqual({ plan_id: "p-1", title: "旧计划" });
     // goal 行可写入可读回（持久层对历史 kind 的兼容不随功能下线消失）
-    insertLedgerRecord(db, "u1", { kind: "goal", seq: 1, ts: 200, source: "ui", goalId: "g1", level: "direction", title: "健康", status: "active" });
-    const goalRow = db.prepare("SELECT kind, goal_id, g_status FROM ledger_entries WHERE uid = 'u1' AND seq = 1").get() as unknown as { kind: string; goal_id: string; g_status: string };
+    insertLedgerRecord(db, "u1", {
+      kind: "goal",
+      seq: 1,
+      ts: 200,
+      source: "ui",
+      goalId: "g1",
+      level: "direction",
+      title: "健康",
+      status: "active",
+    });
+    const goalRow = db
+      .prepare("SELECT kind, goal_id, g_status FROM ledger_entries WHERE uid = 'u1' AND seq = 1")
+      .get() as unknown as { kind: string; goal_id: string; g_status: string };
     expect(goalRow).toEqual({ kind: "goal", goal_id: "g1", g_status: "active" });
   });
 });

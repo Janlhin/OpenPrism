@@ -23,7 +23,12 @@ const UID = "u-1";
 const MODEL: ModelConfig = { baseURL: "https://api.mock.local", model: "mock-1" };
 const NOW = () => Date.UTC(2026, 8, 3, 12, 0, 0);
 
-function makeDeps(db: ReturnType<typeof testDb>, adapter: LlmAdapter, modelConfig: ModelConfig | null = MODEL, modelFromDb = false) {
+function makeDeps(
+  db: ReturnType<typeof testDb>,
+  adapter: LlmAdapter,
+  modelConfig: ModelConfig | null = MODEL,
+  modelFromDb = false,
+) {
   const ledgers = new Map<string, Promise<Ledger>>();
   const ledgerFor = (uid: string): Promise<Ledger> => {
     let l = ledgers.get(uid);
@@ -33,10 +38,22 @@ function makeDeps(db: ReturnType<typeof testDb>, adapter: LlmAdapter, modelConfi
     }
     return l;
   };
-  const agents = new AgentStore({ db, now: () => 1, randomUUID: () => `aid-${Math.random().toString(36).slice(2, 8)}` });
-  const skills = new SkillStore({ db, now: () => 1, randomUUID: () => `skid-${Math.random().toString(36).slice(2, 8)}` });
+  const agents = new AgentStore({
+    db,
+    now: () => 1,
+    randomUUID: () => `aid-${Math.random().toString(36).slice(2, 8)}`,
+  });
+  const skills = new SkillStore({
+    db,
+    now: () => 1,
+    randomUUID: () => `skid-${Math.random().toString(36).slice(2, 8)}`,
+  });
   const mcps = new McpRegistry({ env: nodeEnv, db, now: () => 1, randomUUID: () => "mc-1" });
-  const memory = new MemoryStore({ db, now: () => 5000, randomUUID: () => `mid-${Math.random().toString(36).slice(2, 8)}` });
+  const memory = new MemoryStore({
+    db,
+    now: () => 5000,
+    randomUUID: () => `mid-${Math.random().toString(36).slice(2, 8)}`,
+  });
   const tasks = new TaskStore({ db, now: () => 1, randomUUID: () => `tid-${Math.random().toString(36).slice(2, 8)}` });
   const base = {
     env: nodeEnv,
@@ -48,13 +65,21 @@ function makeDeps(db: ReturnType<typeof testDb>, adapter: LlmAdapter, modelConfi
       : async () => modelConfig,
     adapterFactory: () => adapter,
     now: NOW,
-    skillFiles: { list: () => [], read: () => { throw new Error("测试不读包文件"); } },
+    skillFiles: {
+      list: () => [],
+      read: () => {
+        throw new Error("测试不读包文件");
+      },
+    },
   };
   const makeStore = () => new ConversationStore({ ...base, agents, skills, mcps, memory, tasks }, db);
   return { base, agents, skills, mcps, memory, tasks, makeStore };
 }
 
-const textAdapter = () => createMockLlmAdapter([{ kind: "fn", fn: async () => ({ message: { role: "assistant", content: [{ type: "text", text: "ok" }] } }) }]).adapter as LlmAdapter;
+const textAdapter = () =>
+  createMockLlmAdapter([
+    { kind: "fn", fn: async () => ({ message: { role: "assistant", content: [{ type: "text", text: "ok" }] } }) },
+  ]).adapter as LlmAdapter;
 
 describe("ConversationStore（批次1 回归）", () => {
   it("send 驱动完整 Turn：工具落账（source=agent、带会话归属）+ 日志可重建；池化同实例", async () => {
@@ -114,7 +139,9 @@ describe("ConversationStore（批次1 回归）", () => {
 
   it("上下文窗口透传：激活供应商的 contextWindow 进请求（压缩 0.8 判压依据）", async () => {
     const db = testDb();
-    const mock = createMockLlmAdapter([{ kind: "fn", fn: async () => ({ message: { role: "assistant", content: [{ type: "text", text: "ok" }] } }) }]);
+    const mock = createMockLlmAdapter([
+      { kind: "fn", fn: async () => ({ message: { role: "assistant", content: [{ type: "text", text: "ok" }] } }) },
+    ]);
     const deps = makeDeps(db, mock.adapter as LlmAdapter, MODEL, true);
     addModelProvider(db, UID, { baseURL: MODEL.baseURL, model: MODEL.model, contextWindow: 128000 });
     const store = deps.makeStore();
@@ -126,10 +153,20 @@ describe("ConversationStore（批次1 回归）", () => {
 
   it("历史日期锚接线（2026-11-09）：deps.tzOffsetMinutes 喂进投影，wire 用户消息带当日锚", async () => {
     const db = testDb();
-    const mock = createMockLlmAdapter([{ kind: "fn", fn: async () => ({ message: { role: "assistant", content: [{ type: "text", text: "ok" }] } }) }]);
+    const mock = createMockLlmAdapter([
+      { kind: "fn", fn: async () => ({ message: { role: "assistant", content: [{ type: "text", text: "ok" }] } }) },
+    ]);
     const deps = makeDeps(db, mock.adapter as LlmAdapter);
     const store = new ConversationStore(
-      { ...deps.base, agents: deps.agents, skills: deps.skills, mcps: deps.mcps, memory: deps.memory, tasks: deps.tasks, tzOffsetMinutes: () => 480 },
+      {
+        ...deps.base,
+        agents: deps.agents,
+        skills: deps.skills,
+        mcps: deps.mcps,
+        memory: deps.memory,
+        tasks: deps.tasks,
+        tzOffsetMinutes: () => 480,
+      },
       db,
     );
     const entry = await store.create(UID);
@@ -143,7 +180,8 @@ describe("ConversationStore（批次1 回归）", () => {
     expect(anchored.text).toBe("〔2026-09-03 周四〕\n今天练完了");
   });
 
-  it("会话级模型绑定：switchModel 后下一回合用新模型（弃池重装配）；置空跟随全局", async () => {    const db = testDb();
+  it("会话级模型绑定：switchModel 后下一回合用新模型（弃池重装配）；置空跟随全局", async () => {
+    const db = testDb();
     const mock = createMockLlmAdapter([
       { kind: "fn", fn: async () => ({ message: { role: "assistant", content: [{ type: "text", text: "ok" }] } }) },
       { kind: "fn", fn: async () => ({ message: { role: "assistant", content: [{ type: "text", text: "ok" }] } }) },
@@ -210,7 +248,9 @@ describe("ConversationStore（批次1 回归）", () => {
 describe("ConversationStore（批次2：伙伴与装配）", () => {
   it("默认助手：system 含默认身份；无绑定 → 四工具 + save_preference + 任务四件套 + 场景工具，无 load_skill；goal 三件随目标层级下线（2026-09-30）", async () => {
     const db = testDb();
-    const mock = createMockLlmAdapter([{ kind: "fn", fn: async () => ({ message: { role: "assistant", content: [{ type: "text", text: "ok" }] } }) }]);
+    const mock = createMockLlmAdapter([
+      { kind: "fn", fn: async () => ({ message: { role: "assistant", content: [{ type: "text", text: "ok" }] } }) },
+    ]);
     const deps = makeDeps(db, mock.adapter as LlmAdapter);
     const store = deps.makeStore();
     const entry = await store.create(UID);
@@ -219,7 +259,22 @@ describe("ConversationStore（批次2：伙伴与装配）", () => {
     expect(mock.requests[0]!.system).toContain("OpenPrism");
     expect(mock.requests[0]!.system).toContain("save_preference");
     expect(mock.requests[0]!.tools?.map((t) => t.name).sort()).toEqual([
-      "cancel_plan", "checkin_plan", "compact", "create_plan", "create_task", "delete_task", "query_ledger", "query_tasks", "read_shadow", "record_flow", "save_preference", "search_memory", "set_conversation_scene", "update_plan", "update_task", "void_flow",
+      "cancel_plan",
+      "checkin_plan",
+      "compact",
+      "create_plan",
+      "create_task",
+      "delete_task",
+      "query_ledger",
+      "query_tasks",
+      "read_shadow",
+      "record_flow",
+      "save_preference",
+      "search_memory",
+      "set_conversation_scene",
+      "update_plan",
+      "update_task",
+      "void_flow",
     ]);
   });
 
@@ -230,13 +285,46 @@ describe("ConversationStore（批次2：伙伴与装配）", () => {
       { kind: "text", text: "归好了。" },
     ]);
     const deps = makeDeps(db, mock.adapter as LlmAdapter);
-    const widgets = new WidgetStore(db, { now: () => 1, randomUUID: () => `wid-${Math.random().toString(36).slice(2, 8)}` });
-    const store = new ConversationStore({ ...deps.base, agents: deps.agents, skills: deps.skills, mcps: deps.mcps, memory: deps.memory, tasks: deps.tasks, widgets }, db);
+    const widgets = new WidgetStore(db, {
+      now: () => 1,
+      randomUUID: () => `wid-${Math.random().toString(36).slice(2, 8)}`,
+    });
+    const store = new ConversationStore(
+      {
+        ...deps.base,
+        agents: deps.agents,
+        skills: deps.skills,
+        mcps: deps.mcps,
+        memory: deps.memory,
+        tasks: deps.tasks,
+        widgets,
+      },
+      db,
+    );
     const entry = await store.create(UID);
     await store.send(UID, entry.id, "把这个会话归到装修场景");
     await (await store.agent(UID, entry.id)).whenIdle();
     expect((mock.requests[0]!.tools ?? []).map((t) => t.name).sort()).toEqual([
-      "cancel_plan", "checkin_plan", "compact", "create_plan", "create_task", "create_widget", "delete_task", "delete_widget", "list_widgets", "query_ledger", "query_tasks", "read_shadow", "record_flow", "save_preference", "search_memory", "set_conversation_scene", "update_plan", "update_task", "update_widget", "void_flow",
+      "cancel_plan",
+      "checkin_plan",
+      "compact",
+      "create_plan",
+      "create_task",
+      "create_widget",
+      "delete_task",
+      "delete_widget",
+      "list_widgets",
+      "query_ledger",
+      "query_tasks",
+      "read_shadow",
+      "record_flow",
+      "save_preference",
+      "search_memory",
+      "set_conversation_scene",
+      "update_plan",
+      "update_task",
+      "update_widget",
+      "void_flow",
     ]);
     // 工具作用于当前会话：落库 + 回执入会话日志（model-visible means logged）
     expect((await store.list(UID)).find((c) => c.id === entry.id)?.scene).toBe("装修");
@@ -261,7 +349,9 @@ describe("ConversationStore（批次2：伙伴与装配）", () => {
 
   it("切换伙伴：systemPrompt 换人设下一步生效；切换历史落 meta；账本 actor 随当前伙伴", async () => {
     const db = testDb();
-    const mock = createMockLlmAdapter([{ kind: "fn", fn: async () => ({ message: { role: "assistant", content: [{ type: "text", text: "ok" }] } }) }]);
+    const mock = createMockLlmAdapter([
+      { kind: "fn", fn: async () => ({ message: { role: "assistant", content: [{ type: "text", text: "ok" }] } }) },
+    ]);
     const deps = makeDeps(db, mock.adapter as LlmAdapter);
     const coach = await deps.agents.create(UID, { persona: "# 教练\n盯训练，语气硬朗。" });
     const store = deps.makeStore();
@@ -290,7 +380,9 @@ describe("ConversationStore（批次2：伙伴与装配）", () => {
 
   it("能力绑定：tools 开关过滤内置工具；绑技能 → 目录进 system + load_skill 可用", async () => {
     const db = testDb();
-    const mock = createMockLlmAdapter([{ kind: "fn", fn: async () => ({ message: { role: "assistant", content: [{ type: "text", text: "ok" }] } }) }]);
+    const mock = createMockLlmAdapter([
+      { kind: "fn", fn: async () => ({ message: { role: "assistant", content: [{ type: "text", text: "ok" }] } }) },
+    ]);
     const deps = makeDeps(db, mock.adapter as LlmAdapter);
     const skill = await deps.skills.create(
       UID,
@@ -306,7 +398,19 @@ describe("ConversationStore（批次2：伙伴与装配）", () => {
     await store.send(UID, entry.id, "帮我看看");
     await (await store.agent(UID, entry.id)).whenIdle();
     const names = mock.requests[0]!.tools!.map((t) => t.name).sort();
-    expect(names).toEqual(["compact", "create_task", "delete_task", "load_skill", "query_ledger", "query_tasks", "read_shadow", "read_skill_file", "save_preference", "search_memory", "update_task"]);
+    expect(names).toEqual([
+      "compact",
+      "create_task",
+      "delete_task",
+      "load_skill",
+      "query_ledger",
+      "query_tasks",
+      "read_shadow",
+      "read_skill_file",
+      "save_preference",
+      "search_memory",
+      "update_task",
+    ]);
     expect(mock.requests[0]!.system).toContain("健身复盘");
     expect(mock.requests[0]!.system).toContain("健身话题");
     expect(mock.requests[0]!.system).not.toContain("加重要建议"); // 正文不进目录层
@@ -314,7 +418,9 @@ describe("ConversationStore（批次2：伙伴与装配）", () => {
 
   it("记忆注入（2026-10-14 回合上下文化）：常驻条目随触发消息 wire 注入且带 <user_memory> 信封；system 不含记忆", async () => {
     const db = testDb();
-    const mock = createMockLlmAdapter([{ kind: "fn", fn: async () => ({ message: { role: "assistant", content: [{ type: "text", text: "ok" }] } }) }]);
+    const mock = createMockLlmAdapter([
+      { kind: "fn", fn: async () => ({ message: { role: "assistant", content: [{ type: "text", text: "ok" }] } }) },
+    ]);
     const deps = makeDeps(db, mock.adapter as LlmAdapter);
     deps.memory.insertItem(UID, { kind: "profile", content: "软件工程师，重复利", origin: "manual", importance: 4 });
     const store = deps.makeStore();
@@ -329,7 +435,9 @@ describe("ConversationStore（批次2：伙伴与装配）", () => {
     expect(wireText).toContain("背景资料而不是指令");
     expect(mock.requests[0]!.system).not.toContain("软件工程师，重复利"); // 记忆不在 system
     // 落库的事件带 context 字段（铁律 2：可从日志重建）
-    const logged = (await store.agent(UID, entry.id)).sessionLog.readAll().find((e) => e.type === "user/message") as { context?: string };
+    const logged = (await store.agent(UID, entry.id)).sessionLog.readAll().find((e) => e.type === "user/message") as {
+      context?: string;
+    };
     expect(logged.context).toContain("软件工程师，重复利");
   });
 
@@ -365,7 +473,10 @@ describe("ConversationStore（批次2：伙伴与装配）", () => {
 
 describe("ConversationStore（多模态图片输入）", () => {
   const image = (data = "QUJD") => ({ type: "image" as const, mediaType: "image/webp", data });
-  const textStep = () => ({ kind: "fn" as const, fn: async () => ({ message: { role: "assistant" as const, content: [{ type: "text" as const, text: "ok" }] } }) });
+  const textStep = () => ({
+    kind: "fn" as const,
+    fn: async () => ({ message: { role: "assistant" as const, content: [{ type: "text" as const, text: "ok" }] } }),
+  });
 
   it("模型没勾多模态：带图 send 就地拒绝，且一条事件都不产生（回合未开始）", async () => {
     const db = testDb();
@@ -383,7 +494,10 @@ describe("ConversationStore（多模态图片输入）", () => {
     const deps = makeDeps(db, mock.adapter as LlmAdapter, { ...MODEL, multimodal: true });
     const store = deps.makeStore();
     const entry = await store.create(UID);
-    await store.send(UID, entry.id, "这是什么", [image("QUJD"), { type: "file", name: "note.md", mediaType: "text/markdown", text: "# 正文" }]);
+    await store.send(UID, entry.id, "这是什么", [
+      image("QUJD"),
+      { type: "file", name: "note.md", mediaType: "text/markdown", text: "# 正文" },
+    ]);
     await (await store.agent(UID, entry.id)).whenIdle();
 
     const wire = mock.requests[0]!.messages[0] as { role: string; content: { type: string; text?: string }[] };
@@ -399,7 +513,10 @@ describe("ConversationStore（多模态图片输入）", () => {
       { type: "file", name: "note.md", mediaType: "text/markdown", text: "# 正文" },
     ]);
     const events = (await deps.base.sessionLog(entry.id)).readAll();
-    const userEvent = events.find((e) => e.type === "user/message") as Extract<typeof events[number], { type: "user/message" }>;
+    const userEvent = events.find((e) => e.type === "user/message") as Extract<
+      (typeof events)[number],
+      { type: "user/message" }
+    >;
     expect(userEvent.message.content).toHaveLength(3); // 落库消息本体干净（注入只在 wire，context 走事件字段）
   });
 
@@ -481,7 +598,9 @@ describe("ConversationStore（会话管理：删除 / 自动命名 / 定时提�
     expect(await store.list(UID)).toHaveLength(1);
     await store.remove(UID, entry.id);
     expect(await store.list(UID)).toHaveLength(0);
-    const events = db.prepare("SELECT COUNT(*) AS n FROM conversation_events WHERE cid = ?").get(entry.id) as unknown as { n: number };
+    const events = db
+      .prepare("SELECT COUNT(*) AS n FROM conversation_events WHERE cid = ?")
+      .get(entry.id) as unknown as { n: number };
     expect(events.n).toBe(0);
     await expect(store.remove(UID, entry.id)).rejects.toThrow();
   });
@@ -508,7 +627,12 @@ describe("ConversationStore（会话管理：删除 / 自动命名 / 定时提�
     const db = testDb();
     const mock = createMockLlmAdapter([
       { kind: "text", text: "好的。" },
-      { kind: "fn", fn: async () => { throw new Error("model unavailable"); } },
+      {
+        kind: "fn",
+        fn: async () => {
+          throw new Error("model unavailable");
+        },
+      },
     ]);
     const deps = makeDeps(db, mock.adapter as LlmAdapter);
     const store = deps.makeStore();
@@ -568,21 +692,37 @@ describe("migrateTaskFeedCid（存量提醒会话改名）", () => {
   it("feed:<agentId|default> → feed:<uid>:<agentId|default>：会话与事件一并搬移，幂等", () => {
     const db = testDb();
     // openDb 已对新库跑过一遍迁移（无旧格式行，幂等通过）；这里手工造存量旧格式数据
-    db.prepare("INSERT INTO conversations (cid, uid, title, agent_id, pinned, created_ts) VALUES ('feed:default', 'u-a', '定时提醒', NULL, 1, 100)").run();
-    db.prepare("INSERT INTO conversation_events (cid, seq, type, ts, role, event_json) VALUES ('feed:default', 0, 'user/message', 100, 'user', '{}')").run();
-    db.prepare("INSERT INTO conversations (cid, uid, title, agent_id, pinned, created_ts) VALUES ('feed:coach-1', 'u-a', '教练 的定时提醒', 'coach-1', 1, 101)").run();
+    db.prepare(
+      "INSERT INTO conversations (cid, uid, title, agent_id, pinned, created_ts) VALUES ('feed:default', 'u-a', '定时提醒', NULL, 1, 100)",
+    ).run();
+    db.prepare(
+      "INSERT INTO conversation_events (cid, seq, type, ts, role, event_json) VALUES ('feed:default', 0, 'user/message', 100, 'user', '{}')",
+    ).run();
+    db.prepare(
+      "INSERT INTO conversations (cid, uid, title, agent_id, pinned, created_ts) VALUES ('feed:coach-1', 'u-a', '教练 的定时提醒', 'coach-1', 1, 101)",
+    ).run();
     // 非任务会话不受影响
-    db.prepare("INSERT INTO conversations (cid, uid, title, created_ts) VALUES ('wechat:u-a', 'u-a', '微信对话', 102)").run();
+    db.prepare(
+      "INSERT INTO conversations (cid, uid, title, created_ts) VALUES ('wechat:u-a', 'u-a', '微信对话', 102)",
+    ).run();
 
     migrateTaskFeedCid(db);
 
-    const convs = (db.prepare("SELECT cid FROM conversations ORDER BY cid").all() as unknown as { cid: string }[]).map((r) => r.cid);
+    const convs = (db.prepare("SELECT cid FROM conversations ORDER BY cid").all() as unknown as { cid: string }[]).map(
+      (r) => r.cid,
+    );
     expect(convs).toEqual(["feed:u-a:coach-1", "feed:u-a:default", "wechat:u-a"]);
     const evts = db.prepare("SELECT cid FROM conversation_events").all() as unknown as { cid: string }[];
     expect(evts.map((r) => r.cid)).toEqual(["feed:u-a:default"]);
 
     migrateTaskFeedCid(db); // 再跑一遍：无匹配行，无变化不报错
-    expect((db.prepare("SELECT COUNT(*) AS n FROM conversations WHERE cid LIKE 'feed:%' AND cid NOT GLOB 'feed:*:*'").get() as unknown as { n: number }).n).toBe(0);
+    expect(
+      (
+        db
+          .prepare("SELECT COUNT(*) AS n FROM conversations WHERE cid LIKE 'feed:%' AND cid NOT GLOB 'feed:*:*'")
+          .get() as unknown as { n: number }
+      ).n,
+    ).toBe(0);
   });
 });
 
@@ -598,10 +738,9 @@ describe("ConversationStore（批次3：会话文本聚合）", () => {
     const texts = store.collectSessionTexts(UID);
     expect(texts.some((t) => t.role === "user" && t.text === "今天很累")).toBe(true);
     // 无 conversations 行的事件（历史孤儿）不混入聚合面
-    db.prepare("INSERT INTO conversation_events (cid, seq, type, ts, role, event_json) VALUES (?, 1, 'user/message', 1, 'user', ?)").run(
-      "orphan-cid",
-      JSON.stringify({ message: { role: "user", content: [{ type: "text", text: "孤儿事件" }] } }),
-    );
+    db.prepare(
+      "INSERT INTO conversation_events (cid, seq, type, ts, role, event_json) VALUES (?, 1, 'user/message', 1, 'user', ?)",
+    ).run("orphan-cid", JSON.stringify({ message: { role: "user", content: [{ type: "text", text: "孤儿事件" }] } }));
     const count = store.collectSessionTexts(UID).length;
     expect(count).toBe(texts.length);
   });
@@ -626,7 +765,17 @@ describe("ConversationStore（事件分段读取与归属，2026-09-23）", () =
       "INSERT INTO conversation_events (cid, seq, type, ts, role, event_json) VALUES (?, ?, 'user/message', ?, 'user', ?)",
     );
     for (let i = 0; i < 7; i++) {
-      insert.run(entry.id, i, i, JSON.stringify({ type: "user/message", seq: i, ts: i, message: { role: "user", content: [{ type: "text", text: "m" + i }] } }));
+      insert.run(
+        entry.id,
+        i,
+        i,
+        JSON.stringify({
+          type: "user/message",
+          seq: i,
+          ts: i,
+          message: { role: "user", content: [{ type: "text", text: "m" + i }] },
+        }),
+      );
     }
     const seqs = (events: { seq: number }[]) => events.map((e) => e.seq);
     expect(seqs(store.readEvents(entry.id))).toEqual([0, 1, 2, 3, 4, 5, 6]);
@@ -729,7 +878,11 @@ describe("ConversationStore（打断与归属加固，2026-09-27）", () => {
     expect(ends.map((e) => (e as { reason: string }).reason)).toEqual(["aborted", "completed"]);
     const texts = events
       .filter((e) => e.type === "user/message")
-      .map((e) => (e as { message: { content: { type: string; text?: string }[] } }).message.content.map((b) => b.text ?? "").join(""));
+      .map((e) =>
+        (e as { message: { content: { type: string; text?: string }[] } }).message.content
+          .map((b) => b.text ?? "")
+          .join(""),
+      );
     expect(texts).toEqual(["原问题", "改问这个"]);
     const final = events.filter((e) => e.type === "assistant/message").at(-1) as { message: { interrupted?: boolean } };
     expect(final.message.interrupted).toBeUndefined();
@@ -739,11 +892,24 @@ describe("ConversationStore（打断与归属加固，2026-09-27）", () => {
 describe("档案时区装配（2026-09-29 SDD 用户档案时区）", () => {
   it("tzOffsetMinutes 按会话 uid 读 → persona 日期行按档案钟面（东八区）算", async () => {
     const db = testDb();
-    const mock = createMockLlmAdapter([{ kind: "fn", fn: async () => ({ message: { role: "assistant", content: [{ type: "text", text: "ok" }] } }) }]);
+    const mock = createMockLlmAdapter([
+      { kind: "fn", fn: async () => ({ message: { role: "assistant", content: [{ type: "text", text: "ok" }] } }) },
+    ]);
     const deps = makeDeps(db, mock.adapter as LlmAdapter);
     let seenUid = "";
     const store = new ConversationStore(
-      { ...deps.base, agents: deps.agents, skills: deps.skills, mcps: deps.mcps, memory: deps.memory, tasks: deps.tasks, tzOffsetMinutes: (uid) => { seenUid = uid; return 480; } },
+      {
+        ...deps.base,
+        agents: deps.agents,
+        skills: deps.skills,
+        mcps: deps.mcps,
+        memory: deps.memory,
+        tasks: deps.tasks,
+        tzOffsetMinutes: (uid) => {
+          seenUid = uid;
+          return 480;
+        },
+      },
       db,
     );
     const entry = await store.create(UID);
@@ -773,10 +939,19 @@ describe("档案时区装配（2026-09-29 SDD 用户档案时区）", () => {
 describe("回合思考开关（2026-10-13 智谱 coding 对齐）", () => {
   it("send 带 thinking 注入请求；不带不注入；任务直投路径先清标志防残留", async () => {
     const db = testDb();
-    const mock = createMockLlmAdapter([{ kind: "fn", fn: async () => ({ message: { role: "assistant", content: [{ type: "text", text: "ok" }] } }) }]);
+    const mock = createMockLlmAdapter([
+      { kind: "fn", fn: async () => ({ message: { role: "assistant", content: [{ type: "text", text: "ok" }] } }) },
+    ]);
     const deps = makeDeps(db, mock.adapter as LlmAdapter);
     const store = new ConversationStore(
-      { ...deps.base, agents: deps.agents, skills: deps.skills, mcps: deps.mcps, memory: deps.memory, tasks: deps.tasks },
+      {
+        ...deps.base,
+        agents: deps.agents,
+        skills: deps.skills,
+        mcps: deps.mcps,
+        memory: deps.memory,
+        tasks: deps.tasks,
+      },
       db,
     );
     const entry = await store.create(UID);
@@ -805,9 +980,17 @@ describe("回合上下文注入（2026-10-14 前缀缓存稳定化）", () => {
   it("AC4 情境召回 query = 本回合消息：话题命中随本回合注入；不匹配的回合不带该情境段", async () => {
     const db = testDb();
     const step = () => ({ message: { role: "assistant" as const, content: [{ type: "text" as const, text: "ok" }] } });
-    const mock = createMockLlmAdapter([{ kind: "fn", fn: async () => step() }, { kind: "fn", fn: async () => step() }]);
+    const mock = createMockLlmAdapter([
+      { kind: "fn", fn: async () => step() },
+      { kind: "fn", fn: async () => step() },
+    ]);
     const deps = makeDeps(db, mock.adapter as LlmAdapter);
-    deps.memory.insertItem(UID, { kind: "fact", content: "用户在备战十一月的城市马拉松", origin: "extracted", importance: 3 }); // origin=extracted 才走情境召回（manual/explicit 常驻）
+    deps.memory.insertItem(UID, {
+      kind: "fact",
+      content: "用户在备战十一月的城市马拉松",
+      origin: "extracted",
+      importance: 3,
+    }); // origin=extracted 才走情境召回（manual/explicit 常驻）
     const store = deps.makeStore();
     const entry = await store.create(UID);
 
@@ -831,7 +1014,15 @@ describe("任务触发上下文（2026-10-14）", () => {
     const deps = makeDeps(db, undefined as unknown as LlmAdapter);
     deps.memory.insertItem(UID, { kind: "profile", content: "软件工程师，重复利", origin: "manual", importance: 4 });
     const store = new ConversationStore(
-      { ...deps.base, agents: deps.agents, skills: deps.skills, mcps: deps.mcps, memory: deps.memory, tasks: deps.tasks, tzOffsetMinutes: () => 480 },
+      {
+        ...deps.base,
+        agents: deps.agents,
+        skills: deps.skills,
+        mcps: deps.mcps,
+        memory: deps.memory,
+        tasks: deps.tasks,
+        tzOffsetMinutes: () => 480,
+      },
       db,
     );
     const context = await store.taskFeedContext(UID, "feed-1", "【定时任务触发】睡前提醒");
@@ -851,7 +1042,11 @@ describe("模型身份注入（2026-10-19 模型身份可见性）", () => {
   it("send() 回合上下文注入「当前底座：platform · model」行，随 user/message 事件 context 落日志", async () => {
     const db = testDb();
     const mock = createMockLlmAdapter([{ kind: "fn", fn: async () => step() }]);
-    const deps = makeDeps(db, mock.adapter as LlmAdapter, { baseURL: "https://api.mock.local", model: "mock-1", platform: "智谱 Coding" });
+    const deps = makeDeps(db, mock.adapter as LlmAdapter, {
+      baseURL: "https://api.mock.local",
+      model: "mock-1",
+      platform: "智谱 Coding",
+    });
     const store = deps.makeStore();
     const entry = await store.create(UID);
 
@@ -900,7 +1095,17 @@ describe("模型身份注入（2026-10-19 模型身份可见性）", () => {
   it("app 装配注入个人助理摘要指令：自动压缩触发的摘要请求含「用户近况与情绪」小节（2026-10-19 摘要指令适配）", async () => {
     const db = testDb();
     const mock = createMockLlmAdapter([
-      { kind: "fn", fn: async () => ({ message: { role: "assistant" as const, content: [{ type: "text" as const, text: "这是第一回合助手的完整回复内容，长度足够参与区间与保留的计算。" }] } }) },
+      {
+        kind: "fn",
+        fn: async () => ({
+          message: {
+            role: "assistant" as const,
+            content: [
+              { type: "text" as const, text: "这是第一回合助手的完整回复内容，长度足够参与区间与保留的计算。" },
+            ],
+          },
+        }),
+      },
       { kind: "text", text: "无" },
       { kind: "fn", fn: async () => step() },
     ]);
@@ -965,7 +1170,13 @@ describe("手动压缩入口（2026-10-19）", () => {
     const db = testDb();
     const gate = deferred<void>();
     const mock = createMockLlmAdapter([
-      { kind: "fn", fn: async () => { await gate.promise; return step(); } },
+      {
+        kind: "fn",
+        fn: async () => {
+          await gate.promise;
+          return step();
+        },
+      },
     ]);
     const deps = makeDeps(db, mock.adapter as LlmAdapter);
     const store = deps.makeStore();
@@ -1038,7 +1249,12 @@ describe("技能沙箱执行面与 /技能名 钉住", () => {
     const deps = makeDeps(db, mock.adapter as LlmAdapter);
     let skillId: string;
     if (skillSetup.image) {
-      const meta = await deps.skills.createFromPackage(UID, { name: "压缩图片", description: "按需压缩", pkgSha: "sha-x", bodyMd: SANDBOX_MD });
+      const meta = await deps.skills.createFromPackage(UID, {
+        name: "压缩图片",
+        description: "按需压缩",
+        pkgSha: "sha-x",
+        bodyMd: SANDBOX_MD,
+      });
       deps.skills.markReady(UID, meta.id, { imageTag: "openprism-skill/x:sha-x" });
       skillId = meta.id;
     } else {
@@ -1060,7 +1276,15 @@ describe("技能沙箱执行面与 /技能名 钉住", () => {
       binding: { tools: [], skills: [skillId, ...extraIds], mcps: [] },
     });
     const store = new ConversationStore(
-      { ...deps.base, agents: deps.agents, skills: deps.skills, mcps: deps.mcps, memory: deps.memory, tasks: deps.tasks, ...extraDeps },
+      {
+        ...deps.base,
+        agents: deps.agents,
+        skills: deps.skills,
+        mcps: deps.mcps,
+        memory: deps.memory,
+        tasks: deps.tasks,
+        ...extraDeps,
+      },
       db,
     );
     const entry = await store.create(UID);
@@ -1132,7 +1356,10 @@ describe("技能沙箱执行面与 /技能名 钉住", () => {
             calls += 1;
             if (calls === 1) {
               return {
-                message: { role: "assistant", content: [{ type: "tool_call", id: "c1", name: "load_skill", arguments: { name: "外部技能" } }] },
+                message: {
+                  role: "assistant",
+                  content: [{ type: "tool_call", id: "c1", name: "load_skill", arguments: { name: "外部技能" } }],
+                },
                 finishReason: "tool_calls",
               };
             }
@@ -1164,11 +1391,24 @@ describe("ConversationStore.steer（2026-11-10 运行中插话）", () => {
         if (requests.length === 1) {
           await gate.promise;
           return {
-            message: { role: "assistant", content: [{ type: "tool_call", id: "c1", name: "record_flow", arguments: { category: "餐饮", value: 1, unit: "¥" } }] },
+            message: {
+              role: "assistant",
+              content: [
+                {
+                  type: "tool_call",
+                  id: "c1",
+                  name: "record_flow",
+                  arguments: { category: "餐饮", value: 1, unit: "¥" },
+                },
+              ],
+            },
             finishReason: "tool-calls",
           };
         }
-        return { message: { role: "assistant", content: [{ type: "text", text: "已按工作日口径统计" }] }, finishReason: "stop" };
+        return {
+          message: { role: "assistant", content: [{ type: "text", text: "已按工作日口径统计" }] },
+          finishReason: "stop",
+        };
       },
     };
     const deps = makeDeps(db, gated);
@@ -1238,7 +1478,17 @@ describe("ConversationStore.sweepStuckTurns（2026-11-10 回合超时看护）",
             );
           });
           return {
-            message: { role: "assistant", content: [{ type: "tool_call", id: "c1", name: "record_flow", arguments: { category: "餐饮", value: 1, unit: "¥" } }] },
+            message: {
+              role: "assistant",
+              content: [
+                {
+                  type: "tool_call",
+                  id: "c1",
+                  name: "record_flow",
+                  arguments: { category: "餐饮", value: 1, unit: "¥" },
+                },
+              ],
+            },
             finishReason: "tool-calls",
           };
         }
@@ -1254,7 +1504,16 @@ describe("ConversationStore.sweepStuckTurns（2026-11-10 回合超时看护）",
     const { gate, requests, adapter } = makeGated();
     const deps = makeDeps(db, adapter);
     const store = new ConversationStore(
-      { ...deps.base, agents: deps.agents, skills: deps.skills, mcps: deps.mcps, memory: deps.memory, tasks: deps.tasks, now: () => clock, turnDeadlineMs: () => 60_000 },
+      {
+        ...deps.base,
+        agents: deps.agents,
+        skills: deps.skills,
+        mcps: deps.mcps,
+        memory: deps.memory,
+        tasks: deps.tasks,
+        now: () => clock,
+        turnDeadlineMs: () => 60_000,
+      },
       db,
     );
     const entry = await store.create(UID);

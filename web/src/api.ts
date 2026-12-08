@@ -190,9 +190,15 @@ export interface AttachmentInput {
 
 export const api = {
   register: (username: string, password: string) =>
-    request<{ uid: string; username: string }>("/api/auth/register", { method: "POST", body: JSON.stringify({ username, password }) }),
+    request<{ uid: string; username: string }>("/api/auth/register", {
+      method: "POST",
+      body: JSON.stringify({ username, password }),
+    }),
   login: (username: string, password: string) =>
-    request<{ uid: string; username: string }>("/api/auth/login", { method: "POST", body: JSON.stringify({ username, password }) }),
+    request<{ uid: string; username: string }>("/api/auth/login", {
+      method: "POST",
+      body: JSON.stringify({ username, password }),
+    }),
   logout: () => request<{ ok: boolean }>("/api/auth/logout", { method: "POST" }),
   me: () => request<MeLoose>("/api/auth/me"),
   updateProfile: (patch: { avatar?: string; emoji?: string; color?: string; tzOffsetMinutes?: number }) =>
@@ -200,25 +206,57 @@ export const api = {
 
   // ── 模型接入（BYOK 多供应商） ──────────────────────────
   getModels: () => request<{ activeId: string | null; providers: ModelProvider[] }>("/api/models"),
-  addModel: (input: { baseURL: string; apiKey?: string; model: string; contextWindow?: number | null; platform?: string; kind?: string; multimodal?: boolean }) =>
-    request<{ id: string }>("/api/models", { method: "POST", body: JSON.stringify(input) }),
-  updateModel: (id: string, input: { baseURL?: string; apiKey?: string; model?: string; contextWindow?: number | null; kind?: string; multimodal?: boolean }) =>
-    request<{ ok: boolean }>(`/api/models/${id}`, { method: "PUT", body: JSON.stringify(input) }),
+  addModel: (input: {
+    baseURL: string;
+    apiKey?: string;
+    model: string;
+    contextWindow?: number | null;
+    platform?: string;
+    kind?: string;
+    multimodal?: boolean;
+  }) => request<{ id: string }>("/api/models", { method: "POST", body: JSON.stringify(input) }),
+  updateModel: (
+    id: string,
+    input: {
+      baseURL?: string;
+      apiKey?: string;
+      model?: string;
+      contextWindow?: number | null;
+      kind?: string;
+      multimodal?: boolean;
+    },
+  ) => request<{ ok: boolean }>(`/api/models/${id}`, { method: "PUT", body: JSON.stringify(input) }),
   deleteModel: (id: string) => request<{ ok: boolean }>(`/api/models/${id}`, { method: "DELETE" }),
   activateModel: (id: string) => request<{ ok: boolean }>(`/api/models/${id}/active`, { method: "PUT" }),
   // 连接测试客户端也设兜底超时（服务端 45s 中断之外，网络层挂起时浏览器侧 60s 必出结果，页面不再干等）
-  testModel: (id: string) => request<{ ok: boolean; error?: string }>(`/api/models/${id}/test`, { method: "POST", signal: AbortSignal.timeout(60_000) }),
+  testModel: (id: string) =>
+    request<{ ok: boolean; error?: string }>(`/api/models/${id}/test`, {
+      method: "POST",
+      signal: AbortSignal.timeout(60_000),
+    }),
   /** 表单草稿测试（未保存也能测）：Key 留空且 editingId 有值时，服务端沿用该行已存 Key */
-  testModelDraft: (draft: { baseURL: string; model: string; apiKey?: string; kind?: string; editingId?: string | null }) =>
-    request<{ ok: boolean; error?: string }>("/api/models/test", { method: "POST", body: JSON.stringify(draft), signal: AbortSignal.timeout(60_000) }),
+  testModelDraft: (draft: {
+    baseURL: string;
+    model: string;
+    apiKey?: string;
+    kind?: string;
+    editingId?: string | null;
+  }) =>
+    request<{ ok: boolean; error?: string }>("/api/models/test", {
+      method: "POST",
+      body: JSON.stringify(draft),
+      signal: AbortSignal.timeout(60_000),
+    }),
 
   listConversations: () => request<ConversationEntry[]>("/api/conversations"),
   createConversation: (title?: string) =>
     request<ConversationEntry>("/api/conversations", { method: "POST", body: JSON.stringify(title ? { title } : {}) }),
   deleteConversation: (cid: string) => request<{ ok: boolean }>(`/api/conversations/${cid}`, { method: "DELETE" }),
-  autoTitle: (cid: string) => request<{ ok: boolean; title?: string }>(`/api/conversations/${cid}/title`, { method: "POST" }),
+  autoTitle: (cid: string) =>
+    request<{ ok: boolean; title?: string }>(`/api/conversations/${cid}/title`, { method: "POST" }),
   /** 手动压缩（2026-10-19）：要求会话空闲；错误带可读文案（太短 / AI 回复中） */
-  compactConversation: (cid: string) => request<{ ok: boolean }>(`/api/conversations/${cid}/compact`, { method: "POST" }),
+  compactConversation: (cid: string) =>
+    request<{ ok: boolean }>(`/api/conversations/${cid}/compact`, { method: "POST" }),
   /** 分段加载（2026-09-23）：limit = 最近 N 条；before = seq 游标（取更早一段）；都不传 = 全量 */
   conversationEvents: (cid: string, options?: { before?: number; limit?: number }): Promise<SessionEventLoose[]> => {
     const params = new URLSearchParams();
@@ -257,7 +295,10 @@ export const api = {
   // ── 计划（2026-09-30 目标层级下线）：UI 建计划入口随 Plans 页移除，创建走对话（agent 工具，同一账本） ──
   /** UI 修订计划（2026-09-29）：与 update_plan 工具同源（mergePlanUpdate）——追加新版本+void 旧记录，planId 稳定。
    *  details（2026-10-17 执行内容）：不传=保持、空白串=清除、非空=设置 */
-  updatePlan: (planId: string, patch: { title?: string; scope?: string; due?: string; ndays?: number; details?: string }) =>
+  updatePlan: (
+    planId: string,
+    patch: { title?: string; scope?: string; due?: string; ndays?: number; details?: string },
+  ) =>
     request<{ ok: boolean; planId: string; title: string }>(`/api/plans/${encodeURIComponent(planId)}`, {
       method: "PUT",
       body: JSON.stringify(patch),
@@ -342,7 +383,8 @@ export interface ConversationMetaLoose {
 
 export const api2 = {
   listAgents: () => request<AgentLoose[]>("/api/agents"),
-  createAgent: (payload: AgentCreatePayload) => request<AgentLoose>("/api/agents", { method: "POST", body: JSON.stringify(payload) }),
+  createAgent: (payload: AgentCreatePayload) =>
+    request<AgentLoose>("/api/agents", { method: "POST", body: JSON.stringify(payload) }),
   getAgent: (id: string) => request<AgentLoose & { persona: string }>(`/api/agents/${id}`),
   updateAgentIdentity: (id: string, patch: Partial<AgentIdentityLoose & { name: string }>) =>
     request<{ name: string }>(`/api/agents/${id}/identity`, { method: "PUT", body: JSON.stringify(patch) }),
@@ -353,8 +395,10 @@ export const api2 = {
   deleteAgent: (id: string) => request<{ ok: boolean }>(`/api/agents/${id}`, { method: "DELETE" }),
 
   listSkills: () => request<SkillLoose[]>("/api/skills"),
-  installSkill: (content: string) => request<SkillLoose>("/api/skills", { method: "POST", body: JSON.stringify({ content }) }),
-  installSkillFromUrl: (source: string) => request<{ id: string }>("/api/skills/install", { method: "POST", body: JSON.stringify({ source }) }),
+  installSkill: (content: string) =>
+    request<SkillLoose>("/api/skills", { method: "POST", body: JSON.stringify({ content }) }),
+  installSkillFromUrl: (source: string) =>
+    request<{ id: string }>("/api/skills/install", { method: "POST", body: JSON.stringify({ source }) }),
   /** multipart 上传（不能走 JSON request：Content-Type 由浏览器按 FormData 生成） */
   installSkillZip: async (file: File): Promise<{ id: string }> => {
     const form = new FormData();
@@ -375,7 +419,8 @@ export const api2 = {
   setSkillEnabled: (id: string, enabled: boolean) =>
     request<{ ok: boolean }>(`/api/skills/${id}/enable`, { method: "POST", body: JSON.stringify({ enabled }) }),
   skillFiles: (id: string) => request<{ files: string[] }>(`/api/skills/${id}/files`),
-  skillFile: (id: string, path: string) => request<{ content: string }>(`/api/skills/${id}/file?path=${encodeURIComponent(path)}`),
+  skillFile: (id: string, path: string) =>
+    request<{ content: string }>(`/api/skills/${id}/file?path=${encodeURIComponent(path)}`),
   /** 安装进度 SSE；返回关闭函数 */
   openSkillInstallEvents: (id: string, onEvent: (event: InstallProgressLoose) => void): (() => void) => {
     const source = new EventSource(`/api/skills/${id}/install-events`);
@@ -392,7 +437,8 @@ export const api2 = {
   deleteSkill: (id: string) => request<{ ok: boolean }>(`/api/skills/${id}`, { method: "DELETE" }),
 
   listMcps: () => request<McpLoose[]>("/api/mcps"),
-  addMcp: (name: string, url: string) => request<McpLoose>("/api/mcps", { method: "POST", body: JSON.stringify({ name, url }) }),
+  addMcp: (name: string, url: string) =>
+    request<McpLoose>("/api/mcps", { method: "POST", body: JSON.stringify({ name, url }) }),
   deleteMcp: (id: string) => request<{ ok: boolean }>(`/api/mcps/${id}`, { method: "DELETE" }),
   mcpTools: (id: string) => request<{ tools: string[] }>(`/api/mcps/${id}/tools`, { method: "POST" }),
 
@@ -406,15 +452,23 @@ export const api2 = {
   },
   addMemoryItem: (payload: { kind: string; content: string; importance?: number; topic?: string }) =>
     request<{ item: MemoryItemLoose }>("/api/memory/items", { method: "POST", body: JSON.stringify(payload) }),
-  clearMemoryItems: () => request<{ removed: number }>("/api/memory/items", { method: "DELETE", body: JSON.stringify({ confirm: "clear" }) }),
+  clearMemoryItems: () =>
+    request<{ removed: number }>("/api/memory/items", { method: "DELETE", body: JSON.stringify({ confirm: "clear" }) }),
   editMemoryItem: (id: string, patch: { content?: string; importance?: number; topic?: string }) =>
     request<{ item: MemoryItemLoose }>(`/api/memory/items/${id}`, { method: "PUT", body: JSON.stringify(patch) }),
   removeMemoryItem: (id: string) => request<{ ok: boolean }>(`/api/memory/items/${id}`, { method: "DELETE" }),
   confirmMemoryItem: (id: string) => request<{ ok: boolean }>(`/api/memory/items/${id}/confirm`, { method: "POST" }),
   rejectMemoryItem: (id: string) => request<{ ok: boolean }>(`/api/memory/items/${id}/reject`, { method: "POST" }),
-  extractMemory: () => request<{ segments: number; added: number; updated: number; deleted: number; skipped?: string }>("/api/memory/extract", { method: "POST" }),
+  extractMemory: () =>
+    request<{ segments: number; added: number; updated: number; deleted: number; skipped?: string }>(
+      "/api/memory/extract",
+      { method: "POST" },
+    ),
   consolidateMemory: () =>
-    request<{ reviewed: number; expired: number; demoted: number; merged: number; skipped?: string }>("/api/memory/consolidate", { method: "POST" }),
+    request<{ reviewed: number; expired: number; demoted: number; merged: number; skipped?: string }>(
+      "/api/memory/consolidate",
+      { method: "POST" },
+    ),
   exportMemoryUrl: () => "/api/memory/export",
   /** 数据导出（2026-09-30）：json = 全量备份（含历史与作废）；md = 按日时间线（人读） */
   exportDataUrl: (format: "json" | "md") => `/api/export/data.${format}`,
@@ -423,17 +477,25 @@ export const api2 = {
   listMemoryTopics: () =>
     request<{ topics: MemoryTopicLoose[]; total: number; threshold: number }>("/api/memory/topics"),
   promoteMemoryTopic: (key: string) =>
-    request<{ ok: boolean; topic: string }>(`/api/memory/topics/${encodeURIComponent(key)}/promote`, { method: "POST" }),
+    request<{ ok: boolean; topic: string }>(`/api/memory/topics/${encodeURIComponent(key)}/promote`, {
+      method: "POST",
+    }),
   forgetMemoryTopic: (key: string) =>
     request<{ ok: boolean }>(`/api/memory/topics/${encodeURIComponent(key)}`, { method: "DELETE" }),
   restoreMemoryTopic: (key: string) =>
     request<{ ok: boolean }>(`/api/memory/topics/${encodeURIComponent(key)}/restore`, { method: "POST" }),
   patchMemoryConfig: (patch: { interestThreshold?: number | null; embeddingProviderId?: string | null }) =>
-    request<{ ok: boolean; config: MemoryConfigLoose }>("/api/memory/config", { method: "PATCH", body: JSON.stringify(patch) }),
+    request<{ ok: boolean; config: MemoryConfigLoose }>("/api/memory/config", {
+      method: "PATCH",
+      body: JSON.stringify(patch),
+    }),
 
   convMeta: (cid: string) => request<ConversationMetaLoose>(`/api/conversations/${cid}/meta`),
   setConversationModel: (cid: string, providerId: string | null) =>
-    request<{ ok: boolean }>(`/api/conversations/${cid}/model`, { method: "PUT", body: JSON.stringify({ providerId }) }),
+    request<{ ok: boolean }>(`/api/conversations/${cid}/model`, {
+      method: "PUT",
+      body: JSON.stringify({ providerId }),
+    }),
   switchAgent: (cid: string, agentId: string) =>
     request<{ ok: boolean }>(`/api/conversations/${cid}/agent`, { method: "PUT", body: JSON.stringify({ agentId }) }),
   /** 场景标签（2026-10-12 工作台化一期）：scene = null 清除 */
@@ -465,7 +527,8 @@ export const apiW = {
     request<WidgetLoose>("/api/widgets", { method: "POST", body: JSON.stringify(input) }),
   updateWidget: (id: string, patch: { title?: string; payload?: unknown }) =>
     request<WidgetLoose>(`/api/widgets/${encodeURIComponent(id)}`, { method: "PUT", body: JSON.stringify(patch) }),
-  deleteWidget: (id: string) => request<{ ok: boolean }>(`/api/widgets/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  deleteWidget: (id: string) =>
+    request<{ ok: boolean }>(`/api/widgets/${encodeURIComponent(id)}`, { method: "DELETE" }),
 };
 
 // ── 批次 3：定时任务 / 通知 ──────────────────────────────
@@ -551,23 +614,48 @@ export interface NotificationLoose {
 
 export const api3 = {
   listTasks: () => request<TaskLoose[]>("/api/tasks"),
-  createTask: (input: { title: string; instruction: string; trigger: TaskTriggerLoose; tzOffsetMinutes?: number; agentId?: string; notifyChannel?: NotifyChannel }) =>    request<TaskLoose>("/api/tasks", { method: "POST", body: JSON.stringify({ tzOffsetMinutes: -new Date().getTimezoneOffset(), ...input }) }),
-  updateTask: (id: string, patch: Partial<Pick<TaskLoose, "enabled" | "instruction" | "title" | "notifyChannel">> & { trigger?: TaskTriggerLoose; resetInstruction?: boolean }) =>
-    request<TaskLoose>(`/api/tasks/${id}`, { method: "PUT", body: JSON.stringify(patch) }),
+  createTask: (input: {
+    title: string;
+    instruction: string;
+    trigger: TaskTriggerLoose;
+    tzOffsetMinutes?: number;
+    agentId?: string;
+    notifyChannel?: NotifyChannel;
+  }) =>
+    request<TaskLoose>("/api/tasks", {
+      method: "POST",
+      body: JSON.stringify({ tzOffsetMinutes: -new Date().getTimezoneOffset(), ...input }),
+    }),
+  updateTask: (
+    id: string,
+    patch: Partial<Pick<TaskLoose, "enabled" | "instruction" | "title" | "notifyChannel">> & {
+      trigger?: TaskTriggerLoose;
+      resetInstruction?: boolean;
+    },
+  ) => request<TaskLoose>(`/api/tasks/${id}`, { method: "PUT", body: JSON.stringify(patch) }),
   deleteTask: (id: string) => request<{ ok: boolean }>(`/api/tasks/${id}`, { method: "DELETE" }),
   /** 内置三件套模板投影（评审 #13 单源）：与服务端 BUILTIN_TASK_DEFS 同源，提醒页模板按钮取此文案 */
-  taskTemplates: () => request<{ builtin: string; title: string; instruction: string; trigger: TaskTriggerLoose; label: string }[]>("/api/tasks/templates"),
+  taskTemplates: () =>
+    request<{ builtin: string; title: string; instruction: string; trigger: TaskTriggerLoose; label: string }[]>(
+      "/api/tasks/templates",
+    ),
   runTask: (id: string) => request<{ ok: boolean }>(`/api/tasks/${id}/run`, { method: "POST" }),
   taskRuns: (id: string) => request<TaskRunLoose[]>(`/api/tasks/${id}/runs`),
 
   listNotifications: (unreadOnly = false) =>
     request<NotificationLoose[]>(`/api/notifications${unreadOnly ? "?unread=1" : ""}`),
-  markAllRead: () => request<{ ok: boolean }>("/api/notifications/read", { method: "POST", body: JSON.stringify({ all: true }) }),
-  markRead: (seq: number) => request<{ ok: boolean }>("/api/notifications/read", { method: "POST", body: JSON.stringify({ seq }) }),
+  markAllRead: () =>
+    request<{ ok: boolean }>("/api/notifications/read", { method: "POST", body: JSON.stringify({ all: true }) }),
+  markRead: (seq: number) =>
+    request<{ ok: boolean }>("/api/notifications/read", { method: "POST", body: JSON.stringify({ seq }) }),
 };
 
 // ── 批次 4：盘面 / 成长 ──────────────────────────────────
-export interface CategoryStatLoose { category: string; lastTs: number; count: number; }
+export interface CategoryStatLoose {
+  category: string;
+  lastTs: number;
+  count: number;
+}
 export interface CategoryPeriodLoose {
   period: "today" | "week" | "month" | "year";
   category: string;
@@ -599,8 +687,10 @@ export const api4 = {
   progress: () => request<ProgressLoose>("/api/panels/progress"),
   mergeCategory: (from: string, to: string) =>
     request<{ moved: number }>("/api/panels/merge", { method: "POST", body: JSON.stringify({ from, to }) }),
-  archiveCategory: (name: string) => request<{ archived: string[] }>("/api/panels/archive", { method: "POST", body: JSON.stringify({ name }) }),
-  unarchiveCategory: (name: string) => request<{ archived: string[] }>("/api/panels/unarchive", { method: "POST", body: JSON.stringify({ name }) }),
+  archiveCategory: (name: string) =>
+    request<{ archived: string[] }>("/api/panels/archive", { method: "POST", body: JSON.stringify({ name }) }),
+  unarchiveCategory: (name: string) =>
+    request<{ archived: string[] }>("/api/panels/unarchive", { method: "POST", body: JSON.stringify({ name }) }),
 };
 
 // ── 微信桥（2026-09-27）：iLink 扫码绑定 ──────────────────
@@ -627,7 +717,10 @@ export const apiIm = {
   /** 申请登录二维码（content = 要编码成二维码图形的 URL——真机实证它本身不是图片，前端用 QR 组件渲染） */
   bindQRCode: () => request<{ qrcode: string; content: string }>("/api/wechat/bind/qrcode", { method: "POST" }),
   /** 扫码状态长轮询（~35s 一轮；confirmed 即完成绑定） */
-  bindStatus: (qrcode: string) => request<{ status: "wait" | "scaned" | "confirmed" | "expired" }>(`/api/wechat/bind/status?qrcode=${encodeURIComponent(qrcode)}`),
+  bindStatus: (qrcode: string) =>
+    request<{ status: "wait" | "scaned" | "confirmed" | "expired" }>(
+      `/api/wechat/bind/status?qrcode=${encodeURIComponent(qrcode)}`,
+    ),
   bindState: () => request<WechatBindState>("/api/wechat/bind"),
   unbind: () => request<{ ok: boolean }>("/api/wechat/bind", { method: "DELETE" }),
   /** 「微信对话」会话当前绑定的伙伴（2026-09-28 增补）：null = 默认助手 */
@@ -639,7 +732,10 @@ export const apiIm = {
   channels: () => request<{ channels: ImChannelStatus[] }>("/api/im/channels"),
   qqConfig: () => request<{ configured: boolean; appId?: string; updatedTs?: number }>("/api/im/qq/config"),
   qqConfigure: (appId: string, appSecret: string) =>
-    request<{ configured: boolean; appId?: string }>("/api/im/qq/config", { method: "PUT", body: JSON.stringify({ appId, appSecret }) }),
+    request<{ configured: boolean; appId?: string }>("/api/im/qq/config", {
+      method: "PUT",
+      body: JSON.stringify({ appId, appSecret }),
+    }),
   /** 生成 6 位一次性绑定码：用户在 QQ 里把它发给机器人即完成绑定 */
   qqBindCode: () => request<{ code: string; expiresTs: number }>("/api/im/qq/bind-code", { method: "POST" }),
   unbindChannel: (channel: string) => request<{ ok: boolean }>(`/api/im/${channel}/bind`, { method: "DELETE" }),
@@ -648,5 +744,6 @@ export const apiIm = {
     request<{ configured: boolean; public: Record<string, string>; updatedTs?: number }>(`/api/im/${channel}/config`),
   imConfigure: (channel: string, config: Record<string, string>) =>
     request<{ ok: boolean }>(`/api/im/${channel}/config`, { method: "PUT", body: JSON.stringify(config) }),
-  imBindCode: (channel: string) => request<{ code: string; expiresTs: number }>(`/api/im/${channel}/bind-code`, { method: "POST" }),
+  imBindCode: (channel: string) =>
+    request<{ code: string; expiresTs: number }>(`/api/im/${channel}/bind-code`, { method: "POST" }),
 };

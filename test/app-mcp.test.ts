@@ -21,11 +21,19 @@ beforeAll(async () => {
     req.on("end", () => {
       const { method, id } = JSON.parse(body) as { method: string; id: number };
       let result: unknown;
-      if (method === "initialize") result = { protocolVersion: "2025-03-26", capabilities: {}, serverInfo: { name: "fake-json" } };
+      if (method === "initialize")
+        result = { protocolVersion: "2025-03-26", capabilities: {}, serverInfo: { name: "fake-json" } };
       else if (method === "tools/list")
-        result = { tools: [{ name: "echo", description: "回声", inputSchema: { type: "object", properties: { text: { type: "string" } }, required: ["text"] } }] };
-      else if (method === "tools/call")
-        result = { content: [{ type: "text", text: " echoed" }], isError: false };
+        result = {
+          tools: [
+            {
+              name: "echo",
+              description: "回声",
+              inputSchema: { type: "object", properties: { text: { type: "string" } }, required: ["text"] },
+            },
+          ],
+        };
+      else if (method === "tools/call") result = { content: [{ type: "text", text: " echoed" }], isError: false };
       else result = {};
       res.writeHead(200, { "Content-Type": "application/json", "Mcp-Session-Id": "sess-1" });
       res.end(JSON.stringify({ jsonrpc: "2.0", id, result }));
@@ -61,7 +69,9 @@ describe("mcpCall", () => {
     const server = { id: "m1", name: "fake", url: jsonUrl };
     const result = (await mcpCall(nodeEnv, server, "initialize", {})) as { serverInfo: { name: string } };
     expect(result.serverInfo.name).toBe("fake-json");
-    await expect(mcpCall(nodeEnv, { id: "m1", name: "fake", url: "http://127.0.0.1:1/mcp" }, "initialize")).rejects.toThrow();
+    await expect(
+      mcpCall(nodeEnv, { id: "m1", name: "fake", url: "http://127.0.0.1:1/mcp" }, "initialize"),
+    ).rejects.toThrow();
   });
 
   it("SSE 响应解析 data 帧里的 result", async () => {

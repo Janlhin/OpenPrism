@@ -6,13 +6,22 @@ import { describe, expect, it } from "vitest";
 import type { DatabaseSync } from "node:sqlite";
 import { createMockLlmAdapter } from "../src/harness/index";
 import { MemoryStore, fuseRankings } from "../src/app/memory";
-import { BACKFILL_PER_RUN, cosine, createMemoryVector, decodeVector, embeddableText, encodeVector, vectorModelTag } from "../src/app/memory-vector";
+import {
+  BACKFILL_PER_RUN,
+  cosine,
+  createMemoryVector,
+  decodeVector,
+  embeddableText,
+  encodeVector,
+  vectorModelTag,
+} from "../src/app/memory-vector";
 import { testDb } from "./helpers-db";
 
 let clock = 100_000;
 const now = () => (clock += 1);
 let uidSeq = 0;
-const makeStore = (db: DatabaseSync): MemoryStore => new MemoryStore({ db, now, randomUUID: () => `x${(uidSeq += 1)}` });
+const makeStore = (db: DatabaseSync): MemoryStore =>
+  new MemoryStore({ db, now, randomUUID: () => `x${(uidSeq += 1)}` });
 
 /** 确定性 embed：按关键词给固定 4 维向量（同词同向量、异词正交） */
 function keywordEmbed(text: string): number[] {
@@ -22,7 +31,11 @@ function keywordEmbed(text: string): number[] {
 }
 
 function makeVector(db: DatabaseSync, opts?: { sleepImmediate?: boolean; log?: (line: string) => void }) {
-  let current: { adapter: ReturnType<typeof createMockLlmAdapter>["adapter"]; model: string; providerId: string } | null = null;
+  let current: {
+    adapter: ReturnType<typeof createMockLlmAdapter>["adapter"];
+    model: string;
+    providerId: string;
+  } | null = null;
   const sleep = opts?.sleepImmediate ? async () => {} : undefined;
   const service = createMemoryVector({
     db,
@@ -86,7 +99,12 @@ describe("recallHits：语义命中与降级", () => {
   it("同义改写命中：词法零重合的条目被向量捞回；注入块融合后包含它", async () => {
     const db = testDb();
     const memory = makeStore(db);
-    const fat = memory.insertItem("u1", { kind: "fact", content: "用户在减脂", topic: "身体状况", origin: "extracted" });
+    const fat = memory.insertItem("u1", {
+      kind: "fact",
+      content: "用户在减脂",
+      topic: "身体状况",
+      origin: "extracted",
+    });
     memory.insertItem("u1", { kind: "fact", content: "用户每周三次游泳", topic: "运动习惯", origin: "extracted" });
     const v = makeVector(db);
     const mock = v.set();
@@ -142,13 +160,16 @@ describe("recallHits：语义命中与降级", () => {
   it("维度不符与内容过期（指纹不匹配）的向量行按缺失处理", async () => {
     const db = testDb();
     const memory = makeStore(db);
-    const item = memory.insertItem("u1", { kind: "fact", content: "用户在减脂", topic: "身体状况", origin: "extracted" });
+    const item = memory.insertItem("u1", {
+      kind: "fact",
+      content: "用户在减脂",
+      topic: "身体状况",
+      origin: "extracted",
+    });
     // 手插一条维度错误 + 指纹过期的行
-    db.prepare("INSERT INTO memory_item_embeddings (uid, item_id, model_id, dims, vector, source_fingerprint, created_ts) VALUES (?, ?, 'prov1:embed-v1', 3, ?, 'stale', 1)").run(
-      "u1",
-      item.item!.id,
-      new Uint8Array(12),
-    );
+    db.prepare(
+      "INSERT INTO memory_item_embeddings (uid, item_id, model_id, dims, vector, source_fingerprint, created_ts) VALUES (?, ?, 'prov1:embed-v1', 3, ?, 'stale', 1)",
+    ).run("u1", item.item!.id, new Uint8Array(12));
     const v = makeVector(db);
     v.set();
     expect(await v.service.recallHits("u1", "控制体重", { scope: "situational" })).toEqual([]);
@@ -161,11 +182,15 @@ describe("embedNewItems 与 backfill", () => {
     const memory = makeStore(db);
     memory.insertItem("u1", { kind: "fact", content: "生产库是 MySQL", topic: "在用的数据库", origin: "extracted" });
     memory.insertItem("u1", { kind: "interest", content: "门店排班管理", topic: "门店排班管理", origin: "extracted" });
-    db.prepare("INSERT INTO memory_topic_stats (uid, normalized_key, topic, aliases_json, hits, last_seen_ts) VALUES ('u1', '门店排班管理', '门店排班管理', '[\"店员班次安排\"]', 3, 1)").run();
+    db.prepare(
+      "INSERT INTO memory_topic_stats (uid, normalized_key, topic, aliases_json, hits, last_seen_ts) VALUES ('u1', '门店排班管理', '门店排班管理', '[\"店员班次安排\"]', 3, 1)",
+    ).run();
     const v = makeVector(db);
     const mock = v.set();
     await v.service.embedNewItems("u1", memory.listItems("u1", { status: "active" }));
-    const rows = db.prepare("SELECT item_id, model_id, dims FROM memory_item_embeddings WHERE uid = 'u1'").all() as unknown as { item_id: string; model_id: string; dims: number }[];
+    const rows = db
+      .prepare("SELECT item_id, model_id, dims FROM memory_item_embeddings WHERE uid = 'u1'")
+      .all() as unknown as { item_id: string; model_id: string; dims: number }[];
     expect(rows.length).toBe(2);
     expect(rows.every((r) => r.model_id === "prov1:embed-v1" && r.dims === 4)).toBe(true);
     const interestText = mock.embedRequests.find((r) => r.input.includes("门店排班管理"))?.input ?? "";
@@ -173,13 +198,16 @@ describe("embedNewItems 与 backfill", () => {
 
     v.clear();
     await v.service.embedNewItems("u1", memory.listItems("u1", { status: "active" }));
-    expect((db.prepare("SELECT COUNT(*) AS n FROM memory_item_embeddings").all() as unknown as { n: number }[])[0]?.n).toBe(2);
+    expect(
+      (db.prepare("SELECT COUNT(*) AS n FROM memory_item_embeddings").all() as unknown as { n: number }[])[0]?.n,
+    ).toBe(2);
   });
 
   it("backfill：缺失向量按限速补齐；批内失败即停；未配置返回 0", async () => {
     const db = testDb();
     const memory = makeStore(db);
-    for (let i = 0; i < 3; i++) memory.insertItem("u1", { kind: "fact", content: `事实条目 ${i} 减脂`, origin: "extracted" });
+    for (let i = 0; i < 3; i++)
+      memory.insertItem("u1", { kind: "fact", content: `事实条目 ${i} 减脂`, origin: "extracted" });
     // 第二次 embed 调用抛错（模拟提供方中途故障）
     let calls = 0;
     const flaky = createMockLlmAdapter([], async (req) => {
@@ -195,7 +223,9 @@ describe("embedNewItems 与 backfill", () => {
     });
     const filled = await failing.backfill("u1", 10);
     expect(filled).toBe(1); // 第二条失败即停，不空转计费
-    expect((db.prepare("SELECT COUNT(*) AS n FROM memory_item_embeddings").all() as unknown as { n: number }[])[0]?.n).toBe(1);
+    expect(
+      (db.prepare("SELECT COUNT(*) AS n FROM memory_item_embeddings").all() as unknown as { n: number }[])[0]?.n,
+    ).toBe(1);
 
     // 恢复后回填：已补的 1 条指纹匹配不重算，剩余 2 条补齐
     const ok = makeVector(db);

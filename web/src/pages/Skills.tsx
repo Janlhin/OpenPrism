@@ -39,7 +39,11 @@ export function Skills() {
   const [pasteOpen, setPasteOpen] = useState(false);
   const [installing, setInstalling] = useState<InstallPanel | null>(null);
   const [openBody, setOpenBody] = useState<{ id: string; body: string } | null>(null);
-  const [openFiles, setOpenFiles] = useState<{ id: string; files: string[]; reading?: { path: string; content: string } } | null>(null);
+  const [openFiles, setOpenFiles] = useState<{
+    id: string;
+    files: string[];
+    reading?: { path: string; content: string };
+  } | null>(null);
   const [mcpName, setMcpName] = useState("");
   const [mcpUrl, setMcpUrl] = useState("");
   const [mcpTools, setMcpTools] = useState<{ id: string; tools: string[] } | null>(null);
@@ -126,7 +130,9 @@ export function Skills() {
 
   const readSkillFile = async (sid: string, path: string) => {
     const { content: text } = await api2.skillFile(sid, path);
-    setOpenFiles((panel) => (panel === null || panel.id !== sid ? panel : { ...panel, reading: { path, content: text } }));
+    setOpenFiles((panel) =>
+      panel === null || panel.id !== sid ? panel : { ...panel, reading: { path, content: text } },
+    );
   };
 
   const statusBadge = (skill: SkillLoose): { text: string; cls: string } => {
@@ -199,7 +205,10 @@ export function Skills() {
             </div>
             <p className="mt-2 text-xs leading-relaxed text-ink3">
               安装在 Docker 沙箱里跑（装依赖过验证门后固化镜像，分钟级）；进度见下方面板。
-              <button className="ml-1 underline underline-offset-2 hover:text-ink" onClick={() => setPasteOpen((v) => !v)}>
+              <button
+                className="ml-1 underline underline-offset-2 hover:text-ink"
+                onClick={() => setPasteOpen((v) => !v)}
+              >
                 {pasteOpen ? "收起粘贴安装" : "没有链接？粘贴 SKILL.md 全文装纯提示词技能"}
               </button>
             </p>
@@ -226,8 +235,18 @@ export function Skills() {
           <>
             <label className="mb-1.5 block text-sm font-medium text-ink">添加 MCP</label>
             <div className="flex gap-2">
-              <input className={`min-w-0 flex-1 ${inputCls}`} placeholder="名称（如：tavily-search）" value={mcpName} onChange={(e) => setMcpName(e.target.value)} />
-              <input className={`min-w-0 flex-1 ${inputCls}`} placeholder="https://server.example/mcp" value={mcpUrl} onChange={(e) => setMcpUrl(e.target.value)} />
+              <input
+                className={`min-w-0 flex-1 ${inputCls}`}
+                placeholder="名称（如：tavily-search）"
+                value={mcpName}
+                onChange={(e) => setMcpName(e.target.value)}
+              />
+              <input
+                className={`min-w-0 flex-1 ${inputCls}`}
+                placeholder="https://server.example/mcp"
+                value={mcpUrl}
+                onChange={(e) => setMcpUrl(e.target.value)}
+              />
               <button
                 className="shrink-0 rounded-lg bg-accent2 px-4 py-2.5 text-sm font-semibold text-white transition hover:opacity-90 active:scale-[0.98]"
                 onClick={() => void addMcp()}
@@ -245,7 +264,9 @@ export function Skills() {
         <section className="mb-5 rounded-xl border border-line bg-surface p-4">
           <div className="mb-2 flex items-center justify-between">
             <span className="text-sm font-medium text-ink">
-              {lastProgress ? `${PHASE_LABEL[lastProgress.phase] ?? lastProgress.phase} · ${lastProgress.percent}%` : "连接进度流…"}
+              {lastProgress
+                ? `${PHASE_LABEL[lastProgress.phase] ?? lastProgress.phase} · ${lastProgress.percent}%`
+                : "连接进度流…"}
             </span>
             <button
               className="text-xs text-ink3 transition hover:text-ink"
@@ -267,7 +288,9 @@ export function Skills() {
           <div className="mt-2 max-h-40 space-y-0.5 overflow-auto text-xs leading-relaxed text-ink3">
             {installing.events.map((event, index) => (
               <div key={index} className={event.phase === "failed" ? "text-warm" : undefined}>
-                {event.phase === "failed" ? `失败：${event.error ?? ""}` : `${PHASE_LABEL[event.phase] ?? event.phase}${event.message ? ` — ${event.message}` : ""}`}
+                {event.phase === "failed"
+                  ? `失败：${event.error ?? ""}`
+                  : `${PHASE_LABEL[event.phase] ?? event.phase}${event.message ? ` — ${event.message}` : ""}`}
               </div>
             ))}
           </div>
@@ -296,7 +319,9 @@ export function Skills() {
               return (
                 <div key={skill.id} className="rounded-xl border border-line bg-surface px-4 py-3">
                   <div className="flex flex-wrap items-center gap-2">
-                    <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-accent3 text-accent">S</div>
+                    <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-accent3 text-accent">
+                      S
+                    </div>
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-2">
                         <span className="text-[15px] text-ink">{skill.name}</span>
@@ -328,7 +353,11 @@ export function Skills() {
                     <button
                       className="transition hover:text-ink"
                       onClick={async () => {
-                        setOpenBody(openBody?.id === skill.id ? null : { id: skill.id, body: (await api2.skillBody(skill.id)).body });
+                        setOpenBody(
+                          openBody?.id === skill.id
+                            ? null
+                            : { id: skill.id, body: (await api2.skillBody(skill.id)).body },
+                        );
                         setOpenFiles(null);
                       }}
                     >
@@ -385,7 +414,9 @@ export function Skills() {
                         ))}
                       </div>
                       {openFiles.reading && (
-                        <pre className="mt-2 max-h-56 overflow-auto whitespace-pre-wrap text-ink2">{openFiles.reading.content}</pre>
+                        <pre className="mt-2 max-h-56 overflow-auto whitespace-pre-wrap text-ink2">
+                          {openFiles.reading.content}
+                        </pre>
                       )}
                     </div>
                   )}
@@ -398,7 +429,9 @@ export function Skills() {
             mcps.map((mcp) => (
               <div key={mcp.id} className="rounded-xl border border-line bg-surface px-4 py-3">
                 <div className="flex items-center gap-3">
-                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-warm2 text-warm">M</div>
+                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-warm2 text-warm">
+                    M
+                  </div>
                   <div className="min-w-0 flex-1">
                     <div className="text-[15px] text-ink">{mcp.name}</div>
                     <div className="truncate text-xs text-ink3">{mcp.url}</div>
@@ -407,7 +440,9 @@ export function Skills() {
                   <button
                     className="shrink-0 text-xs text-ink3 transition hover:text-ink"
                     onClick={async () => {
-                      setMcpTools(mcpTools?.id === mcp.id ? null : { id: mcp.id, tools: (await api2.mcpTools(mcp.id)).tools });
+                      setMcpTools(
+                        mcpTools?.id === mcp.id ? null : { id: mcp.id, tools: (await api2.mcpTools(mcp.id)).tools },
+                      );
                     }}
                   >
                     {mcpTools?.id === mcp.id ? "收起" : "工具"}
@@ -426,7 +461,9 @@ export function Skills() {
                   <div className="mt-2 flex flex-wrap gap-2 text-xs text-ink2">
                     {mcpTools.tools.length === 0 && <span className="text-ink3">未发现工具</span>}
                     {mcpTools.tools.map((t) => (
-                      <span key={t} className="rounded-md bg-surface2 px-2 py-1">{t}</span>
+                      <span key={t} className="rounded-md bg-surface2 px-2 py-1">
+                        {t}
+                      </span>
                     ))}
                   </div>
                 )}
@@ -435,7 +472,9 @@ export function Skills() {
         </div>
       </section>
 
-      <p className="mt-5 text-xs leading-relaxed text-ink3">在「伙伴」页编辑的「能力绑定」里把技能/MCP 绑给伙伴，对话中即可被点名载入；聊天输入框敲 / 可快速选技能。</p>
+      <p className="mt-5 text-xs leading-relaxed text-ink3">
+        在「伙伴」页编辑的「能力绑定」里把技能/MCP 绑给伙伴，对话中即可被点名载入；聊天输入框敲 / 可快速选技能。
+      </p>
     </div>
   );
 }

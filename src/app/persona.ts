@@ -76,7 +76,9 @@ export const RULE_SEGMENTS: readonly RuleSegment[] = [
 /** 守则组装（纯函数）：presentDomains 缺省 = 全段注入（无装配上下文的调用方）；给定集合时按段表过滤。
  *  会话内前缀缓存安全：presentDomains 派生自装配期工具快照（conversations.ts assemble），输入不变输出字节不变。 */
 export function disciplineFor(presentDomains?: ReadonlySet<string>): string {
-  const body = RULE_SEGMENTS.filter((segment) => segment.domain === undefined || presentDomains === undefined || presentDomains.has(segment.domain))
+  const body = RULE_SEGMENTS.filter(
+    (segment) => segment.domain === undefined || presentDomains === undefined || presentDomains.has(segment.domain),
+  )
     .map((segment) => segment.text)
     .join("\n");
   return `守则：\n${body}`;

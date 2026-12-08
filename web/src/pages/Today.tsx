@@ -8,7 +8,6 @@ function hhmm(ts: number): string {
   return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 }
 
-
 /** 我的卡片（2026-10-12 工作台化一期）：Agent/对话里建的配置驱动小卡——note 便签 | progress 进度。
  *  就地编辑/删除（Agent 工具之外的另一更新通道，手机 web 上不必开对话就能推进度）。 */
 function WidgetCard({ widget, onChanged }: { widget: WidgetLoose; onChanged: () => void }) {
@@ -55,10 +54,12 @@ function WidgetCard({ widget, onChanged }: { widget: WidgetLoose; onChanged: () 
           <NoteEdit
             initial={payload.text}
             busy={busy}
-            onSave={(text) => void run(async () => {
-              await apiW.updateWidget(widget.id, { payload: { text } });
-              setEditing(false);
-            })}
+            onSave={(text) =>
+              void run(async () => {
+                await apiW.updateWidget(widget.id, { payload: { text } });
+                setEditing(false);
+              })
+            }
           />
         ) : (
           <p className="mt-1.5 whitespace-pre-wrap break-words text-[15px] text-ink2">{payload.text}</p>
@@ -94,7 +95,9 @@ function WidgetCard({ widget, onChanged }: { widget: WidgetLoose; onChanged: () 
           <button
             disabled={busy}
             className="num h-7 w-7 rounded-full border border-line text-sm text-ink transition hover:border-accent hover:text-accent disabled:opacity-50"
-            onClick={() => void run(() => apiW.updateWidget(widget.id, { payload: { value: Math.max(0, payload.value - step) } }))}
+            onClick={() =>
+              void run(() => apiW.updateWidget(widget.id, { payload: { value: Math.max(0, payload.value - step) } }))
+            }
           >
             −
           </button>
@@ -112,10 +115,12 @@ function WidgetCard({ widget, onChanged }: { widget: WidgetLoose; onChanged: () 
         <ProgressEdit
           initial={payload}
           busy={busy}
-          onSave={(patch) => void run(async () => {
-            await apiW.updateWidget(widget.id, { payload: patch });
-            setEditing(false);
-          })}
+          onSave={(patch) =>
+            void run(async () => {
+              await apiW.updateWidget(widget.id, { payload: patch });
+              setEditing(false);
+            })
+          }
         />
       )}
     </div>
@@ -144,17 +149,40 @@ function NoteEdit({ initial, busy, onSave }: { initial: string; busy: boolean; o
   );
 }
 
-function ProgressEdit({ initial, busy, onSave }: { initial: ProgressPayloadLoose; busy: boolean; onSave: (patch: { value?: number; target?: number; unit?: string }) => void }) {
+function ProgressEdit({
+  initial,
+  busy,
+  onSave,
+}: {
+  initial: ProgressPayloadLoose;
+  busy: boolean;
+  onSave: (patch: { value?: number; target?: number; unit?: string }) => void;
+}) {
   const [value, setValue] = useState(String(initial.value));
   const [target, setTarget] = useState(String(initial.target));
   const [unit, setUnit] = useState(initial.unit ?? "");
-  const valid = Number.isFinite(Number(value)) && Number(value) >= 0 && Number.isFinite(Number(target)) && Number(target) > 0;
+  const valid =
+    Number.isFinite(Number(value)) && Number(value) >= 0 && Number.isFinite(Number(target)) && Number(target) > 0;
   return (
     <div className="mt-2 flex flex-wrap items-center gap-2">
-      <input value={value} onChange={(e) => setValue(e.target.value)} className="num w-20 rounded-md border border-line bg-surface2 px-2 py-1 text-sm text-ink outline-none focus:border-accent" />
+      <input
+        value={value}
+        onChange={(e) => setValue(e.target.value)}
+        className="num w-20 rounded-md border border-line bg-surface2 px-2 py-1 text-sm text-ink outline-none focus:border-accent"
+      />
       <span className="text-sm text-ink3">/</span>
-      <input value={target} onChange={(e) => setTarget(e.target.value)} className="num w-20 rounded-md border border-line bg-surface2 px-2 py-1 text-sm text-ink outline-none focus:border-accent" />
-      <input value={unit} onChange={(e) => setUnit(e.target.value)} placeholder="单位" maxLength={20} className="w-16 rounded-md border border-line bg-surface2 px-2 py-1 text-sm text-ink outline-none focus:border-accent" />
+      <input
+        value={target}
+        onChange={(e) => setTarget(e.target.value)}
+        className="num w-20 rounded-md border border-line bg-surface2 px-2 py-1 text-sm text-ink outline-none focus:border-accent"
+      />
+      <input
+        value={unit}
+        onChange={(e) => setUnit(e.target.value)}
+        placeholder="单位"
+        maxLength={20}
+        className="w-16 rounded-md border border-line bg-surface2 px-2 py-1 text-sm text-ink outline-none focus:border-accent"
+      />
       <button
         disabled={busy || !valid}
         className="rounded-md bg-accent px-3 py-1.5 text-xs text-white transition hover:bg-accent2 disabled:opacity-50"
@@ -218,7 +246,7 @@ export function Today() {
     setValue("");
     setUnit("");
     setQuickOpen(false);
-    reload();
+    void reload();
   };
 
   if (!view) {
@@ -236,7 +264,9 @@ export function Today() {
     const d = new Date(ts);
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
   };
-  const todayPlans = view.plans.filter((p) => (p.state !== "upcoming" && p.state !== "done") || (p.doneAt !== undefined && ymd(p.doneAt) === view.date));
+  const todayPlans = view.plans.filter(
+    (p) => (p.state !== "upcoming" && p.state !== "done") || (p.doneAt !== undefined && ymd(p.doneAt) === view.date),
+  );
   const doneCount = todayPlans.filter((p) => p.done).length;
 
   return (
@@ -334,7 +364,9 @@ export function Today() {
       {/* 我的卡片（2026-10-12 工作台化一期）：Agent/对话里建的配置驱动卡片——note 便签 | progress 进度；
           空态给一行行动引导（空态行动入口原则） */}
       {widgetsError ? (
-        <div className="mb-5 rounded-xl border border-line bg-surface px-4 py-3 text-sm text-ink3">卡片加载失败，稍后重试</div>
+        <div className="mb-5 rounded-xl border border-line bg-surface px-4 py-3 text-sm text-ink3">
+          卡片加载失败，稍后重试
+        </div>
       ) : widgets.length > 0 ? (
         <section className="mb-5">
           <h2 className="mb-2 text-sm font-semibold text-ink">我的卡片</h2>
@@ -386,7 +418,7 @@ export function Today() {
                 title="作废这一笔（留痕可审计）"
                 onClick={async () => {
                   await api.voidRecord(flow.seq);
-                  reload();
+                  await reload();
                 }}
               >
                 作废

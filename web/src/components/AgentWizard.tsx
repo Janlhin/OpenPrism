@@ -36,15 +36,25 @@ export function AgentWizard({ onDone, onCancel }: { onDone: (id: string) => void
   const [skillIds, setSkillIds] = useState<string[]>([]);
 
   useEffect(() => {
-    void api.getModels().then((r) => setProviders(r.providers)).catch(() => undefined);
-    void api2.listMcps().then(setMcps).catch(() => undefined);
-    void api2.listSkills().then((list) => {
-      setSkills(list);
-      setSkillIds(list.map((s) => s.id)); // 向导默认全选技能（DeepTutor preselect 同款）
-    }).catch(() => undefined);
+    void api
+      .getModels()
+      .then((r) => setProviders(r.providers))
+      .catch(() => undefined);
+    void api2
+      .listMcps()
+      .then(setMcps)
+      .catch(() => undefined);
+    void api2
+      .listSkills()
+      .then((list) => {
+        setSkills(list);
+        setSkillIds(list.map((s) => s.id)); // 向导默认全选技能（DeepTutor preselect 同款）
+      })
+      .catch(() => undefined);
   }, []);
 
-  const toggle = (list: string[], id: string): string[] => (list.includes(id) ? list.filter((x) => x !== id) : [...list, id]);
+  const toggle = (list: string[], id: string): string[] =>
+    list.includes(id) ? list.filter((x) => x !== id) : [...list, id];
 
   const canContinue = step !== 0 || name.trim() !== "";
 
@@ -109,11 +119,21 @@ export function AgentWizard({ onDone, onCancel }: { onDone: (id: string) => void
           </div>
           <div>
             <label className="mb-1.5 block text-sm font-medium text-ink">名称</label>
-            <input className={inputCls} placeholder="例如 小伴" value={name} onChange={(e) => setName(e.target.value)} />
+            <input
+              className={inputCls}
+              placeholder="例如 小伴"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+            />
           </div>
           <div>
             <label className="mb-1.5 block text-sm font-medium text-ink">描述</label>
-            <input className={inputCls} placeholder="这个伙伴是做什么的？" value={description} onChange={(e) => setDescription(e.target.value)} />
+            <input
+              className={inputCls}
+              placeholder="这个伙伴是做什么的？"
+              value={description}
+              onChange={(e) => setDescription(e.target.value)}
+            />
           </div>
           <div>
             <label className="mb-1.5 block text-sm font-medium text-ink">形象</label>
@@ -135,10 +155,19 @@ export function AgentWizard({ onDone, onCancel }: { onDone: (id: string) => void
         <div className="space-y-4">
           <div>
             <h2 className="text-xl font-semibold text-ink">赋予它灵魂</h2>
-            <p className="mt-1 text-sm text-ink3">从模板起步，或直接自己写——这段文字就是它的灵魂（只写性格与做事方式，名字等固定信息在第①步，之后可随时改）。</p>
+            <p className="mt-1 text-sm text-ink3">
+              从模板起步，或直接自己写——这段文字就是它的灵魂（只写性格与做事方式，名字等固定信息在第①步，之后可随时改）。
+            </p>
           </div>
           <div className="flex flex-wrap gap-2">
-            <button type="button" className={chip(soulSource === "")} onClick={() => { setSoulSource(""); setPersona(""); }}>
+            <button
+              type="button"
+              className={chip(soulSource === "")}
+              onClick={() => {
+                setSoulSource("");
+                setPersona("");
+              }}
+            >
               空白自写
             </button>
             {SOUL_TEMPLATES.map((t) => (
@@ -181,7 +210,10 @@ export function AgentWizard({ onDone, onCancel }: { onDone: (id: string) => void
               </span>
             </label>
             {providers.map((p) => (
-              <label key={p.id} className="flex items-center gap-3 rounded-xl border border-line px-3 py-2.5 text-sm text-ink transition hover:border-accent">
+              <label
+                key={p.id}
+                className="flex items-center gap-3 rounded-xl border border-line px-3 py-2.5 text-sm text-ink transition hover:border-accent"
+              >
                 <input type="radio" checked={modelProviderId === p.id} onChange={() => setModelProviderId(p.id)} />
                 <span className="min-w-0">
                   {p.platform || "自定义"} · {p.model}
@@ -189,7 +221,9 @@ export function AgentWizard({ onDone, onCancel }: { onDone: (id: string) => void
                 </span>
               </label>
             ))}
-            {providers.length === 0 && <p className="text-xs text-warm">还没有配置任何模型——可先跳过，稍后去「模型接入」添加。</p>}
+            {providers.length === 0 && (
+              <p className="text-xs text-warm">还没有配置任何模型——可先跳过，稍后去「模型接入」添加。</p>
+            )}
           </div>
           <div>
             <label className="mb-1.5 block text-sm font-medium text-ink">MCP 工具（可多选）</label>
@@ -198,7 +232,12 @@ export function AgentWizard({ onDone, onCancel }: { onDone: (id: string) => void
             ) : (
               <div className="flex flex-wrap gap-2">
                 {mcps.map((m) => (
-                  <button key={m.id} type="button" className={chip(mcpIds.includes(m.id))} onClick={() => setMcpIds(toggle(mcpIds, m.id))}>
+                  <button
+                    key={m.id}
+                    type="button"
+                    className={chip(mcpIds.includes(m.id))}
+                    onClick={() => setMcpIds(toggle(mcpIds, m.id))}
+                  >
                     {m.name}
                   </button>
                 ))}
@@ -213,14 +252,22 @@ export function AgentWizard({ onDone, onCancel }: { onDone: (id: string) => void
         <div className="space-y-4">
           <div>
             <h2 className="text-xl font-semibold text-ink">交给它一些知识</h2>
-            <p className="mt-1 text-sm text-ink3">选中的技能会挂载给这个伙伴（技能目录进 system prompt，按需 load_skill 取全文）。</p>
+            <p className="mt-1 text-sm text-ink3">
+              选中的技能会挂载给这个伙伴（技能目录进 system prompt，按需 load_skill 取全文）。
+            </p>
           </div>
           {skills.length === 0 ? (
             <p className="text-xs text-ink3">还没有技能——可先跳过，稍后在「技能 / MCP」页安装。</p>
           ) : (
             <div className="flex flex-wrap gap-2">
               {skills.map((s) => (
-                <button key={s.id} type="button" className={chip(skillIds.includes(s.id))} onClick={() => setSkillIds(toggle(skillIds, s.id))} title={s.description}>
+                <button
+                  key={s.id}
+                  type="button"
+                  className={chip(skillIds.includes(s.id))}
+                  onClick={() => setSkillIds(toggle(skillIds, s.id))}
+                  title={s.description}
+                >
                   {s.name}
                 </button>
               ))}
@@ -244,8 +291,18 @@ export function AgentWizard({ onDone, onCancel }: { onDone: (id: string) => void
               ["名称", name || "—"],
               ["描述", description || "—"],
               ["语言", language === "zh" ? "始终中文" : language === "en" ? "始终英文" : "自动跟随"],
-              ["灵魂", persona.trim() === "" ? "（待补充）" : `${persona.trim().split("\n")[0]!.slice(0, 24)}…（${persona.length} 字）`],
-              ["默认模型", modelProviderId === "" ? "跟随会话 / 全局" : (providers.find((p) => p.id === modelProviderId)?.model ?? modelProviderId)],
+              [
+                "灵魂",
+                persona.trim() === ""
+                  ? "（待补充）"
+                  : `${persona.trim().split("\n")[0]!.slice(0, 24)}…（${persona.length} 字）`,
+              ],
+              [
+                "默认模型",
+                modelProviderId === ""
+                  ? "跟随会话 / 全局"
+                  : (providers.find((p) => p.id === modelProviderId)?.model ?? modelProviderId),
+              ],
               ["MCP 工具", mcpIds.length === 0 ? "无" : `${mcpIds.length} 个`],
               ["技能", skillIds.length === 0 ? "无" : `${skillIds.length} 个`],
             ].map(([k, v]) => (
@@ -261,7 +318,11 @@ export function AgentWizard({ onDone, onCancel }: { onDone: (id: string) => void
 
       {/* 底部导航 */}
       <div className="mt-6 flex items-center justify-between">
-        <button className="text-sm text-ink3 transition hover:text-ink disabled:opacity-40" disabled={step === 0} onClick={() => setStep(step - 1)}>
+        <button
+          className="text-sm text-ink3 transition hover:text-ink disabled:opacity-40"
+          disabled={step === 0}
+          onClick={() => setStep(step - 1)}
+        >
           上一步
         </button>
         {step < STEPS.length - 1 ? (

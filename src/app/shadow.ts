@@ -12,7 +12,9 @@ const SHADOW_TEXT_CAP = 800;
 
 const clip = (text: string): string => {
   const cps = [...text];
-  return cps.length <= SHADOW_TEXT_CAP ? text : `${cps.slice(0, SHADOW_TEXT_CAP).join("")}……（截断，共 ${cps.length} 字）`;
+  return cps.length <= SHADOW_TEXT_CAP
+    ? text
+    : `${cps.slice(0, SHADOW_TEXT_CAP).join("")}……（截断，共 ${cps.length} 字）`;
 };
 
 /** 把一条日志事件渲染为一行回读文本（消息粒度；turn/*、retry、header 是协议与执行记录，不回读） */
@@ -67,14 +69,25 @@ export function createReadShadowTool(deps: { log: SessionLog }): ToolDefinition 
       },
     },
     output: {
-      schema: { type: "object", required: ["text", "count"], properties: { text: { type: "string" }, count: { type: "number" } } },
+      schema: {
+        type: "object",
+        required: ["text", "count"],
+        properties: { text: { type: "string" }, count: { type: "number" } },
+      },
       render: (_args, value) => [{ type: "text", text: (value as { text: string }).text }] satisfies ContentBlock[],
     },
     async execute(args) {
       const rawStart = (args as { start?: unknown })?.start;
       const rawEnd = (args as { end?: unknown })?.end;
       // null/undefined/空串经 Number() 会静默变 0——fast-fail 口径下显式拒绝（2026-11-10 审查）
-      if (rawStart === null || rawStart === undefined || rawStart === "" || rawEnd === null || rawEnd === undefined || rawEnd === "") {
+      if (
+        rawStart === null ||
+        rawStart === undefined ||
+        rawStart === "" ||
+        rawEnd === null ||
+        rawEnd === undefined ||
+        rawEnd === ""
+      ) {
         throw new Error("start/end 必须是非负整数序号（见压缩摘要标注的区间）");
       }
       const start = Number(rawStart);

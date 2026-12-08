@@ -1,7 +1,14 @@
 import { useCallback, useEffect, useState } from "react";
-import { api, api2, type AgentBindingLoose, type AgentLoose, type McpLoose, type ModelProvider, type SkillLoose } from "../api";
+import {
+  api,
+  api2,
+  type AgentBindingLoose,
+  type AgentLoose,
+  type McpLoose,
+  type ModelProvider,
+  type SkillLoose,
+} from "../api";
 import { ArrowLeftIcon } from "../icons";
-import { Toggle } from "../ui";
 import { AgentWizard } from "../components/AgentWizard";
 import { FaceAvatar, FaceEditor } from "../components/FaceEditor";
 import { SOUL_TEMPLATES } from "../soulTemplates";
@@ -52,7 +59,9 @@ export function Agents({ onEdit, onCreated }: { onEdit: (id: string) => void; on
 
       {/* 伙伴卡片列表 */}
       <div className="space-y-3">
-        {agents.length === 0 && <p className="text-sm text-ink3">还没有自定义伙伴——点右上「新建伙伴」，五步配出一个。</p>}
+        {agents.length === 0 && (
+          <p className="text-sm text-ink3">还没有自定义伙伴——点右上「新建伙伴」，五步配出一个。</p>
+        )}
         {agents.map((agent) => (
           <button
             key={agent.id}
@@ -63,7 +72,9 @@ export function Agents({ onEdit, onCreated }: { onEdit: (id: string) => void; on
               <FaceAvatar name={agent.name} face={agent.identity} size={44} />
               <div className="min-w-0 flex-1">
                 <div className="text-[15px] font-semibold text-ink">{agent.name}</div>
-                <div className="truncate text-xs text-ink3">{agent.identity.description || `创建于 ${new Date(agent.createdTs).toLocaleDateString()}`}</div>
+                <div className="truncate text-xs text-ink3">
+                  {agent.identity.description || `创建于 ${new Date(agent.createdTs).toLocaleDateString()}`}
+                </div>
               </div>
               <span className="rounded-full bg-surface2 px-2.5 py-1 text-xs text-ink3">点击编辑</span>
             </div>
@@ -93,7 +104,12 @@ export function AgentEdit({ agentId, onBack }: { agentId: string; onBack: () => 
   const [skills, setSkills] = useState<SkillLoose[]>([]);
   const [mcps, setMcps] = useState<McpLoose[]>([]);
   const [providers, setProviders] = useState<ModelProvider[]>([]);
-  const [identityDraft, setIdentityDraft] = useState<{ name: string; description: string; language: string; modelProviderId: string } | null>(null);
+  const [identityDraft, setIdentityDraft] = useState<{
+    name: string;
+    description: string;
+    language: string;
+    modelProviderId: string;
+  } | null>(null);
   const [face, setFace] = useState<{ emoji: string; color: string; avatar: string } | null>(null);
   const [message, setMessage] = useState<string | null>(null);
 
@@ -111,7 +127,10 @@ export function AgentEdit({ agentId, onBack }: { agentId: string; onBack: () => 
     setFace({ emoji: detail.identity.emoji, color: detail.identity.color, avatar: detail.identity.avatar ?? "" });
     setSkills(await api2.listSkills());
     setMcps(await api2.listMcps());
-    void api.getModels().then((r) => setProviders(r.providers)).catch(() => undefined);
+    void api
+      .getModels()
+      .then((r) => setProviders(r.providers))
+      .catch(() => undefined);
   }, [agentId]);
 
   useEffect(() => {
@@ -171,7 +190,8 @@ export function AgentEdit({ agentId, onBack }: { agentId: string; onBack: () => 
     const next = current.includes(name) ? current.filter((t) => t !== name) : [...current, name];
     setBinding({ ...binding, tools: next });
   };
-  const toggleId = (list: string[], id: string): string[] => (list.includes(id) ? list.filter((x) => x !== id) : [...list, id]);
+  const toggleId = (list: string[], id: string): string[] =>
+    list.includes(id) ? list.filter((x) => x !== id) : [...list, id];
 
   const remove = async () => {
     if (!window.confirm(`删除伙伴「${agent.name}」？它的会话仍在，只是切回默认助手。`)) return;
@@ -203,8 +223,17 @@ export function AgentEdit({ agentId, onBack }: { agentId: string; onBack: () => 
       <section className="mb-5 rounded-xl border border-line bg-surface p-4">
         <h2 className="mb-3 text-sm font-semibold text-ink">① 身份</h2>
         <div className="grid grid-cols-2 gap-2">
-          <input className={inputCls} placeholder="名称" value={identityDraft.name} onChange={(e) => setIdentityDraft({ ...identityDraft, name: e.target.value })} />
-          <select className={inputCls} value={identityDraft.language} onChange={(e) => setIdentityDraft({ ...identityDraft, language: e.target.value })}>
+          <input
+            className={inputCls}
+            placeholder="名称"
+            value={identityDraft.name}
+            onChange={(e) => setIdentityDraft({ ...identityDraft, name: e.target.value })}
+          />
+          <select
+            className={inputCls}
+            value={identityDraft.language}
+            onChange={(e) => setIdentityDraft({ ...identityDraft, language: e.target.value })}
+          >
             <option value="">自动（跟随你的语言）</option>
             <option value="zh">始终中文</option>
             <option value="en">始终英文</option>
@@ -234,7 +263,10 @@ export function AgentEdit({ agentId, onBack }: { agentId: string; onBack: () => 
             ))}
           </select>
         </div>
-        <button className="mt-3 rounded-lg bg-accent2 px-4 py-2 text-sm font-semibold text-white transition hover:opacity-90" onClick={() => void saveIdentity()}>
+        <button
+          className="mt-3 rounded-lg bg-accent2 px-4 py-2 text-sm font-semibold text-white transition hover:opacity-90"
+          onClick={() => void saveIdentity()}
+        >
           保存身份
         </button>
       </section>
@@ -245,7 +277,12 @@ export function AgentEdit({ agentId, onBack }: { agentId: string; onBack: () => 
           <h2 className="text-sm font-semibold text-ink">② 灵魂 · 自由 markdown</h2>
           <div className="flex gap-1.5">
             {SOUL_TEMPLATES.map((t) => (
-              <button key={t.id} type="button" className="text-xs text-accent hover:underline" onClick={() => setPersona(t.content)}>
+              <button
+                key={t.id}
+                type="button"
+                className="text-xs text-accent hover:underline"
+                onClick={() => setPersona(t.content)}
+              >
                 {t.name}
               </button>
             ))}
@@ -258,7 +295,10 @@ export function AgentEdit({ agentId, onBack }: { agentId: string; onBack: () => 
           value={persona}
           onChange={(e) => setPersona(e.target.value)}
         />
-        <button className="mt-2 rounded-lg bg-accent2 px-4 py-2 text-sm font-semibold text-white transition hover:opacity-90" onClick={() => void saveSoul()}>
+        <button
+          className="mt-2 rounded-lg bg-accent2 px-4 py-2 text-sm font-semibold text-white transition hover:opacity-90"
+          onClick={() => void saveSoul()}
+        >
           保存灵魂
         </button>
       </section>
@@ -268,7 +308,13 @@ export function AgentEdit({ agentId, onBack }: { agentId: string; onBack: () => 
         <h2 className="mb-2 text-sm font-semibold text-ink">③ 工具面（内置）</h2>
         <div className="flex flex-wrap gap-2">
           {BUILTIN_TOOLS.map((t) => (
-            <button key={t.name} type="button" className={chip(toolEnabled(t.name))} onClick={() => toggleTool(t.name)} title={t.hint}>
+            <button
+              key={t.name}
+              type="button"
+              className={chip(toolEnabled(t.name))}
+              onClick={() => toggleTool(t.name)}
+              title={t.hint}
+            >
               {t.label}
             </button>
           ))}
@@ -281,7 +327,12 @@ export function AgentEdit({ agentId, onBack }: { agentId: string; onBack: () => 
         ) : (
           <div className="flex flex-wrap gap-2">
             {mcps.map((m) => (
-              <button key={m.id} type="button" className={chip(binding.mcps.includes(m.id))} onClick={() => setBinding({ ...binding, mcps: toggleId(binding.mcps, m.id) })}>
+              <button
+                key={m.id}
+                type="button"
+                className={chip(binding.mcps.includes(m.id))}
+                onClick={() => setBinding({ ...binding, mcps: toggleId(binding.mcps, m.id) })}
+              >
                 {m.name}
               </button>
             ))}
@@ -294,13 +345,22 @@ export function AgentEdit({ agentId, onBack }: { agentId: string; onBack: () => 
         ) : (
           <div className="flex flex-wrap gap-2">
             {skills.map((s) => (
-              <button key={s.id} type="button" className={chip(binding.skills.includes(s.id))} title={s.description} onClick={() => setBinding({ ...binding, skills: toggleId(binding.skills, s.id) })}>
+              <button
+                key={s.id}
+                type="button"
+                className={chip(binding.skills.includes(s.id))}
+                title={s.description}
+                onClick={() => setBinding({ ...binding, skills: toggleId(binding.skills, s.id) })}
+              >
                 {s.name}
               </button>
             ))}
           </div>
         )}
-        <button className="mt-3 rounded-lg bg-accent2 px-4 py-2 text-sm font-semibold text-white transition hover:opacity-90" onClick={() => void saveBinding()}>
+        <button
+          className="mt-3 rounded-lg bg-accent2 px-4 py-2 text-sm font-semibold text-white transition hover:opacity-90"
+          onClick={() => void saveBinding()}
+        >
           保存能力
         </button>
       </section>

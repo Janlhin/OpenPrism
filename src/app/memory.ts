@@ -91,11 +91,14 @@ export type InsertOutcome = "created" | "duplicate" | "rejected";
 
 /** 净化内容：折叠换行、去控制符——防被记住的句子伪造 prompt 结构 */
 export function sanitizeMemoryContent(text: string): string {
-  return text
-    .replace(/[\u0000-\u001f\u007f]/g, " ")
-    .replace(/\s*\n\s*/g, " ")
-    .replace(/\s{2,}/g, " ")
-    .trim();
+  return (
+    text
+      // eslint-disable-next-line no-control-regex -- 这里就是要匹配控制符本身（净化被记住的文本，防伪造 prompt 结构）
+      .replace(/[\u0000-\u001f\u007f]/g, " ")
+      .replace(/\s*\n\s*/g, " ")
+      .replace(/\s{2,}/g, " ")
+      .trim()
+  );
 }
 
 const SENSITIVE_PATTERNS: { re: RegExp; label: string }[] = [
@@ -126,7 +129,10 @@ export function isMostlyRedacted(text: string): boolean {
 }
 
 export function normalizeTopicKey(topic: string): string {
-  return topic.trim().toLowerCase().replace(/[\s，。、·:：;；\-_/\\]+/g, "");
+  return topic
+    .trim()
+    .toLowerCase()
+    .replace(/[\s，。、·:：;；\-_/\\]+/g, "");
 }
 
 /** CJK 逐字 + 非汉字按词（小写）；与 norm_key/词法打分共用同一字母表 */
@@ -195,8 +201,8 @@ export function lexicalScore(query: string, item: { content: string; topic: stri
   const queryBi = new Set(bigrams(queryTokens));
   if (queryUni.size === 0 && queryBi.size === 0) return 0;
 
-  let itemUni = new Set<string>();
-  let itemBi = new Set<string>();
+  const itemUni = new Set<string>();
+  const itemBi = new Set<string>();
   for (const text of [item.content, item.topic]) {
     const tokens = tokenize(text);
     for (const t of tokens) itemUni.add(t);
@@ -300,7 +306,10 @@ export class MemoryStore {
 
   // ── 条目查询 ──
 
-  listItems(uid: string, filter: { kind?: MemoryKind; status?: MemoryStatus; limit?: number; offset?: number } = {}): MemoryItem[] {
+  listItems(
+    uid: string,
+    filter: { kind?: MemoryKind; status?: MemoryStatus; limit?: number; offset?: number } = {},
+  ): MemoryItem[] {
     const conds = ["uid = ?"];
     const args: (string | number)[] = [uid];
     if (filter.kind) {
@@ -314,7 +323,9 @@ export class MemoryStore {
     const limit = filter.limit ?? 100;
     const offset = filter.offset ?? 0;
     const rows = this.deps.db
-      .prepare(`SELECT * FROM memory_items WHERE ${conds.join(" AND ")} ORDER BY valid_from DESC, id DESC LIMIT ? OFFSET ?`)
+      .prepare(
+        `SELECT * FROM memory_items WHERE ${conds.join(" AND ")} ORDER BY valid_from DESC, id DESC LIMIT ? OFFSET ?`,
+      )
       .all(...args, limit, offset) as unknown as ItemRow[];
     return rows.map(rowToItem);
   }
@@ -332,7 +343,8 @@ export class MemoryStore {
   }
 
   getItem(uid: string, id: string): MemoryItem | null {
-    const row = this.deps.db.prepare("SELECT * FROM memory_items WHERE uid = ? AND id = ?").get(uid, id) as unknown as ItemRow | undefined;
+    const row = this.deps.db.prepare("SELECT * FROM memory_items WHERE uid = ? AND id = ?").get(uid, id) as unknown as
+      ItemRow | undefined;
     return row ? rowToItem(row) : null;
   }
 
@@ -340,14 +352,18 @@ export class MemoryStore {
   getItemsByIds(uid: string, ids: string[]): MemoryItem[] {
     if (ids.length === 0) return [];
     const placeholders = ids.map(() => "?").join(",");
-    const rows = this.deps.db.prepare(`SELECT * FROM memory_items WHERE uid = ? AND id IN (${placeholders})`).all(uid, ...ids) as unknown as ItemRow[];
+    const rows = this.deps.db
+      .prepare(`SELECT * FROM memory_items WHERE uid = ? AND id IN (${placeholders})`)
+      .all(uid, ...ids) as unknown as ItemRow[];
     const byId = new Map(rows.map((row) => [row.id, rowToItem(row)]));
     return ids.map((id) => byId.get(id)).filter((item): item is MemoryItem => item !== undefined);
   }
 
   findActiveByKey(uid: string, normKey: string): MemoryItem | null {
     const row = this.deps.db
-      .prepare("SELECT * FROM memory_items WHERE uid = ? AND norm_key = ? AND status IN ('active','pending') ORDER BY valid_from DESC LIMIT 1")
+      .prepare(
+        "SELECT * FROM memory_items WHERE uid = ? AND norm_key = ? AND status IN ('active','pending') ORDER BY valid_from DESC LIMIT 1",
+      )
       .get(uid, normKey) as unknown as ItemRow | undefined;
     return row ? rowToItem(row) : null;
   }
@@ -388,14 +404,18 @@ export class MemoryStore {
 
     // 墓碑：用户删过的内容不复活（指纹精确匹配 + 源引用时间窗，后台路径才查源窗）
     if (this.hasTombstone(uid, memoryFingerprint(content))) return { item: null, outcome: "rejected" };
-    if (draft.origin === "extracted" && draft.sourceRef !== undefined && this.hasTombstoneForSource(uid, draft.sourceRef)) {
+    if (
+      draft.origin === "extracted" &&
+      draft.sourceRef !== undefined &&
+      this.hasTombstoneForSource(uid, draft.sourceRef)
+    ) {
       return { item: null, outcome: "rejected" };
     }
 
     const topic = sanitizeMemoryContent(draft.topic ?? "");
     const normKey = memoryItemKey(topic, content);
     const existing = this.findActiveByKey(uid, normKey);
-    let toSupersede: MemoryItem | null = null;
+    let toSupersede: MemoryItem | null;
     if (existing && sanitizeMemoryContent(existing.content) === content) {
       return { item: existing, outcome: "duplicate" }; // 同键同内容：幂等，不动时间戳
     }
@@ -427,7 +447,20 @@ export class MemoryStore {
         `INSERT INTO memory_items (uid, id, kind, status, origin, topic, norm_key, content, importance, source_ref, valid_from, expires_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
-      .run(uid, item.id, item.kind, item.status, item.origin, item.topic, item.normKey, item.content, item.importance, item.sourceRef ?? null, item.validFrom, item.expiresAt ?? null);
+      .run(
+        uid,
+        item.id,
+        item.kind,
+        item.status,
+        item.origin,
+        item.topic,
+        item.normKey,
+        item.content,
+        item.importance,
+        item.sourceRef ?? null,
+        item.validFrom,
+        item.expiresAt ?? null,
+      );
     if (toSupersede) this.supersedeItem(uid, toSupersede.id, item.id);
     this.archiveOverflow(uid);
     return { item, outcome: "created" };
@@ -436,12 +469,18 @@ export class MemoryStore {
   /** supersede 链：旧条保留内容与 invalid_at/superseded_by，可审计"记忆为何改变" */
   supersedeItem(uid: string, id: string, byId?: string): void {
     this.deps.db
-      .prepare("UPDATE memory_items SET status = 'superseded', invalid_at = ?, superseded_by = COALESCE(?, superseded_by) WHERE uid = ? AND id = ? AND status IN ('active','pending')")
+      .prepare(
+        "UPDATE memory_items SET status = 'superseded', invalid_at = ?, superseded_by = COALESCE(?, superseded_by) WHERE uid = ? AND id = ? AND status IN ('active','pending')",
+      )
       .run(this.deps.now(), byId ?? null, uid, id);
   }
 
   /** 用户手动编辑：origin → manual，此后后台提取不再覆盖（手编即免疫） */
-  updateItemContent(uid: string, id: string, patch: { content?: string; importance?: number; topic?: string }): MemoryItem | null {
+  updateItemContent(
+    uid: string,
+    id: string,
+    patch: { content?: string; importance?: number; topic?: string },
+  ): MemoryItem | null {
     const current = this.getItem(uid, id);
     if (!current) return null;
     const content = patch.content !== undefined ? sanitizeMemoryContent(patch.content) : current.content;
@@ -449,14 +488,25 @@ export class MemoryStore {
     const topic = patch.topic !== undefined ? sanitizeMemoryContent(patch.topic) : current.topic;
     const importance = patch.importance !== undefined ? clampImportance(patch.importance) : current.importance;
     this.deps.db
-      .prepare("UPDATE memory_items SET content = ?, topic = ?, importance = ?, norm_key = ?, origin = 'manual' WHERE uid = ? AND id = ?")
-      .run([...content].slice(0, MEMORY_CONTENT_CAP).join(""), topic, importance, memoryItemKey(topic, content), uid, id);
+      .prepare(
+        "UPDATE memory_items SET content = ?, topic = ?, importance = ?, norm_key = ?, origin = 'manual' WHERE uid = ? AND id = ?",
+      )
+      .run(
+        [...content].slice(0, MEMORY_CONTENT_CAP).join(""),
+        topic,
+        importance,
+        memoryItemKey(topic, content),
+        uid,
+        id,
+      );
     return this.getItem(uid, id);
   }
 
   /** pending → active（用户确认推断） */
   confirmItem(uid: string, id: string): void {
-    this.deps.db.prepare("UPDATE memory_items SET status = 'active' WHERE uid = ? AND id = ? AND status = 'pending'").run(uid, id);
+    this.deps.db
+      .prepare("UPDATE memory_items SET status = 'active' WHERE uid = ? AND id = ? AND status = 'pending'")
+      .run(uid, id);
   }
 
   /** pending 拒绝：删除 + 墓碑（学回来的拒绝更要挡住） */
@@ -483,14 +533,18 @@ export class MemoryStore {
   /** expires_at 到期 → archived（不删除） */
   expireOverdue(uid: string): number {
     const result = this.deps.db
-      .prepare("UPDATE memory_items SET status = 'archived', invalid_at = ? WHERE uid = ? AND status = 'active' AND expires_at IS NOT NULL AND expires_at <= ?")
+      .prepare(
+        "UPDATE memory_items SET status = 'archived', invalid_at = ? WHERE uid = ? AND status = 'active' AND expires_at IS NOT NULL AND expires_at <= ?",
+      )
       .run(this.deps.now(), uid, this.deps.now());
     return Number(result.changes);
   }
 
   /** 容量硬上限：确定性排名淘汰（importance → 最近使用 → 建立时间），不用衰减曲线；interest 常驻锚点只归主题机制管辖，不在淘汰范围 */
   archiveOverflow(uid: string): number {
-    const row = this.deps.db.prepare("SELECT COUNT(*) AS n FROM memory_items WHERE uid = ? AND status = 'active' AND kind != 'interest'").get(uid) as unknown as { n: number };
+    const row = this.deps.db
+      .prepare("SELECT COUNT(*) AS n FROM memory_items WHERE uid = ? AND status = 'active' AND kind != 'interest'")
+      .get(uid) as unknown as { n: number };
     const overflow = row.n - MEMORY_MAX_ACTIVE;
     if (overflow <= 0) return 0;
     const result = this.deps.db
@@ -507,14 +561,20 @@ export class MemoryStore {
 
   touchUsed(uid: string, ids: string[]): void {
     if (ids.length === 0) return;
-    const stmt = this.deps.db.prepare("UPDATE memory_items SET use_count = use_count + 1, last_used_ts = ? WHERE uid = ? AND id = ?");
+    const stmt = this.deps.db.prepare(
+      "UPDATE memory_items SET use_count = use_count + 1, last_used_ts = ? WHERE uid = ? AND id = ?",
+    );
     for (const id of ids) stmt.run(this.deps.now(), uid, id);
   }
 
   // ── 墓碑 ──
 
   hasTombstone(uid: string, fingerprint: string): boolean {
-    return this.deps.db.prepare("SELECT 1 AS ok FROM memory_tombstones WHERE uid = ? AND fingerprint = ?").get(uid, fingerprint) !== undefined;
+    return (
+      this.deps.db
+        .prepare("SELECT 1 AS ok FROM memory_tombstones WHERE uid = ? AND fingerprint = ?")
+        .get(uid, fingerprint) !== undefined
+    );
   }
 
   hasTombstoneForSource(uid: string, sourceRef: string, windowMs = TOMBSTONE_SOURCE_WINDOW_MS): boolean {
@@ -527,7 +587,9 @@ export class MemoryStore {
 
   addTombstone(uid: string, fingerprint: string, topic = "", sourceRef?: string): void {
     this.deps.db
-      .prepare("INSERT OR IGNORE INTO memory_tombstones (uid, fingerprint, topic, source_ref, created_ts) VALUES (?, ?, ?, ?, ?)")
+      .prepare(
+        "INSERT OR IGNORE INTO memory_tombstones (uid, fingerprint, topic, source_ref, created_ts) VALUES (?, ?, ?, ?, ?)",
+      )
       .run(uid, fingerprint, topic, sourceRef ?? null, this.deps.now());
     // 每主题上限裁剪（最旧的先走）
     const topics = this.deps.db
@@ -535,7 +597,9 @@ export class MemoryStore {
       .all(uid, TOMBSTONE_MAX) as unknown as { topic: string; n: number }[];
     for (const t of topics) {
       this.deps.db
-        .prepare("DELETE FROM memory_tombstones WHERE uid = ? AND topic = ? AND fingerprint IN (SELECT fingerprint FROM memory_tombstones WHERE uid = ? AND topic = ? ORDER BY created_ts ASC LIMIT ?)")
+        .prepare(
+          "DELETE FROM memory_tombstones WHERE uid = ? AND topic = ? AND fingerprint IN (SELECT fingerprint FROM memory_tombstones WHERE uid = ? AND topic = ? ORDER BY created_ts ASC LIMIT ?)",
+        )
         .run(uid, t.topic, uid, t.topic, t.n - TOMBSTONE_MAX);
     }
   }
@@ -543,7 +607,9 @@ export class MemoryStore {
   /** 提取 prompt 用：只给墓碑主题名（不泄露已删内容） */
   listTombstoneTopics(uid: string, limit = 15): string[] {
     const rows = this.deps.db
-      .prepare("SELECT DISTINCT topic FROM memory_tombstones WHERE uid = ? AND topic != '' ORDER BY created_ts DESC LIMIT ?")
+      .prepare(
+        "SELECT DISTINCT topic FROM memory_tombstones WHERE uid = ? AND topic != '' ORDER BY created_ts DESC LIMIT ?",
+      )
       .all(uid, limit) as unknown as { topic: string }[];
     return rows.map((r) => r.topic);
   }
@@ -599,14 +665,16 @@ export class MemoryStore {
     const residentIds = new Set(resident.slice(0, residentLines.length).map((i) => i.id));
 
     const situationalLines: string[] = [];
-    let situationalIds: string[] = [];
+    const situationalIds: string[] = [];
     if (query && query.trim() !== "") {
       const candidates = this.situationalItems(uid).filter((i) => !residentIds.has(i.id));
       const byId = new Map(candidates.map((item) => [item.id, item]));
       const scored = candidates
         .map((item) => ({ item, score: lexicalScore(query, item) }))
         .filter((s) => s.score > 0)
-        .sort((a, b) => b.score - a.score || b.item.importance - a.item.importance || b.item.validFrom - a.item.validFrom);
+        .sort(
+          (a, b) => b.score - a.score || b.item.importance - a.item.importance || b.item.validFrom - a.item.validFrom,
+        );
       const lexicalOrder = scored.map((s) => s.item.id);
       const vectorOrder = (vectorHits ?? []).filter((h) => byId.has(h.id)).map((h) => h.id);
       const order = vectorOrder.length > 0 ? fuseRankings(lexicalOrder, vectorOrder) : lexicalOrder;
@@ -657,7 +725,9 @@ export class MemoryStore {
    */
   searchMemoryById(uid: string, id: string): { item?: MemoryItem; chain: MemoryItem[] } {
     const byId = (target: string): MemoryItem | undefined => {
-      const row = this.deps.db.prepare(`SELECT * FROM memory_items WHERE uid = ? AND id = ?`).get(uid, target) as unknown as ItemRow | undefined;
+      const row = this.deps.db
+        .prepare(`SELECT * FROM memory_items WHERE uid = ? AND id = ?`)
+        .get(uid, target) as unknown as ItemRow | undefined;
       return row === undefined ? undefined : rowToItem(row);
     };
     const item = byId(id);
@@ -697,7 +767,9 @@ export class MemoryStore {
 
   metaRow(uid: string): MemoryMetaRow {
     const row = this.deps.db
-      .prepare("SELECT last_run_ts, runs, extract_cursor, ledger_cursor, tasks_fingerprint, scheduled_ts, in_flight_since, last_extract_ts, consolidated_ts, interest_threshold, embedding_provider_id FROM memory_meta WHERE uid = ?")
+      .prepare(
+        "SELECT last_run_ts, runs, extract_cursor, ledger_cursor, tasks_fingerprint, scheduled_ts, in_flight_since, last_extract_ts, consolidated_ts, interest_threshold, embedding_provider_id FROM memory_meta WHERE uid = ?",
+      )
       .get(uid) as unknown as
       | {
           last_run_ts: number | null;
@@ -724,14 +796,28 @@ export class MemoryStore {
     if (row.last_extract_ts !== null) out.lastExtractTs = row.last_extract_ts;
     if (row.consolidated_ts !== null) out.consolidatedTs = row.consolidated_ts;
     if (row.interest_threshold !== null) out.interestThreshold = row.interest_threshold;
-    if (row.embedding_provider_id !== null && row.embedding_provider_id !== "") out.embeddingProviderId = row.embedding_provider_id;
+    if (row.embedding_provider_id !== null && row.embedding_provider_id !== "")
+      out.embeddingProviderId = row.embedding_provider_id;
     return out;
   }
 
   /** null = 显式清列（undefined = 不动该列） */
   patchMeta(uid: string, patch: Partial<Record<keyof MemoryMetaRow, number | string | null>>): void {
     const col = (key: keyof MemoryMetaRow): string =>
-      ({ lastRunTs: "last_run_ts", extractCursor: "extract_cursor", ledgerCursor: "ledger_cursor", tasksFingerprint: "tasks_fingerprint", scheduledTs: "scheduled_ts", inFlightSince: "in_flight_since", lastExtractTs: "last_extract_ts", consolidatedTs: "consolidated_ts", interestThreshold: "interest_threshold", embeddingProviderId: "embedding_provider_id" } as Record<string, string>)[key] ?? "";
+      (
+        ({
+          lastRunTs: "last_run_ts",
+          extractCursor: "extract_cursor",
+          ledgerCursor: "ledger_cursor",
+          tasksFingerprint: "tasks_fingerprint",
+          scheduledTs: "scheduled_ts",
+          inFlightSince: "in_flight_since",
+          lastExtractTs: "last_extract_ts",
+          consolidatedTs: "consolidated_ts",
+          interestThreshold: "interest_threshold",
+          embeddingProviderId: "embedding_provider_id",
+        }) as Record<string, string>
+      )[key] ?? "";
     const sets: string[] = [];
     const args: (number | string | null)[] = [];
     for (const [key, value] of Object.entries(patch)) {
@@ -753,7 +839,9 @@ export class MemoryStore {
   /** 生效晋升阈值：用户覆盖值（≥1）优先，缺省 DEFAULT_INTEREST_THRESHOLD */
   effectiveInterestThreshold(uid: string): number {
     const threshold = this.metaRow(uid).interestThreshold;
-    return typeof threshold === "number" && Number.isFinite(threshold) && threshold >= 1 ? Math.round(threshold) : DEFAULT_INTEREST_THRESHOLD;
+    return typeof threshold === "number" && Number.isFinite(threshold) && threshold >= 1
+      ? Math.round(threshold)
+      : DEFAULT_INTEREST_THRESHOLD;
   }
 }
 
@@ -764,7 +852,8 @@ export function createSavePreferenceTool(deps: { store: MemoryStore; uid: string
   return {
     name: "save_preference",
     domain: "memory",
-    description: "用户显式表达了偏好或要求（如称呼、语气、习惯）时，用这个工具记住。只记用户明确说出的，不要猜、不要推断。一次一条。",
+    description:
+      "用户显式表达了偏好或要求（如称呼、语气、习惯）时，用这个工具记住。只记用户明确说出的，不要猜、不要推断。一次一条。",
     parameters: {
       type: "object",
       required: ["preference"],
@@ -812,7 +901,11 @@ export function createSearchMemoryTool(deps: {
       },
     },
     output: {
-      schema: { type: "object", required: ["results"], properties: { results: { type: "array", items: { type: "string" } } } },
+      schema: {
+        type: "object",
+        required: ["results"],
+        properties: { results: { type: "array", items: { type: "string" } } },
+      },
       render: (_args, value) => {
         const results = (value as { results?: string[] }).results ?? [];
         const body = results.length > 0 ? results.join("\n") : "（没有匹配的记忆——不要编造，也不要据此推断事实为假）";

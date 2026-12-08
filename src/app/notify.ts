@@ -32,8 +32,17 @@ export class NotificationStore {
       )
       .run(uid, ts, payload.kind, payload.taskId ?? null, payload.text, uid);
     const row = this.deps.db
-      .prepare("SELECT seq, ts, kind, task_id, text, read_ts FROM notifications WHERE uid = ? ORDER BY seq DESC LIMIT 1")
-      .get(uid) as unknown as { seq: number; ts: number; kind: string; task_id: string | null; text: string; read_ts: number | null };
+      .prepare(
+        "SELECT seq, ts, kind, task_id, text, read_ts FROM notifications WHERE uid = ? ORDER BY seq DESC LIMIT 1",
+      )
+      .get(uid) as unknown as {
+      seq: number;
+      ts: number;
+      kind: string;
+      task_id: string | null;
+      text: string;
+      read_ts: number | null;
+    };
     return {
       seq: row.seq,
       ts: row.ts,
@@ -48,7 +57,14 @@ export class NotificationStore {
     const where = opts?.unreadOnly ? "WHERE uid = ? AND read_ts IS NULL" : "WHERE uid = ?";
     const rows = this.deps.db
       .prepare(`SELECT seq, ts, kind, task_id, text, read_ts FROM notifications ${where} ORDER BY seq`)
-      .all(uid) as unknown as { seq: number; ts: number; kind: string; task_id: string | null; text: string; read_ts: number | null }[];
+      .all(uid) as unknown as {
+      seq: number;
+      ts: number;
+      kind: string;
+      task_id: string | null;
+      text: string;
+      read_ts: number | null;
+    }[];
     return rows.map((row) => ({
       seq: row.seq,
       ts: row.ts,
@@ -68,7 +84,9 @@ export class NotificationStore {
 
   async markRead(uid: string, which: number | "all"): Promise<void> {
     if (which === "all") {
-      this.deps.db.prepare("UPDATE notifications SET read_ts = ? WHERE uid = ? AND read_ts IS NULL").run(this.deps.now(), uid);
+      this.deps.db
+        .prepare("UPDATE notifications SET read_ts = ? WHERE uid = ? AND read_ts IS NULL")
+        .run(this.deps.now(), uid);
       return;
     }
     this.deps.db

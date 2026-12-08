@@ -76,7 +76,9 @@ export function topicLabelIsAnImprovement(canonical: string, incoming: string, p
   if (proposed.length > TOPIC_LABEL_MAX_RUNES) return false;
   if (canonicalKey.includes(proposedKey)) return false;
   if (proposedKey.length < canonicalKey.length) return false;
-  return topicSimilarity(proposed, canonical) >= TOPIC_ANCHOR_MIN && topicSimilarity(proposed, incoming) >= TOPIC_ANCHOR_MIN;
+  return (
+    topicSimilarity(proposed, canonical) >= TOPIC_ANCHOR_MIN && topicSimilarity(proposed, incoming) >= TOPIC_ANCHOR_MIN
+  );
 }
 
 // ── 存储 ──────────
@@ -116,7 +118,14 @@ function parseAliases(stat: TopicStat): string {
 }
 
 /** 计数 upsert：hits+1，新说法进别名（≤12），规范名保持首次记录值不随模型改口漂移 */
-export function bumpTopic(db: DatabaseSync, uid: string, now: number, canonical: string, key: string, surface: string): TopicStat {
+export function bumpTopic(
+  db: DatabaseSync,
+  uid: string,
+  now: number,
+  canonical: string,
+  key: string,
+  surface: string,
+): TopicStat {
   const existing = getTopicByKey(db, uid, key);
   if (!existing) {
     const stat: TopicStat = {
@@ -127,7 +136,9 @@ export function bumpTopic(db: DatabaseSync, uid: string, now: number, canonical:
       hits: 1,
       lastSeenTs: now,
     };
-    db.prepare("INSERT INTO memory_topic_stats (uid, normalized_key, topic, aliases_json, hits, last_seen_ts) VALUES (?, ?, ?, ?, ?, ?)").run(uid, key, canonical, parseAliases(stat), 1, now);
+    db.prepare(
+      "INSERT INTO memory_topic_stats (uid, normalized_key, topic, aliases_json, hits, last_seen_ts) VALUES (?, ?, ?, ?, ?, ?)",
+    ).run(uid, key, canonical, parseAliases(stat), 1, now);
     return stat;
   }
   const aliases = [...existing.aliases];
@@ -135,19 +146,25 @@ export function bumpTopic(db: DatabaseSync, uid: string, now: number, canonical:
     if (aliases.length < TOPIC_MAX_ALIASES) aliases.push(surface);
   }
   const updated: TopicStat = { ...existing, aliases, hits: existing.hits + 1, lastSeenTs: now };
-  db.prepare("UPDATE memory_topic_stats SET aliases_json = ?, hits = ?, last_seen_ts = ? WHERE uid = ? AND normalized_key = ?").run(parseAliases(updated), updated.hits, now, uid, key);
+  db.prepare(
+    "UPDATE memory_topic_stats SET aliases_json = ?, hits = ?, last_seen_ts = ? WHERE uid = ? AND normalized_key = ?",
+  ).run(parseAliases(updated), updated.hits, now, uid, key);
   return updated;
 }
 
 export function getTopicByKey(db: DatabaseSync, uid: string, key: string): TopicStat | null {
-  const row = db.prepare("SELECT * FROM memory_topic_stats WHERE uid = ? AND normalized_key = ?").get(uid, key) as unknown as TopicRow | undefined;
+  const row = db
+    .prepare("SELECT * FROM memory_topic_stats WHERE uid = ? AND normalized_key = ?")
+    .get(uid, key) as unknown as TopicRow | undefined;
   return row ? rowToStat(row) : null;
 }
 
 /** 未晋升且未遗忘的主题（前端主题区块；前端 id = normalized_key） */
 export function listUnpromotedTopics(db: DatabaseSync, uid: string, limit = 100, offset = 0): TopicStat[] {
   const rows = db
-    .prepare("SELECT * FROM memory_topic_stats WHERE uid = ? AND promoted_ts IS NULL AND forgotten_ts IS NULL ORDER BY hits DESC, last_seen_ts DESC LIMIT ? OFFSET ?")
+    .prepare(
+      "SELECT * FROM memory_topic_stats WHERE uid = ? AND promoted_ts IS NULL AND forgotten_ts IS NULL ORDER BY hits DESC, last_seen_ts DESC LIMIT ? OFFSET ?",
+    )
     .all(uid, limit, offset) as unknown as TopicRow[];
   return rows.map(rowToStat);
 }
@@ -155,13 +172,17 @@ export function listUnpromotedTopics(db: DatabaseSync, uid: string, limit = 100,
 /** 计数与裁决用的头部主题（按热度） */
 export function listTopTopics(db: DatabaseSync, uid: string, limit = TOPIC_CANDIDATE_LIMIT): TopicStat[] {
   const rows = db
-    .prepare("SELECT * FROM memory_topic_stats WHERE uid = ? AND forgotten_ts IS NULL ORDER BY hits DESC, last_seen_ts DESC LIMIT ?")
+    .prepare(
+      "SELECT * FROM memory_topic_stats WHERE uid = ? AND forgotten_ts IS NULL ORDER BY hits DESC, last_seen_ts DESC LIMIT ?",
+    )
     .all(uid, limit) as unknown as TopicRow[];
   return rows.map(rowToStat);
 }
 
 export function markTopicPromoted(db: DatabaseSync, uid: string, key: string, ts: number): void {
-  db.prepare("UPDATE memory_topic_stats SET promoted_ts = ? WHERE uid = ? AND normalized_key = ? AND promoted_ts IS NULL").run(ts, uid, key);
+  db.prepare(
+    "UPDATE memory_topic_stats SET promoted_ts = ? WHERE uid = ? AND normalized_key = ? AND promoted_ts IS NULL",
+  ).run(ts, uid, key);
 }
 
 /** 手动晋升（前端"立即成为兴趣"）：不等计数达标，写入 interest 并标 promoted；遗忘行拒绝。
@@ -203,7 +224,12 @@ function renameTopic(db: DatabaseSync, uid: string, stat: TopicStat, label: stri
   const nextKey = normalizeTopicKey(label);
   if (nextKey === "" || nextKey === stat.normalizedKey) return stat;
   if (getTopicByKey(db, uid, nextKey)) return stat;
-  db.prepare("UPDATE memory_topic_stats SET topic = ?, normalized_key = ? WHERE uid = ? AND normalized_key = ?").run(label, nextKey, uid, stat.normalizedKey);
+  db.prepare("UPDATE memory_topic_stats SET topic = ?, normalized_key = ? WHERE uid = ? AND normalized_key = ?").run(
+    label,
+    nextKey,
+    uid,
+    stat.normalizedKey,
+  );
   return { ...stat, topic: label, normalizedKey: nextKey, id: nextKey };
 }
 
@@ -256,7 +282,10 @@ export async function resolveTopics(deps: {
   for (const surface of deps.surfaces) {
     const resolution: TopicResolution = { surface, canonical: null, tier: "new" };
     const key = normalizeTopicKey(surface);
-    const exact = key !== "" ? existing.find((s) => s.normalizedKey === key || s.aliases.some((a) => normalizeTopicKey(a) === key)) : undefined;
+    const exact =
+      key !== ""
+        ? existing.find((s) => s.normalizedKey === key || s.aliases.some((a) => normalizeTopicKey(a) === key))
+        : undefined;
     if (exact) {
       resolution.canonical = exact;
       resolution.tier = surface === exact.topic ? "reused" : "exact";
@@ -331,7 +360,12 @@ export async function observeTopics(deps: {
 }): Promise<ObserveTopicsResult> {
   const surfaces = deps.topics.map(sanitizeTopicLabel).filter((t) => t !== "");
   if (surfaces.length === 0) return { counted: 0, promoted: [], promotedItems: [] };
-  const resolutions = await resolveTopics({ db: deps.db, uid: deps.uid, surfaces, ...(deps.adjudicate ? { adjudicate: deps.adjudicate } : {}) });
+  const resolutions = await resolveTopics({
+    db: deps.db,
+    uid: deps.uid,
+    surfaces,
+    ...(deps.adjudicate ? { adjudicate: deps.adjudicate } : {}),
+  });
   const threshold = deps.threshold ?? 3;
   const result: ObserveTopicsResult = { counted: 0, promoted: [], promotedItems: [] };
 
@@ -345,13 +379,18 @@ export async function observeTopics(deps: {
     result.counted += 1;
 
     // 裁决给了更好名字 → 改写规范名（promoted 键随行更新，后续计数自然落在新键下）
-    const finalTopic = resolution.mergedLabel !== undefined ? renameTopic(deps.db, deps.uid, stat, resolution.mergedLabel).topic : stat.topic;
+    const finalTopic =
+      resolution.mergedLabel !== undefined
+        ? renameTopic(deps.db, deps.uid, stat, resolution.mergedLabel).topic
+        : stat.topic;
     const finalKey = normalizeTopicKey(finalTopic);
 
     // 别名增长 → 该主题 interest 的 embeddableText 变了 → 作废向量，夜间回填重建（别名只进向量）
     if (stat.aliases.length > (before?.aliases.length ?? 0)) {
       deps.db
-        .prepare("DELETE FROM memory_item_embeddings WHERE uid = ? AND item_id = (SELECT id FROM memory_items WHERE uid = ? AND kind = 'interest' AND status = 'active' AND norm_key = ? LIMIT 1)")
+        .prepare(
+          "DELETE FROM memory_item_embeddings WHERE uid = ? AND item_id = (SELECT id FROM memory_items WHERE uid = ? AND kind = 'interest' AND status = 'active' AND norm_key = ? LIMIT 1)",
+        )
         .run(deps.uid, deps.uid, memoryItemKey(finalTopic, finalTopic));
     }
 
@@ -391,7 +430,11 @@ const ADJUDICATION_SYSTEM_PROMPT = `你在维护一个人的关注主题列表�
  * 三级归一的模型层：一次调用批量裁决全部未决标签（温度不受 LlmRequest 控制，提示词约束 + 解析防御）。
  * 模型失败/输出不可解析 → 返回空 Map（各说法独立成行，欠合并可见、错合并为零）。
  */
-export function createLlmTopicAdjudicator(deps: { adapter: LlmAdapter; model: string; log?(line: string): void }): TopicAdjudicator {
+export function createLlmTopicAdjudicator(deps: {
+  adapter: LlmAdapter;
+  model: string;
+  log?(line: string): void;
+}): TopicAdjudicator {
   return async (existing, unresolved) => {
     if (unresolved.length === 0 || existing.length === 0) return new Map();
     const user = [
@@ -406,7 +449,10 @@ export function createLlmTopicAdjudicator(deps: { adapter: LlmAdapter; model: st
         messages: [{ role: "user", content: [{ type: "text", text: user }] }],
         maxTokens: 800,
       });
-      const text = response.message.content.filter((b): b is { type: "text"; text: string } => b.type === "text").map((b) => b.text).join("");
+      const text = response.message.content
+        .filter((b): b is { type: "text"; text: string } => b.type === "text")
+        .map((b) => b.text)
+        .join("");
       const start = text.indexOf("{");
       const end = text.lastIndexOf("}");
       if (start === -1 || end <= start) return new Map();
@@ -418,7 +464,10 @@ export function createLlmTopicAdjudicator(deps: { adapter: LlmAdapter; model: st
         if (typeof item.index !== "number" || !Number.isInteger(item.index)) continue;
         if (typeof item.same_as !== "number" || !Number.isInteger(item.same_as)) continue; // same_as=null = 判不同
         if (item.same_as < 0 || item.same_as >= existing.length) continue;
-        out.set(item.index, { sameAs: item.same_as, ...(typeof item.label === "string" && item.label.trim() !== "" ? { label: item.label.trim() } : {}) });
+        out.set(item.index, {
+          sameAs: item.same_as,
+          ...(typeof item.label === "string" && item.label.trim() !== "" ? { label: item.label.trim() } : {}),
+        });
       }
       return out;
     } catch (error) {

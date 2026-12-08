@@ -65,7 +65,8 @@ function validatePayload(kind: WidgetKind, payload: unknown): WidgetPayload {
   const target = Number(input.target);
   if (!Number.isFinite(value) || value < 0) throw new Error("progress 卡的 value 需为 ≥0 的数字");
   if (!Number.isFinite(target) || target <= 0) throw new Error("progress 卡的 target 需为 >0 的数字");
-  if (input.unit !== undefined && typeof input.unit !== "string") throw new Error("progress 卡的 unit 需为字符串（空串 = 清除单位）");
+  if (input.unit !== undefined && typeof input.unit !== "string")
+    throw new Error("progress 卡的 unit 需为字符串（空串 = 清除单位）");
   const unit = input.unit === undefined ? undefined : String(input.unit).trim();
   if (unit !== undefined && unit.length > UNIT_MAX) throw new Error(`progress 卡单位过长（≤${UNIT_MAX} 字）`);
   return { value, target, ...(unit !== undefined && unit !== "" ? { unit } : {}) };
@@ -78,13 +79,23 @@ function rowToWidget(row: WidgetRow): Widget {
   } catch {
     payload = row.kind === "note" ? { text: "" } : { value: 0, target: 1 };
   }
-  return { id: row.id, kind: row.kind as WidgetKind, title: row.title, payload, sort: row.sort, createdTs: row.created_ts };
+  return {
+    id: row.id,
+    kind: row.kind as WidgetKind,
+    title: row.title,
+    payload,
+    sort: row.sort,
+    createdTs: row.created_ts,
+  };
 }
 
 const SELECT_COLUMNS = "id, kind, title, payload_json, sort, created_ts";
 
 export class WidgetStore {
-  constructor(private db: DatabaseSync, private deps: WidgetStoreDeps) {}
+  constructor(
+    private db: DatabaseSync,
+    private deps: WidgetStoreDeps,
+  ) {}
 
   list(uid: string): Widget[] {
     const rows = this.db
@@ -100,18 +111,30 @@ export class WidgetStore {
     if (title === "") throw new Error("title 必填");
     if (title.length > TITLE_MAX) throw new Error(`title 过长（≤${TITLE_MAX} 字）`);
     const payload = validatePayload(kind, input.payload);
-    const maxSort = (this.db.prepare("SELECT MAX(sort) AS m FROM widgets WHERE uid = ?").get(uid) as { m: number | null }).m ?? 0;
+    const maxSort =
+      (this.db.prepare("SELECT MAX(sort) AS m FROM widgets WHERE uid = ?").get(uid) as { m: number | null }).m ?? 0;
     // 全长 UUID：8 位截断的碰撞面只 32 bit，主键冲突会以英文 UNIQUE 报错从工具/REST 露出
-    const widget: Widget = { id: `wid-${this.deps.randomUUID()}`, kind, title, payload, sort: maxSort + 1, createdTs: this.deps.now() };
+    const widget: Widget = {
+      id: `wid-${this.deps.randomUUID()}`,
+      kind,
+      title,
+      payload,
+      sort: maxSort + 1,
+      createdTs: this.deps.now(),
+    };
     this.db
-      .prepare("INSERT INTO widgets (id, uid, kind, title, payload_json, sort, created_ts) VALUES (?, ?, ?, ?, ?, ?, ?)")
+      .prepare(
+        "INSERT INTO widgets (id, uid, kind, title, payload_json, sort, created_ts) VALUES (?, ?, ?, ?, ?, ?, ?)",
+      )
       .run(widget.id, uid, kind, title, JSON.stringify(payload), widget.sort, widget.createdTs);
     return widget;
   }
 
   /** 部分更新：title 与 payload 字段级合并（progress 可只改 value），合并结果整体校验 */
   update(uid: string, id: string, patch: { title?: string; payload?: unknown }): Widget {
-    const row = this.db.prepare(`SELECT ${SELECT_COLUMNS} FROM widgets WHERE id = ? AND uid = ?`).get(id, uid) as unknown as WidgetRow | undefined;
+    const row = this.db
+      .prepare(`SELECT ${SELECT_COLUMNS} FROM widgets WHERE id = ? AND uid = ?`)
+      .get(id, uid) as unknown as WidgetRow | undefined;
     if (!row) throw new Error(`卡片 "${id}" 不存在`);
     const current = rowToWidget(row);
     let title = current.title;
@@ -128,12 +151,12 @@ export class WidgetStore {
       const raw = patch.payload as Record<string, unknown>;
       payload = validatePayload(
         current.kind,
-        current.kind === "note"
-          ? { ...current.payload, ...raw }
-          : { ...(current.payload as ProgressPayload), ...raw },
+        current.kind === "note" ? { ...current.payload, ...raw } : { ...(current.payload as ProgressPayload), ...raw },
       );
     }
-    this.db.prepare("UPDATE widgets SET title = ?, payload_json = ? WHERE id = ? AND uid = ?").run(title, JSON.stringify(payload), id, uid);
+    this.db
+      .prepare("UPDATE widgets SET title = ?, payload_json = ? WHERE id = ? AND uid = ?")
+      .run(title, JSON.stringify(payload), id, uid);
     return { ...current, title, payload };
   }
 
@@ -164,7 +187,8 @@ export function createWidgetTools(deps: WidgetToolsDeps): AppTool[] {
         title: { type: "string", description: "卡片标题（如「《三体》阅读进度」）" },
         payload: {
           type: "object",
-          description: "note: {text}；progress: {value, target, unit?}（value=当前值，target=目标值，unit=单位如 页/章）",
+          description:
+            "note: {text}；progress: {value, target, unit?}（value=当前值，target=目标值，unit=单位如 页/章）",
         },
       },
     },
@@ -176,12 +200,18 @@ export function createWidgetTools(deps: WidgetToolsDeps): AppTool[] {
       },
       render: (_args, value) => {
         const v = value as { kind: string; title: string };
-        return [{ type: "text", text: `已在「今天」页创建${v.kind === "progress" ? "进度卡" : "便签卡"}「${v.title}」` }];
+        return [
+          { type: "text", text: `已在「今天」页创建${v.kind === "progress" ? "进度卡" : "便签卡"}「${v.title}」` },
+        ];
       },
     },
     async execute(args) {
       const input = (args ?? {}) as { kind?: string; title?: string; payload?: unknown };
-      const widget = store.create(uid, { kind: String(input.kind ?? ""), title: String(input.title ?? ""), payload: input.payload });
+      const widget = store.create(uid, {
+        kind: String(input.kind ?? ""),
+        title: String(input.title ?? ""),
+        payload: input.payload,
+      });
       return { id: widget.id, kind: widget.kind, title: widget.title };
     },
     isConcurrencySafe: () => false,
@@ -209,7 +239,10 @@ export function createWidgetTools(deps: WidgetToolsDeps): AppTool[] {
       },
       render: (_args, value) => {
         const v = value as { title: string; payload?: { value?: number; target?: number; unit?: string } };
-        const progress = v.payload?.value !== undefined ? `（当前 ${v.payload.value}${v.payload.unit ?? ""}/${v.payload.target ?? "?"}）` : "";
+        const progress =
+          v.payload?.value !== undefined
+            ? `（当前 ${v.payload.value}${v.payload.unit ?? ""}/${v.payload.target ?? "?"}）`
+            : "";
         return [{ type: "text", text: `已更新卡片「${v.title}」${progress}` }];
       },
     },
@@ -268,7 +301,12 @@ export function createWidgetTools(deps: WidgetToolsDeps): AppTool[] {
       render: (_args, value) => {
         const list = (value as { widgets: { id: string; kind: string; title: string }[] }).widgets;
         if (list.length === 0) return [{ type: "text", text: "「今天」页还没有自定义卡片" }];
-        return [{ type: "text", text: `现有 ${list.length} 张卡片：${list.map((w) => `「${w.title}」(${w.kind})`).join("、")}` }];
+        return [
+          {
+            type: "text",
+            text: `现有 ${list.length} 张卡片：${list.map((w) => `「${w.title}」(${w.kind})`).join("、")}`,
+          },
+        ];
       },
     },
     async execute() {

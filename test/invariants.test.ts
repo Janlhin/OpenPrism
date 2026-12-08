@@ -62,7 +62,16 @@ describe("不变量：请求可从日志重建", () => {
     expect(finalWire).not.toContain("回合上下文甲"); // 上一回合注入已剥离（历史不膨胀）
     // 会话确实覆盖了各事件类型
     const types = new Set(log.readAll().map((event) => event.type));
-    for (const expected of ["turn/start", "turn/end", "user/message", "assistant/message", "tool/call", "tool/result", "llm/retry", "request/header"]) {
+    for (const expected of [
+      "turn/start",
+      "turn/end",
+      "user/message",
+      "assistant/message",
+      "tool/call",
+      "tool/result",
+      "llm/retry",
+      "request/header",
+    ]) {
       expect(types.has(expected as SessionEvent["type"])).toBe(true);
     }
   });
@@ -107,7 +116,12 @@ function generateStream(seed: number, turnCount: number): SessionEvent[] {
       };
       // followup 概率携带回合上下文（2026-10-14）：检验「仅最新未遮蔽者并入 wire」
       const context = channel === "followup" && random() < 0.6 ? `c${turn}-${u}` : undefined;
-      pushMessage(state, message, { type: "user/message", channel, message, ...(context !== undefined ? { context } : {}) });
+      pushMessage(state, message, {
+        type: "user/message",
+        channel,
+        message,
+        ...(context !== undefined ? { context } : {}),
+      });
     }
     const stepCount = 1 + Math.floor(random() * 3);
     for (let s = 0; s < stepCount; s++) {
@@ -227,7 +241,10 @@ describe("不变量：随机事件流投影", () => {
       expect(first).toEqual(second); // 确定函数
       assertPairing(first); // 配对完整（压缩只提交配对完整的区间）
       // 遮蔽区间的原消息确实不再可见
-      const shadows = events.filter((event) => event.type === "compaction/summary") as Extract<SessionEvent, { type: "compaction/summary" }>[];
+      const shadows = events.filter((event) => event.type === "compaction/summary") as Extract<
+        SessionEvent,
+        { type: "compaction/summary" }
+      >[];
       for (const shadow of shadows) {
         const [start, end] = shadow.shadowed;
         for (const item of projectSurface(events)) {
@@ -246,11 +263,16 @@ describe("不变量：随机事件流投影", () => {
       const mergedUsers = first.filter(
         (m) => m.role === "user" && m.content[0]?.type === "text" && m.content[0].text.startsWith(label),
       );
-      const shadowRanges = events.filter((e) => e.type === "compaction/summary") as Extract<SessionEvent, { type: "compaction/summary" }>[];
+      const shadowRanges = events.filter((e) => e.type === "compaction/summary") as Extract<
+        SessionEvent,
+        { type: "compaction/summary" }
+      >[];
       const inShadow = (seq: number) => shadowRanges.some((e) => seq >= e.shadowed[0] && seq <= e.shadowed[1]);
-      const lastVisibleCtx = [...events].reverse().find(
-        (e) => e.type === "user/message" && (e as { context?: string }).context !== undefined && !inShadow(e.seq),
-      ) as { context?: string } | undefined;
+      const lastVisibleCtx = [...events]
+        .reverse()
+        .find(
+          (e) => e.type === "user/message" && (e as { context?: string }).context !== undefined && !inShadow(e.seq),
+        ) as { context?: string } | undefined;
       if (mergedUsers.length > 0) {
         expect(mergedUsers).toHaveLength(1);
         expect(lastVisibleCtx?.context).toBeDefined();
@@ -299,14 +321,30 @@ describe("不变量：图片回合窗口投影", () => {
   });
 
   it("回合数不足窗口：全保留（现行为不变）；窗口 0：全占位", () => {
-    const twoTurns: SessionEvent[] = [turnStart(0), imageTurn(1, "image/png", { data: "AA" }), turnStart(2), imageTurn(3, "image/png", { data: "BB" })];
-    expect(projectSurface(twoTurns).flatMap((it) => it.message.content).some((b) => b.type === "image")).toBe(true);
+    const twoTurns: SessionEvent[] = [
+      turnStart(0),
+      imageTurn(1, "image/png", { data: "AA" }),
+      turnStart(2),
+      imageTurn(3, "image/png", { data: "BB" }),
+    ];
+    expect(
+      projectSurface(twoTurns)
+        .flatMap((it) => it.message.content)
+        .some((b) => b.type === "image"),
+    ).toBe(true);
     const zero = projectSurface(twoTurns, { ...DEFAULT_PRUNE, imageTurnWindow: 0 });
     expect(zero.flatMap((it) => it.message.content).some((b) => b.type === "image")).toBe(false);
   });
 
   it("占位不污染日志事件对象（投影纯函数；事件是共享引用）", () => {
-    const events: SessionEvent[] = [turnStart(0), imageTurn(1, "image/png", { data: "AA" }), turnStart(2), imageTurn(3, "image/png", { data: "BB" }), turnStart(4), imageTurn(5, "image/png", { data: "CC" })];
+    const events: SessionEvent[] = [
+      turnStart(0),
+      imageTurn(1, "image/png", { data: "AA" }),
+      turnStart(2),
+      imageTurn(3, "image/png", { data: "BB" }),
+      turnStart(4),
+      imageTurn(5, "image/png", { data: "CC" }),
+    ];
     projectSurface(events);
     const first = (events[1] as { message: { content: Array<{ type: string; data?: string }> } }).message.content[0]!;
     expect(first.type).toBe("image");

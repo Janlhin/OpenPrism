@@ -13,7 +13,14 @@ export type TaskTrigger =
   | { kind: "yearly"; month: number; day: number; time: string }
   // 自定义重复（提醒页弹窗）：每 N 个单位（分钟/小时从 startTs 直步进，无 time；天及以上锚当日 HH:mm）；
   // month/year 日历月步进且月末截断；endTs 为结束日当天末尾（含当天）
-  | { kind: "interval"; every: number; unit: "minute" | "hour" | "day" | "week" | "month" | "year"; time?: string; startTs: number; endTs?: number }
+  | {
+      kind: "interval";
+      every: number;
+      unit: "minute" | "hour" | "day" | "week" | "month" | "year";
+      time?: string;
+      startTs: number;
+      endTs?: number;
+    }
   | { kind: "cron"; expr: string };
 
 /** 通知渠道（2026-12-06 增三海外通道）：inapp 站内 | wechat | qq | telegram | discord | whatsapp；均先落站内再外推 */
@@ -102,7 +109,10 @@ export function cronMatches(expr: string, date: Date): boolean {
   const dayOfMonth = parseField(fields[2]!, 1, 31);
   const month = parseField(fields[3]!, 1, 12);
   // 周日归一到 7（cron 的 0 与 7 同义）
-  const weekdayField = fields[4]!.split(",").map((part) => (part === "0" ? "7" : part)).join(",");
+  const weekdayField = fields[4]!
+    .split(",")
+    .map((part) => (part === "0" ? "7" : part))
+    .join(",");
   const weekday = parseField(weekdayField, 0, 7);
   const day = date.getUTCDay() === 0 ? 7 : date.getUTCDay();
   return (
@@ -287,12 +297,16 @@ export function taskTriggerMessage(task: TaskDef, run: TaskRunTrigger, now: numb
   if (run.kind === "scheduled") {
     const delay = now - run.due;
     lines.push(`计划时刻：${formatLocal(run.due, task.tzOffsetMinutes)}`);
-    lines.push(`触发时刻：${formatLocal(now, task.tzOffsetMinutes)}${delay >= 60000 ? `（补跑，比计划晚 ${describeDuration(delay)}）` : "（准点）"}`);
+    lines.push(
+      `触发时刻：${formatLocal(now, task.tzOffsetMinutes)}${delay >= 60000 ? `（补跑，比计划晚 ${describeDuration(delay)}）` : "（准点）"}`,
+    );
   } else {
     lines.push("触发方式：用户在提醒页手动点了「立即跑」");
     lines.push(`触发时刻：${formatLocal(now, task.tzOffsetMinutes)}`);
   }
-  lines.push("这次触发由系统按计划自动发起，用户此刻没有打字。请直接完成上面这个任务，把要给用户看的内容作为回复正文；重复规则与时刻已经配置好，不要就这些反问用户。");
+  lines.push(
+    "这次触发由系统按计划自动发起，用户此刻没有打字。请直接完成上面这个任务，把要给用户看的内容作为回复正文；重复规则与时刻已经配置好，不要就这些反问用户。",
+  );
   return lines.join("\n");
 }
 
@@ -315,7 +329,8 @@ function validateTrigger(trigger: TaskTrigger): void {
       break;
     case "interval":
       if (!Number.isInteger(trigger.every) || trigger.every < 1) throw new Error("interval 需要 every ≥ 1 的整数");
-      if (!["minute", "hour", "day", "week", "month", "year"].includes(trigger.unit)) throw new Error(`interval unit 非法：${String(trigger.unit)}`);
+      if (!["minute", "hour", "day", "week", "month", "year"].includes(trigger.unit))
+        throw new Error(`interval unit 非法：${String(trigger.unit)}`);
       if (!Number.isFinite(trigger.startTs)) throw new Error("interval 需要 startTs（epoch 毫秒）");
       if (trigger.endTs !== undefined && (!Number.isFinite(trigger.endTs) || trigger.endTs < trigger.startTs)) {
         throw new Error("interval endTs 需不早于 startTs（epoch 毫秒）");
@@ -420,7 +435,8 @@ export function builtinTaskTemplates(): Array<{
   }));
 }
 
-export class TaskStore {  constructor(private deps: TaskStoreDeps) {}
+export class TaskStore {
+  constructor(private deps: TaskStoreDeps) {}
 
   async list(uid: string): Promise<TaskDef[]> {
     const rows = this.deps.db
@@ -430,7 +446,8 @@ export class TaskStore {  constructor(private deps: TaskStoreDeps) {}
   }
 
   async get(uid: string, id: string): Promise<TaskDef | null> {
-    const row = this.deps.db.prepare("SELECT * FROM tasks WHERE id = ? AND uid = ?").get(id, uid) as unknown as TaskRow | undefined;
+    const row = this.deps.db.prepare("SELECT * FROM tasks WHERE id = ? AND uid = ?").get(id, uid) as unknown as
+      TaskRow | undefined;
     return row ? rowToTask(row) : null;
   }
 
@@ -462,7 +479,19 @@ export class TaskStore {  constructor(private deps: TaskStoreDeps) {}
       .prepare(
         "INSERT INTO tasks (id, uid, agent_id, title, instruction, trigger_json, enabled, tz_offset_minutes, created_ts, last_run_ts, notify_channel, builtin) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)",
       )
-      .run(task.id, uid, task.agentId ?? null, task.title, task.instruction, JSON.stringify(task.trigger), task.enabled ? 1 : 0, task.tzOffsetMinutes, task.createdTs, task.notifyChannel ?? null, task.builtin ?? null);
+      .run(
+        task.id,
+        uid,
+        task.agentId ?? null,
+        task.title,
+        task.instruction,
+        JSON.stringify(task.trigger),
+        task.enabled ? 1 : 0,
+        task.tzOffsetMinutes,
+        task.createdTs,
+        task.notifyChannel ?? null,
+        task.builtin ?? null,
+      );
     return task;
   }
 
@@ -473,8 +502,7 @@ export class TaskStore {  constructor(private deps: TaskStoreDeps) {}
    */
   async ensureBuiltins(uid: string): Promise<number> {
     const row = this.deps.db.prepare("SELECT builtins_seeded FROM users WHERE uid = ?").get(uid) as
-      | { builtins_seeded: number }
-      | undefined;
+      { builtins_seeded: number } | undefined;
     if (!row) return 0;
     const seeded = row.builtins_seeded === 1;
     let changed = 0;
@@ -516,7 +544,9 @@ export class TaskStore {  constructor(private deps: TaskStoreDeps) {}
   async update(
     uid: string,
     id: string,
-    patch: Partial<Pick<TaskDef, "enabled" | "instruction" | "title" | "trigger" | "notifyChannel">> & { resetInstruction?: boolean },
+    patch: Partial<Pick<TaskDef, "enabled" | "instruction" | "title" | "trigger" | "notifyChannel">> & {
+      resetInstruction?: boolean;
+    },
   ): Promise<TaskDef> {
     const task = await this.get(uid, id);
     if (!task) throw new Error(`task "${id}" 不存在`);
@@ -524,8 +554,10 @@ export class TaskStore {  constructor(private deps: TaskStoreDeps) {}
     if (trigger !== undefined) validateTrigger(trigger);
     if (notifyChannel !== undefined) assertNotifyChannel(notifyChannel);
     if (enabled !== undefined && typeof enabled !== "boolean") throw new Error("enabled 需为布尔值");
-    if (title !== undefined && (typeof title !== "string" || title.trim() === "")) throw new Error("title 必填且不能为空白");
-    const builtinDef = task.builtin !== undefined ? BUILTIN_TASK_DEFS.find((d) => d.builtin === task.builtin) : undefined;
+    if (title !== undefined && (typeof title !== "string" || title.trim() === ""))
+      throw new Error("title 必填且不能为空白");
+    const builtinDef =
+      task.builtin !== undefined ? BUILTIN_TASK_DEFS.find((d) => d.builtin === task.builtin) : undefined;
 
     let instructionNext = task.instruction;
     let customizedNext = task.customized === true;
@@ -552,8 +584,19 @@ export class TaskStore {  constructor(private deps: TaskStoreDeps) {}
       ...(customizedNext ? { customized: true } : {}),
     };
     this.deps.db
-      .prepare("UPDATE tasks SET title = ?, instruction = ?, trigger_json = ?, enabled = ?, notify_channel = ?, customized = ? WHERE id = ? AND uid = ?")
-      .run(next.title, next.instruction, JSON.stringify(next.trigger), next.enabled ? 1 : 0, next.notifyChannel ?? null, next.customized === true ? 1 : 0, id, uid);
+      .prepare(
+        "UPDATE tasks SET title = ?, instruction = ?, trigger_json = ?, enabled = ?, notify_channel = ?, customized = ? WHERE id = ? AND uid = ?",
+      )
+      .run(
+        next.title,
+        next.instruction,
+        JSON.stringify(next.trigger),
+        next.enabled ? 1 : 0,
+        next.notifyChannel ?? null,
+        next.customized === true ? 1 : 0,
+        id,
+        uid,
+      );
     return next;
   }
 
@@ -567,7 +610,11 @@ export class TaskStore {  constructor(private deps: TaskStoreDeps) {}
     const rows = this.deps.db
       .prepare("SELECT ts, status, detail FROM task_runs WHERE uid = ? AND task_id = ? ORDER BY ts, id")
       .all(uid, id) as unknown as { ts: number; status: TaskRun["status"]; detail: string | null }[];
-    return rows.map((row) => ({ ts: row.ts, status: row.status, ...(row.detail !== null ? { detail: row.detail } : {}) }));
+    return rows.map((row) => ({
+      ts: row.ts,
+      status: row.status,
+      ...(row.detail !== null ? { detail: row.detail } : {}),
+    }));
   }
 
   /** 每任务最近一次运行（2026-09-30 任务列表失败反馈用）；从未跑过的任务不进 Map */
@@ -578,7 +625,12 @@ export class TaskStore {  constructor(private deps: TaskStoreDeps) {}
          JOIN (SELECT task_id, MAX(id) AS mid FROM task_runs WHERE uid = ? GROUP BY task_id) m ON m.mid = r.id`,
       )
       .all(uid) as unknown as { task_id: string; ts: number; status: TaskRun["status"]; detail: string | null }[];
-    return new Map(rows.map((row) => [row.task_id, { ts: row.ts, status: row.status, ...(row.detail !== null ? { detail: row.detail } : {}) }]));
+    return new Map(
+      rows.map((row) => [
+        row.task_id,
+        { ts: row.ts, status: row.status, ...(row.detail !== null ? { detail: row.detail } : {}) },
+      ]),
+    );
   }
 
   async recordRun(uid: string, id: string, run: TaskRun): Promise<void> {
@@ -664,7 +716,11 @@ export class Scheduler {
           // 补跑窗口外：跳过并推进锚点（不堆积，D6.3）
           task.lastRunTs = now;
           await this.deps.tasks.updateLastRun(uid, task.id, now);
-          await this.deps.tasks.recordRun(uid, task.id, { ts: now, status: "skipped", detail: `错过 ${(now - due) / 3600000}h` });
+          await this.deps.tasks.recordRun(uid, task.id, {
+            ts: now,
+            status: "skipped",
+            detail: `错过 ${(now - due) / 3600000}h`,
+          });
           continue;
         }
         // 分发即推锚点（2026-11-10 分组并发）：lastRun 在投递时就推进，任务回合挂起期间重复 tick 不重发
@@ -685,22 +741,29 @@ export class Scheduler {
         await this.deps.tasks.recordRun(item.uid, item.task.id, { ts: now, status: "ran" });
         return true;
       } catch (error) {
-        await this.deps.tasks.recordRun(item.uid, item.task.id, { ts: now, status: "failed", detail: String((error as Error).message).slice(0, 200) });
+        await this.deps.tasks.recordRun(item.uid, item.task.id, {
+          ts: now,
+          status: "failed",
+          detail: String((error as Error).message).slice(0, 200),
+        });
         return false;
       }
     };
     const queue = [...groups.values()];
-    const workers = Array.from({ length: Math.min(TASK_GROUP_CONCURRENCY, queue.length) }, async (): Promise<number> => {
-      let count = 0;
-      for (;;) {
-        const group = queue.shift();
-        if (group === undefined) break;
-        for (const item of group) {
-          if (await runOne(item)) count += 1;
+    const workers = Array.from(
+      { length: Math.min(TASK_GROUP_CONCURRENCY, queue.length) },
+      async (): Promise<number> => {
+        let count = 0;
+        for (;;) {
+          const group = queue.shift();
+          if (group === undefined) break;
+          for (const item of group) {
+            if (await runOne(item)) count += 1;
+          }
         }
-      }
-      return count;
-    });
+        return count;
+      },
+    );
     for (const count of await Promise.all(workers)) fired += count;
     return fired;
   }
@@ -788,10 +851,15 @@ export function createTaskTools(deps: TaskToolsDeps): AppTool[] {
       properties: {
         title: { type: "string" },
         instruction: { type: "string", description: "每次到点投给智能体的自然语言指令" },
-        notifyChannel: { type: "string", description: "通知渠道：inapp 站内（默认）| wechat 微信机器人 | qq QQ 机器人（绑定状态会在工具结果里回报，不要自行猜测绑没绑）" },
+        notifyChannel: {
+          type: "string",
+          description:
+            "通知渠道：inapp 站内（默认）| wechat 微信机器人 | qq QQ 机器人（绑定状态会在工具结果里回报，不要自行猜测绑没绑）",
+        },
         trigger: {
           type: "object",
-          description: '时刻按用户当地钟面解释（如用户说"明早 8 点"就填 08:00，系统按用户时区调度）。如 {"kind":"daily","time":"23:00"} / {"kind":"weekly","days":[1,3],"time":"08:00"} / {"kind":"interval","every":2,"unit":"day","time":"09:00","startTs":epoch毫秒}（自定义重复，unit: minute|hour|day|week|month|year，minute/hour 不带 time，可选 endTs） / {"kind":"once","at":epoch毫秒} / {"kind":"cron","expr":"0 9 * * *"}',
+          description:
+            '时刻按用户当地钟面解释（如用户说"明早 8 点"就填 08:00，系统按用户时区调度）。如 {"kind":"daily","time":"23:00"} / {"kind":"weekly","days":[1,3],"time":"08:00"} / {"kind":"interval","every":2,"unit":"day","time":"09:00","startTs":epoch毫秒}（自定义重复，unit: minute|hour|day|week|month|year，minute/hour 不带 time，可选 endTs） / {"kind":"once","at":epoch毫秒} / {"kind":"cron","expr":"0 9 * * *"}',
         },
       },
     },
@@ -803,11 +871,21 @@ export function createTaskTools(deps: TaskToolsDeps): AppTool[] {
       },
       render: (_args, value) => {
         const v = value as { taskId: string; wechatBind?: { state: string }; qqBind?: { state: string } };
-        return [{ type: "text", text: `已建定时任务（${v.taskId}）${bindNote("wechat", v.wechatBind)}${bindNote("qq", v.qqBind)}` }];
+        return [
+          {
+            type: "text",
+            text: `已建定时任务（${v.taskId}）${bindNote("wechat", v.wechatBind)}${bindNote("qq", v.qqBind)}`,
+          },
+        ];
       },
     },
     async execute(args) {
-      const input = (args ?? {}) as { title?: string; instruction?: string; trigger?: TaskTrigger; notifyChannel?: string };
+      const input = (args ?? {}) as {
+        title?: string;
+        instruction?: string;
+        trigger?: TaskTrigger;
+        notifyChannel?: string;
+      };
       const task = await deps.store.create(deps.uid, {
         title: String(input.title ?? ""),
         instruction: String(input.instruction ?? ""),
@@ -830,7 +908,8 @@ export function createTaskTools(deps: TaskToolsDeps): AppTool[] {
   const queryTasks: AppTool = {
     name: "query_tasks",
     domain: "task",
-    description: "查用户的定时任务列表：id、标题、触发、启用态、下次到点、通知渠道（站内 inapp | 微信 wechat）。用户问「我有哪些提醒」「那个任务还在吗」「简报是走微信还是站内」就用它。",
+    description:
+      "查用户的定时任务列表：id、标题、触发、启用态、下次到点、通知渠道（站内 inapp | 微信 wechat）。用户问「我有哪些提醒」「那个任务还在吗」「简报是走微信还是站内」就用它。",
     parameters: {
       type: "object",
       properties: {
@@ -840,7 +919,9 @@ export function createTaskTools(deps: TaskToolsDeps): AppTool[] {
     output: {
       schema: { type: "object", required: ["tasks"], properties: { tasks: { type: "array" } } },
       render: (_args, value) => {
-        const tasks = (value as { tasks: { title: string; builtin?: string; notifyChannel?: string; enabled?: boolean }[] }).tasks ?? [];
+        const tasks =
+          (value as { tasks: { title: string; builtin?: string; notifyChannel?: string; enabled?: boolean }[] })
+            .tasks ?? [];
         const text =
           tasks.length === 0
             ? "没有定时任务"
@@ -848,7 +929,9 @@ export function createTaskTools(deps: TaskToolsDeps): AppTool[] {
                 .map((t) => {
                   const tags: string[] = [];
                   if (t.builtin !== undefined) tags.push("内置");
-                  tags.push(t.notifyChannel === "wechat" ? "微信推送" : t.notifyChannel === "qq" ? "QQ 推送" : "站内通知");
+                  tags.push(
+                    t.notifyChannel === "wechat" ? "微信推送" : t.notifyChannel === "qq" ? "QQ 推送" : "站内通知",
+                  );
                   if (t.enabled === false) tags.push("已停用");
                   return `${t.title}（${tags.join("·")}）`;
                 })
@@ -899,7 +982,11 @@ export function createTaskTools(deps: TaskToolsDeps): AppTool[] {
         enabled: { type: "boolean" },
         title: { type: "string" },
         instruction: { type: "string" },
-        notifyChannel: { type: "string", description: "通知渠道：inapp（默认）| wechat（微信）| qq（QQ）；绑定状态会在工具结果里回报，不要自行猜测绑没绑" },
+        notifyChannel: {
+          type: "string",
+          description:
+            "通知渠道：inapp（默认）| wechat（微信）| qq（QQ）；绑定状态会在工具结果里回报，不要自行猜测绑没绑",
+        },
         trigger: { type: "object", description: "与 create_task 同格式，整包替换" },
       },
     },
@@ -916,7 +1003,12 @@ export function createTaskTools(deps: TaskToolsDeps): AppTool[] {
         },
       },
       render: (_args, value) => {
-        const v = value as { title: string; enabled: boolean; wechatBind?: { state: string }; qqBind?: { state: string } };
+        const v = value as {
+          title: string;
+          enabled: boolean;
+          wechatBind?: { state: string };
+          qqBind?: { state: string };
+        };
         return [
           {
             type: "text",
@@ -926,7 +1018,14 @@ export function createTaskTools(deps: TaskToolsDeps): AppTool[] {
       },
     },
     async execute(args) {
-      const input = (args ?? {}) as { taskId?: string; enabled?: boolean; title?: string; instruction?: string; trigger?: TaskTrigger; notifyChannel?: string };
+      const input = (args ?? {}) as {
+        taskId?: string;
+        enabled?: boolean;
+        title?: string;
+        instruction?: string;
+        trigger?: TaskTrigger;
+        notifyChannel?: string;
+      };
       if (typeof input.taskId !== "string" || input.taskId === "") throw new Error("taskId 必填（query_tasks 拿）");
       const patch: Parameters<TaskStore["update"]>[2] = {};
       if (input.enabled !== undefined) patch.enabled = Boolean(input.enabled);
@@ -934,7 +1033,8 @@ export function createTaskTools(deps: TaskToolsDeps): AppTool[] {
       if (input.instruction !== undefined) patch.instruction = String(input.instruction);
       if (input.trigger !== undefined) patch.trigger = input.trigger as TaskTrigger;
       if (input.notifyChannel !== undefined) patch.notifyChannel = assertNotifyChannel(input.notifyChannel);
-      if (Object.keys(patch).length === 0) throw new Error("至少改一项：enabled / title / instruction / trigger / notifyChannel");
+      if (Object.keys(patch).length === 0)
+        throw new Error("至少改一项：enabled / title / instruction / trigger / notifyChannel");
       const task = await deps.store.update(deps.uid, input.taskId, patch);
       const wechatBind = task.notifyChannel === "wechat" ? bindResult("wechat") : undefined;
       const qqBind = task.notifyChannel === "qq" ? bindResult("qq") : undefined;
@@ -952,7 +1052,8 @@ export function createTaskTools(deps: TaskToolsDeps): AppTool[] {
   const deleteTask: AppTool = {
     name: "delete_task",
     domain: "task",
-    description: "删除定时任务：用户说「这个提醒不要了/别再叫我」时用。删前不必确认服务器，但拿不准用户意图时先问一句。",
+    description:
+      "删除定时任务：用户说「这个提醒不要了/别再叫我」时用。删前不必确认服务器，但拿不准用户意图时先问一句。",
     parameters: {
       type: "object",
       required: ["taskId"],

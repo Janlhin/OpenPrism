@@ -11,9 +11,10 @@ interface Captured {
   input?: Buffer;
 }
 
-function capturingRunner(
-  results: Array<{ code?: number; stdout?: string; stderr?: string } | Error>,
-): { runner: DockerRunner; calls: Captured[] } {
+function capturingRunner(results: Array<{ code?: number; stdout?: string; stderr?: string } | Error>): {
+  runner: DockerRunner;
+  calls: Captured[];
+} {
   const calls: Captured[] = [];
   let index = 0;
   const runner: DockerRunner = (cmd, args, opts) => {
@@ -67,7 +68,13 @@ describe("NodeDockerClient：CLI 参数拼装", () => {
   it("copyIn：exec -i + tar -x -C /home/skill，stdin 是含全部文件的真实 tar", async () => {
     const { runner, calls } = capturingRunner([{}]);
     const client = new NodeDockerClient(runner);
-    await client.copyIn("c1", new Map([["SKILL.md", Buffer.from("# 技能")], ["scripts/a.py", Buffer.from("print(1)")]]));
+    await client.copyIn(
+      "c1",
+      new Map([
+        ["SKILL.md", Buffer.from("# 技能")],
+        ["scripts/a.py", Buffer.from("print(1)")],
+      ]),
+    );
     const call = calls[0]!;
     expect(call.args).toEqual(["exec", "-i", "c1", "tar", "-x", "-C", "/home/skill"]);
     const files = await untarInput(call.input!);
