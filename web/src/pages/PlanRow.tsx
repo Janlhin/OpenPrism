@@ -1,5 +1,6 @@
+import { useState } from "react";
+import { api, type TodayPlanView } from "../api";
 import { CheckSolidIcon } from "../icons";
-import type { TodayPlanView } from "../api";
 
 /** 距今天还有几天：负数=过期，0=今天，正数=未来 */
 export function daysTo(due: string, today: string): number {
@@ -11,24 +12,24 @@ export function daysTo(due: string, today: string): number {
 /** 带截止日的，是"时间"这一类；没有截止日只有次数的，是"打卡"这一类。两者不进同一组。 */
 export const isTimed = (plan: TodayPlanView): boolean => plan.due !== undefined;
 
-/** 打卡那一类的节奏词，属于"多久一次"，跟截止日不是一回事。 */
-export const CADENCE: Record<string, string> = { day: "每天", week: "每周", month: "每月", year: "每年" };
+/** 习惯节奏词：属于"多久一次"，跟截止日不是一回事 */
+export const SCOPE_LABEL: Record<string, string> = { day: "每天", week: "每周", month: "每月", year: "每年" };
 
-/** 时间那一类的副标题：只有"什么时候"。 */
-export function dueLabel(plan: TodayPlanView, date: string): { text: string; tone: "error" | "accent" | "" } {
+export const toneClass = (tone: "error" | "accent" | "") => (tone === "error" ? "text-warm" : tone === "accent" ? "text-accent" : "text-ink3");
+
+/** 时间那一类的副标题：只有"什么时候" */
+export function dueLabel(plan: TodayPlanView, viewDate: string): { text: string; tone: "error" | "accent" | "" } {
   if (plan.due === undefined) return { text: "", tone: "" };
-  const d = daysTo(plan.due, date);
+  const d = daysTo(plan.due, viewDate);
   if (d < 0) return { text: `逾期 ${-d} 天`, tone: "error" };
   if (d === 0) return { text: "今天截止", tone: "accent" };
   if (d === 1) return { text: "明天", tone: "accent" };
   return { text: plan.due.slice(5), tone: "" };
 }
 
-export const toneClass = (tone: "error" | "accent" | "") => (tone === "error" ? "text-warm" : tone === "accent" ? "text-accent" : "text-ink3");
-
-/** 次数用圆点表示：几个点就是这一期几次，点满就是这一期完成。 */
+/** 次数用圆点表示：几个点就是这一期几次，点满就是这一期完成 */
 function Dots({ done, total }: { done: number; total: number }) {
-  if (total > 8) return <span className="num text-[13px] text-ink3">{done}/{total}</span>;
+  if (total > 8) return null;
   return (
     <span className="flex items-center gap-1">
       {Array.from({ length: total }, (_, i) => (
@@ -38,46 +39,240 @@ function Dots({ done, total }: { done: number; total: number }) {
   );
 }
 
-/** 统一的行：勾在左，标题一行，第二行只承载一种信息（时间或次数）。 */
-export function PlanRow({
-  plan,
-  date,
-  shown,
-  busy,
-  onToggle,
-}: {
-  plan: TodayPlanView;
-  date: string;
-  shown: boolean;
-  busy: boolean;
-  onToggle: () => void;
-}) {
-  const due = dueLabel(plan, date);
-  const total = plan.timesPerPeriod;
+const localYmd = (ts: number): string => {
+  const d = new Date(ts);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+};
+
+const field = "min-w-0 rounded-lg border border-line bg-surface px-2.5 py-1.5 text-sm text-ink outline-none focus:border-accent";
+
+/**
+ * 唯一的计划行：勾在左；第一行只有标题，第二行只承载一种信息（时间或次数），
+ * 行内操作（补卡/详情/编辑/跳过）压成第二行右侧的小字，不跟勾和时间抢位置。
+ */
+export function PlanRow({ plan, viewDate, onChanged }: { plan: TodayPlanView; viewDate: string; onChanged: () => void | Promise<void> }) {
+  const state = plan.state ?? (plan.done ? "done" : "todo");
+  const undoable = plan.done && (plan.doneSeqs ?? []).length > 0;
+  const [editing, setEditing] = useState(false);
+  const [titleDraft, setTitleDraft] = useState(plan.title);
+  const [dueDraft, setDueDraft] = useState(plan.due ?? "");
+  const [detailsDraft, setDetailsDraft] = useState(plan.details ?? "");
+  const [showDetails, setShowDetails] = useState(false);
+  const [backfilling, setBackfilling] = useState(false);
+  const [backfillDate, setBackfillDate] = useState("");
+  const [busy, setBusy] = useState(false);
+  // 打卡即显：先乐观翻转，等新数据落地再解锁——慢网下双击不会误发撤销/重复打卡
+  const [toggling, setToggling] = useState(false);
+  const [optimisticDone, setOptimisticDone] = useState<boolean | null>(null);
+  const done = optimisticDone ?? plan.done;
+  const canBackfill = plan.scope !== "deadline" && !done;
+  const habit = plan.timesPerPeriod !== undefined;
+  const due = dueLabel(plan, viewDate);
+
+  const skip = async () => {
+    if (plan.seq === undefined || !window.confirm(`跳过「${plan.title}」？= 作废这条计划（留痕可审计）。`)) return;
+    try {
+      await api.voidRecord(plan.seq);
+    } catch (e) {
+      window.alert(String((e as Error).message));
+    }
+    onChanged();
+  };
+
+  const save = async () => {
+    if (titleDraft.trim() === "") {
+      window.alert("标题不能为空");
+      return;
+    }
+    setBusy(true);
+    try {
+      // due 只对 deadline 型生效（周期/习惯计划没有截止日概念）——非 deadline 不带该键
+      const detailsChanged = detailsDraft.trim() !== (plan.details ?? "");
+      await api.updatePlan(plan.planId, {
+        title: titleDraft.trim(),
+        ...(plan.scope === "deadline" && dueDraft !== "" ? { due: dueDraft } : {}),
+        ...(detailsChanged ? { details: detailsDraft.trim() } : {}),
+      });
+      setEditing(false);
+    } catch (e) {
+      window.alert(String((e as Error).message));
+    } finally {
+      setBusy(false);
+    }
+    onChanged();
+  };
+
+  const backfill = async () => {
+    if (backfillDate === "") {
+      window.alert("先选补卡日期");
+      return;
+    }
+    setBusy(true);
+    try {
+      await api.checkin(plan.planId, true, backfillDate);
+      setBackfilling(false);
+      setBackfillDate("");
+    } catch (e) {
+      window.alert(String((e as Error).message));
+    } finally {
+      setBusy(false);
+    }
+    onChanged();
+  };
+
+  if (editing) {
+    return (
+      <div className="px-4 py-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <input className={`${field} min-w-40 flex-1`} value={titleDraft} onChange={(e) => setTitleDraft(e.target.value)} placeholder="标题" />
+          {plan.scope === "deadline" && (
+            <input className={field} type="date" value={dueDraft} onChange={(e) => setDueDraft(e.target.value)} title="修改截止日" aria-label="截止日" />
+          )}
+          <button className="rounded bg-accent2 px-3 py-1.5 text-xs font-semibold text-white transition hover:opacity-90 disabled:opacity-50" disabled={busy} onClick={() => void save()}>
+            保存
+          </button>
+          <button
+            className="text-xs text-ink3 transition hover:text-ink"
+            onClick={() => {
+              setEditing(false);
+              setTitleDraft(plan.title);
+              setDueDraft(plan.due ?? "");
+              setDetailsDraft(plan.details ?? "");
+            }}
+          >
+            取消
+          </button>
+        </div>
+        <textarea
+          className={`${field} mt-2 w-full resize-y text-[13px] leading-relaxed`}
+          rows={4}
+          maxLength={8000}
+          value={detailsDraft}
+          onChange={(e) => setDetailsDraft(e.target.value)}
+          placeholder="执行内容（可选，≤8000 字）：组数×次数 / 动作要点 / 步骤——AI 会按它指导执行。清空保存 = 删除"
+          aria-label="执行内容"
+        />
+      </div>
+    );
+  }
+  if (backfilling) {
+    return (
+      <div className="flex flex-wrap items-center gap-2 px-4 py-3">
+        <span className="text-sm text-ink2">补卡（{plan.title}）：</span>
+        <input className={field} type="date" value={backfillDate} max={viewDate} onChange={(e) => setBackfillDate(e.target.value)} />
+        <button className="rounded bg-accent2 px-3 py-1.5 text-xs font-semibold text-white transition hover:opacity-90 disabled:opacity-50" disabled={busy} onClick={() => void backfill()}>
+          记为当天已做
+        </button>
+        <button className="text-xs text-ink3 transition hover:text-ink" onClick={() => setBackfilling(false)}>
+          取消
+        </button>
+      </div>
+    );
+  }
+
+  const action = "shrink-0 rounded px-1.5 py-0.5 text-[10px] transition";
   return (
-    <div
-      className={`nt-row cursor-pointer items-center transition hover:bg-surface2/60 ${busy ? "opacity-60" : ""}`}
-      onClick={onToggle}
-      title={plan.done ? "点击撤销打卡（留痕可审计）" : "点击打卡"}
-    >
-      <span className={`nt-check shrink-0 ${shown ? "is-done" : ""}`}>{shown && <CheckSolidIcon className="h-3.5 w-3.5" />}</span>
-      <div className="min-w-0 flex-1">
-        <div className={`truncate text-[15px] ${shown ? "text-ink3 line-through" : "text-ink"}`}>{plan.title}</div>
-        {(due.text !== "" || total !== undefined) && (
+    <>
+      <div
+        className={`nt-row transition ${undoable || !done ? "cursor-pointer hover:bg-surface2/60" : "opacity-90"}`}
+        onClick={async () => {
+          if (toggling || (plan.done && !undoable)) return; // 请求在途的二击 = 在旧数据上误发撤销，直接忽略
+          setToggling(true);
+          try {
+            if (plan.done) {
+              setOptimisticDone(false);
+              for (const seq of plan.doneSeqs!) await api.voidRecord(seq);
+            } else if (habit && plan.scope !== "day" && plan.checkinTs !== undefined) {
+              // 按天计数的习惯今天已计入：第二击 = 撤销今天的卡（不新增一天）
+              const seqs = (plan.checkins ?? []).filter((c) => localYmd(c.at) === viewDate).map((c) => c.seq);
+              if (seqs.length === 0 || !window.confirm(`今天这一卡已经算进 ${plan.periodCount ?? 0}/${plan.timesPerPeriod} 了。撤销今天的打卡吗？`)) return;
+              for (const seq of seqs) await api.voidRecord(seq);
+            } else {
+              setOptimisticDone(true);
+              await api.checkin(plan.planId, true);
+            }
+            await onChanged();
+          } catch (e) {
+            window.alert(String((e as Error).message));
+            await onChanged(); // 撤销是逐条作废的循环，可能部分成功——失败也重拉一次对齐真相
+          } finally {
+            setOptimisticDone(null);
+            setToggling(false);
+          }
+        }}
+        title={done ? (undoable ? "点击撤销打卡（作废该打卡记录，历史留痕）" : "已完成") : "点击打卡（逾期项 = 现在补做）"}
+      >
+        <span className={`nt-check shrink-0 ${done ? "is-done" : ""}`}>{done && <CheckSolidIcon className="h-3.5 w-3.5" />}</span>
+        <div className="min-w-0 flex-1">
+          <div className={`truncate text-[15px] ${done ? "text-ink3 line-through" : "text-ink"}`}>{plan.title}</div>
+          {/* 第二行：左边只放"什么时候"或"做了几次"，右边才是行内操作 */}
           <div className="mt-0.5 flex items-center gap-2 text-[13px]">
-            {due.text !== "" && <span className={`num ${toneClass(due.tone)} ${shown ? "line-through opacity-70" : ""}`}>{due.text}</span>}
-            {total !== undefined && (
+            {due.text !== "" && <span className={`num ${toneClass(due.tone)} ${done ? "line-through opacity-70" : ""}`}>{due.text}</span>}
+            {habit && (
               <>
-                <Dots done={plan.periodCount ?? 0} total={total} />
+                <Dots done={plan.periodCount ?? 0} total={plan.timesPerPeriod ?? 0} />
                 <span className="num text-ink3">
-                  {plan.periodCount ?? 0}/{total}
+                  {plan.periodCount ?? 0}/{plan.timesPerPeriod}
                 </span>
-                {CADENCE[plan.scope] !== undefined && <span className="text-ink3">{CADENCE[plan.scope]}</span>}
+                {SCOPE_LABEL[plan.scope] !== undefined && <span className="text-ink3">{SCOPE_LABEL[plan.scope]}</span>}
               </>
             )}
+            {done && <span className="text-ink3">已完成</span>}
+            <span className="ml-auto flex items-center gap-1.5">
+              {canBackfill && (
+                <button
+                  className={`${action} text-ink3 hover:bg-surface2 hover:text-accent`}
+                  title="之前做了忘了打：选过去的日期补卡"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setBackfilling(true);
+                  }}
+                >
+                  补卡
+                </button>
+              )}
+              {plan.hasDetails && (
+                <button
+                  className={`${action} ${showDetails ? "text-accent" : "text-ink3 hover:bg-surface2 hover:text-accent"}`}
+                  title="展开执行内容（组数×次数 / 要点）"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setShowDetails((v) => !v);
+                  }}
+                >
+                  {showDetails ? "收起" : "详情"}
+                </button>
+              )}
+              <button
+                className={`${action} text-ink3 hover:bg-surface2 hover:text-ink`}
+                title="编辑标题/截止日/执行内容（planId 不变，历史打卡保留）"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setDetailsDraft(plan.details ?? ""); // 进编辑态重置草稿，别用挂载时的旧快照覆盖
+                  setEditing(true);
+                }}
+              >
+                编辑
+              </button>
+              {(state === "overdue" || (state === "upcoming" && plan.scope === "deadline")) && (
+                <button
+                  className={`${action} text-ink3 hover:bg-surface2 hover:text-warm`}
+                  title="这事不做了：作废该计划（留痕可审计）"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    void skip();
+                  }}
+                >
+                  跳过
+                </button>
+              )}
+            </span>
           </div>
-        )}
+        </div>
       </div>
-    </div>
+      {showDetails && plan.details !== undefined && (
+        <div className="whitespace-pre-wrap border-t border-line px-4 py-3 text-[13px] leading-relaxed text-ink2">{plan.details}</div>
+      )}
+    </>
   );
 }

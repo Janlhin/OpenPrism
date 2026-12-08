@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, type TodayPlanView, type TodayView } from "../api";
 import { PlanRow } from "./PlanRow";
-import { usePlanToggle } from "./planToggle";
 
 const pad = (n: number) => String(n).padStart(2, "0");
 const ymd = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
@@ -48,8 +47,6 @@ export function Calendar() {
   useEffect(() => {
     void load();
   }, [load]);
-
-  const { busy, optimistic, error, toggle } = usePlanToggle(load);
 
   if (view === null) {
     return <div className="mx-auto max-w-2xl px-4 py-16 text-center text-sm text-ink3">{loadError || "读取中…"}</div>;
@@ -139,20 +136,13 @@ export function Calendar() {
         ) : (
           <div className="nt-group">
             {selPlans.map((plan) => (
-              <PlanRow
-                key={plan.planId}
-                plan={plan}
-                date={view.date}
-                shown={optimistic[plan.planId] ?? plan.done}
-                busy={busy === plan.planId}
-                onToggle={() => void toggle(plan)}
-              />
+              <PlanRow key={plan.planId} plan={plan} viewDate={view.date} onChanged={load} />
             ))}
           </div>
         )}
       </section>
 
-      {(error !== "" || loadError !== "") && <div className="mt-3 text-xs text-warm">{error || loadError}</div>}
+      {loadError !== "" && <div className="mt-3 text-xs text-warm">{loadError}</div>}
       <p className="mt-2 text-xs text-ink3">日历只显示带截止日的计划；习惯没有日子，不在格子里出现。</p>
     </div>
   );
