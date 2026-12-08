@@ -176,7 +176,7 @@ function PlanRow({ plan, viewDate, onChanged }: { plan: TodayPlanView; viewDate:
   return (
     <>
     <div
-      className={`flex w-full items-center gap-3 rounded-xl border border-line bg-surface px-4 py-3 text-left transition ${
+      className={`nt-row transition ${
         undoable || !done ? "cursor-pointer hover:bg-surface2/60" : "opacity-90"
       }`}
       onClick={async () => {
@@ -215,19 +215,15 @@ function PlanRow({ plan, viewDate, onChanged }: { plan: TodayPlanView; viewDate:
             : "点击打卡（逾期项 = 现在补做）"
       }
     >
-      {done ? (
-        <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-accent2 text-white">
-          <CheckSolidIcon className="h-3.5 w-3.5" />
-        </span>
-      ) : (
-        <span className="h-5 w-5 shrink-0 rounded-full border-2 border-line" />
-      )}
+      <span className={`nt-check ${done ? "is-done" : ""}`}>
+        {done && <CheckSolidIcon className="h-3.5 w-3.5" />}
+      </span>
       <span className="min-w-0 flex-1">
         <span className={`block truncate text-[15px] ${done ? "text-ink3 line-through" : "text-ink"}`}>{plan.title}</span>
       </span>
-      {plan.due !== undefined && !done && <span className="num shrink-0 text-xs text-ink3">{plan.due.slice(5)}</span>}
-      {habit && <span className={`num shrink-0 text-xs ${done ? "text-accent" : "text-ink3"}`}>{progressText}</span>}
-      {(!habit || done) && <span className={`num shrink-0 text-xs ${stateCls}`}>{stateLabel}</span>}
+      {plan.due !== undefined && !done && <span className="num shrink-0 text-[13px] text-ink3">{plan.due.slice(5)}</span>}
+      {habit && <span className={`num shrink-0 text-[13px] ${done ? "text-accent" : "text-ink3"}`}>{progressText}</span>}
+      {(!habit || done) && <span className={`num shrink-0 text-[13px] ${stateCls}`}>{stateLabel}</span>}
       {canBackfill && (
         <button
           className="shrink-0 rounded px-1.5 py-0.5 text-[10px] text-ink3 transition hover:bg-accent/10 hover:text-accent"
@@ -740,9 +736,13 @@ export function Today() {
               {planTab === "done" ? "最近 30 天还没有完成的计划" : "这个范围没有计划"}
             </div>
           )}
-          {tabPlans.map((plan) => (
-            <PlanRow key={plan.planId} plan={plan} viewDate={view.date} onChanged={reload} />
-          ))}
+          {tabPlans.length > 0 && (
+            <div className="nt-group">
+              {tabPlans.map((plan) => (
+                <PlanRow key={plan.planId} plan={plan} viewDate={view.date} onChanged={reload} />
+              ))}
+            </div>
+          )}
         </div>
       </section>
 

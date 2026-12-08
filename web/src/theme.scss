@@ -79,3 +79,40 @@ body { font-variant-numeric: tabular-nums; }
 [data-theme="dark"] .icon-moon { display: none; }
 .icon-sun { display: none; }
 .icon-moon { display: block; }
+
+/* 任务行（2026-12-08，视觉对齐 NextTodo）：整组一张卡、行内发丝分隔、24px 圆勾。
+   只改长相，数据与交互不动。 */
+.nt-group { border-radius: 14px; background: var(--surface); overflow: hidden; }
+.nt-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 56px;
+  padding: 10px 16px;
+  background: transparent;
+  text-align: left;
+}
+.nt-row + .nt-row::before {
+  content: "";
+  position: absolute;
+  z-index: 3;
+  top: 0;
+  right: 0;
+  left: 52px;
+  height: 0.5px;
+  background: var(--line);
+}
+.nt-check {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 24px;
+  height: 24px;
+  border: 2px solid var(--ink-3);
+  border-radius: 50%;
+  color: transparent;
+  transition: background 0.2s, border-color 0.2s, color 0.15s;
+}
+.nt-check.is-done { background: var(--accent); border-color: var(--accent); color: #fff; }
