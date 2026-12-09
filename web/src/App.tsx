@@ -14,6 +14,7 @@ import { Agents, AgentEdit } from "./pages/Agents";
 import { Skills } from "./pages/Skills";
 import { Memory } from "./pages/Memory";
 import { Tasks } from "./pages/Tasks";
+import { Jobs } from "./pages/Jobs";
 import { Panels } from "./pages/Panels";
 import { Progress } from "./pages/Progress";
 import { IM } from "./pages/IM";
@@ -38,6 +39,7 @@ import {
   TaskIcon,
   TodayIcon,
   CalendarIcon,
+  ListIcon,
 } from "./icons";
 
 export type View =
@@ -49,6 +51,7 @@ export type View =
   | "agents"
   | "agent-edit"
   | "task"
+  | "jobs"
   | "skills"
   | "memory"
   | "model"
@@ -85,6 +88,8 @@ function viewTitleKey(view: View): MsgKey {
       return "nav.agents";
     case "task":
       return "nav.tasks";
+    case "jobs":
+      return "nav.jobs";
     case "skills":
       return "nav.skills";
     case "memory":
@@ -105,6 +110,7 @@ const MORE_VIEWS: View[] = [
   "agents",
   "agent-edit",
   "task",
+  "jobs",
   "skills",
   "memory",
   "model",
@@ -282,6 +288,7 @@ function SidebarContent({
 
         {navItem("calendar", t("nav.calendar"), CalendarIcon)}
         {navItem("task", t("nav.tasks"), TaskIcon, unread)}
+        {navItem("jobs", t("nav.jobs"), ListIcon)}
         <div className="mx-3 my-2 border-t border-line" />
         {navItem("progress", t("nav.progress"), ProgressIcon)}
         {navItem("category", t("nav.panels"), CategoryIcon)}
@@ -710,6 +717,7 @@ function Shell({
                 />
               )}
               {view === "task" && <Tasks unread={unread} onUnreadChange={setUnread} />}
+              {view === "jobs" && <Jobs />}
               {view === "skills" && <Skills />}
               {view === "memory" && <Memory />}
               {view === "model" && <Settings />}

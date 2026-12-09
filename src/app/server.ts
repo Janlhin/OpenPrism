@@ -120,6 +120,8 @@ export interface ServerDeps {
   rtc?: import("./rtc/engine").RtcEngine;
   /** 定时任务执行器存储（2026-12-09）：任务列表/确认产出；缺省 = 未装配（/api/jobs/* 404） */
   jobs?: import("./job-store").JobStore;
+  /** 定时任务执行体（2026-12-09）：界面「手动跑一次」；缺省 = /api/jobs/:id/run 404 */
+  jobRunner?: import("./job-runner").JobRunner;
   staticDir?: string;
 }
 
@@ -151,6 +153,15 @@ async function readRawBody(req: IncomingMessage, limit: number = BODY_LIMIT): Pr
     chunks.push(chunk as Buffer);
   }
   return Buffer.concat(chunks).toString("utf8");
+}
+
+/** 本地时区今天的 YYYY-MM-DD（手动跑一次的 run_date；不暴露时区给前端） */
+function todayLocal(): string {
+  const d = new Date();
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
 }
 
 async function readBody(req: IncomingMessage, limit: number = BODY_LIMIT): Promise<unknown> {
@@ -2133,6 +2144,28 @@ async function handle(
       const run = deps.jobs.confirmRun(uid, runId);
       if (!run) return sendError(res, 404, "run 不存在");
       return sendJson(res, 200, run);
+    }
+    // 开关任务：POST /api/jobs/:id/enable { enabled }
+    const enableMatch = /^\/api\/jobs\/([^/]+)\/enable$/.exec(path);
+    if (enableMatch && method === "POST") {
+      const [, jobId] = enableMatch;
+      const body = (await readBody(req)) as { enabled?: boolean };
+      const job = deps.jobs.getJob(uid, jobId!);
+      if (!job) return sendError(res, 404, "任务不存在");
+      deps.jobs.setEnabled(uid, jobId!, body.enabled === true);
+      return sendJson(res, 200, deps.jobs.getJob(uid, jobId!));
+    }
+    // 手动跑一次：POST /api/jobs/:id/run（不经 rtc 门闩，本地执行，不外发 IM）
+    const runMatch = /^\/api\/jobs\/([^/]+)\/run$/.exec(path);
+    if (runMatch && method === "POST") {
+      if (!deps.jobRunner) return sendError(res, 404, "定时任务执行体未装配");
+      const [, jobId] = runMatch;
+      const job = deps.jobs.getJob(uid, jobId!);
+      if (!job) return sendError(res, 404, "任务不存在");
+      const runDate = todayLocal();
+      const run = deps.jobs.beginRun(uid, job.jobId, runDate);
+      const finished = await deps.jobRunner.run({ uid, job, runDate, runId: run.runId });
+      return sendJson(res, 200, finished);
     }
   }
 

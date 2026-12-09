@@ -438,6 +438,7 @@ async function main(): Promise<void> {
     sync, // Git 同步（2026-12-08）：/api/sync/* 仓库配置与远端动作
     rtc, // RTC 内核（2026-12-09）：/api/rtc/* 只读总览与预演
     jobs: jobStore, // 定时任务执行器（2026-12-09）：/api/jobs/* 列表与确认
+    jobRunner, // 定时任务执行体（2026-12-09）：界面「手动跑一次」
     wechat, // 微信桥（2026-09-27）：IM 绑定路由
     im, // 通道注册表（2026-12-06）：/api/im/* 统一面
     qq, // QQ 通道（2026-12-06）：凭证与绑定码

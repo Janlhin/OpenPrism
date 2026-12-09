@@ -660,6 +660,47 @@ export interface NotificationLoose {
   readTs?: number;
 }
 
+// ── 定时简报任务（2026-12-09）：列表 / 开关 / 手动跑一次 ──
+/** 一条定时简报任务（与服务端 JobRecord 同形，camelCase） */
+export interface JobLoose {
+  jobId: string;
+  uid: string;
+  title: string;
+  enabled: boolean;
+  routineId: string | null;
+  promptTemplate: string;
+  toolAllowlist: string[];
+  outputDir: string;
+  requireReview: boolean;
+  createdTs: number;
+  updatedTs: number;
+}
+/** 一条任务运行记录（job_runs 视图） */
+export interface JobRunLoose {
+  runId: string;
+  jobId: string;
+  runDate: string;
+  startedTs: number;
+  finishedTs: number | null;
+  status: string;
+  errorCode: string | null;
+  outputPath: string | null;
+  model: string | null;
+  toolCalls: number;
+  tokens: number;
+}
+
+export const apiJ = {
+  listJobs: () => request<JobLoose[]>("/api/jobs"),
+  setEnabled: (id: string, enabled: boolean) =>
+    request<JobLoose>(`/api/jobs/${encodeURIComponent(id)}/enable`, {
+      method: "POST",
+      body: JSON.stringify({ enabled }),
+    }),
+  /** 手动跑一次（后端串行执行，返回收尾后的 run 记录） */
+  runJob: (id: string) => request<JobRunLoose>(`/api/jobs/${encodeURIComponent(id)}/run`, { method: "POST" }),
+};
+
 export const api3 = {
   listTasks: () => request<TaskLoose[]>("/api/tasks"),
   createTask: (input: {
