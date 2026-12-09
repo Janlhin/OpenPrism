@@ -114,6 +114,8 @@ async function main(): Promise<void> {
     randomUUID: () => nodeEnv.randomUUID(),
     dataRoot,
   });
+  // 站内通知库（RTC 投递面经 notify 回调注入本实例；先装配，供下方 RTC 内核复用）
+  const notifications = new NotificationStore({ db, now: () => Date.now() });
   // RTC 内核（2026-12-09）：rollover + plan 编排；shadow 模式不投递，开关读 meta.rtc_mode
   const rtc = new RtcEngine({
     db,
@@ -121,12 +123,14 @@ async function main(): Promise<void> {
     randomUUID: () => nodeEnv.randomUUID(),
     uids: () => [...users.values()].map((u) => u.uid),
     logger: (line) => process.stdout.write(`${line}\n`),
+    notify: async (uid, payload) => {
+      await notifications.push(uid, payload);
+    },
   });
   // 旧 L2/槽数据一次性迁移（幂等）；水位线初始化 = 现状（历史不重喂，见 Spec §6.4）
   migrateLegacyMemory(db, { now: () => Date.now(), randomUUID: () => nodeEnv.randomUUID() });
   // 遗留七表收尾删除（2026-10-01，schema v2）：必须在上面两个吸收迁移之后——老库先搬数据再删表
   dropLegacyTables(db);
-  const notifications = new NotificationStore({ db, now: () => Date.now() });
 
   // 向量召回服务（2026-09-18）：embedding 提供方 = memory_meta.embedding_provider_id 现读（改绑定即时生效）
   const embeddingFor = async (uid: string) => {
