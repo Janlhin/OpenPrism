@@ -521,7 +521,58 @@ CREATE TABLE IF NOT EXISTS rtc_events (
   payload_json TEXT,
   ts          INTEGER NOT NULL
 );
-CREATE INDEX IF NOT EXISTS idx_rtc_events_uid_ts ON rtc_events(uid, ts)
+CREATE INDEX IF NOT EXISTS idx_rtc_events_uid_ts ON rtc_events(uid, ts);
+
+-- 定时任务执行器（2026-12-09，spec scheduled-agent.md §3）：rtc 管何时、job 管何为，靠 job_id 关联。
+-- jobs 一行 = 一条定时干活的任务；job_sources 是它的订阅源列表（逐源记账，不塞进 JSON 列）；
+-- job_runs 是执行记录，UNIQUE(job_id, run_date) 硬口径：同日重跑覆盖同一行，不追加新行。
+CREATE TABLE IF NOT EXISTS jobs (
+  job_id          TEXT PRIMARY KEY,
+  uid             TEXT NOT NULL,
+  title           TEXT NOT NULL,
+  enabled         INTEGER NOT NULL DEFAULT 0,       -- 默认关；关着不参与 tick 触发
+  routine_id      TEXT,                          -- 挂的 rtc routine；空 = 纯手动 job
+  prompt_template TEXT NOT NULL DEFAULT '',
+  tool_allowlist  TEXT NOT NULL DEFAULT '[]',    -- JSON 字符串数组，只允许 §5 三个工具名
+  output_dir      TEXT NOT NULL,
+  require_review  INTEGER NOT NULL DEFAULT 1,   -- 默认要人确认
+  created_ts      INTEGER NOT NULL,
+  updated_ts      INTEGER NOT NULL,
+  CHECK (enabled IN (0,1)),
+  CHECK (require_review IN (0,1)),
+  CHECK (length(trim(title)) > 0),
+  CHECK (output_dir <> '')
+);
+CREATE INDEX IF NOT EXISTS idx_jobs_uid ON jobs(uid);
+
+CREATE TABLE IF NOT EXISTS job_sources (
+  source_id  TEXT PRIMARY KEY,
+  job_id     TEXT NOT NULL,
+  url        TEXT NOT NULL,
+  kind       TEXT NOT NULL DEFAULT 'auto' CHECK (kind IN ('rss','html','auto')),
+  enabled    INTEGER NOT NULL DEFAULT 1,
+  created_ts INTEGER NOT NULL,
+  CHECK (enabled IN (0,1)),
+  UNIQUE (job_id, url),
+  FOREIGN KEY (job_id) REFERENCES jobs(job_id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_job_sources_job ON job_sources(job_id);
+
+CREATE TABLE IF NOT EXISTS job_runs (
+  run_id      TEXT PRIMARY KEY,
+  job_id      TEXT NOT NULL,
+  run_date    TEXT NOT NULL,                    -- YYYY-MM-DD（按用户档案时区算），幂等键一半
+  started_ts  INTEGER NOT NULL,
+  finished_ts INTEGER,                          -- 结束时间；running 时为 NULL
+  status      TEXT NOT NULL CHECK (status IN ('running','ok','partial','failed','pending_review')),
+  error_code  TEXT,
+  output_path TEXT,
+  model       TEXT,
+  tool_calls  INTEGER NOT NULL DEFAULT 0,
+  tokens      INTEGER NOT NULL DEFAULT 0,
+  UNIQUE (job_id, run_date)
+);
+CREATE INDEX IF NOT EXISTS idx_job_runs_job ON job_runs(job_id, run_date)
 `;
 
 /** 存量库补列（CREATE TABLE IF NOT EXISTS 不会给已存在的表加列） */

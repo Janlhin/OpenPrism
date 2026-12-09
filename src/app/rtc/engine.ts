@@ -28,6 +28,8 @@ export interface RtcEngineDeps {
   logger?(line: string): void;
   /** 站内通知通道（装配层用既有 NotificationStore 注入；缺省时投递面只记账、不落通知行） */
   notify?(uid: string, payload: RtcNotifyPayload): Promise<void>;
+  /** tick 末尾（仅 on 档）调用的 job 触发钩子；装配层注入 job-trigger，engine 不 import job 模块（边界 §1） */
+  onTickEnd?(): Promise<void>;
 }
 
 export interface RtcTickResult {
@@ -118,6 +120,12 @@ export class RtcEngine {
       if (mode === "on") {
         await this.deliverWindow(uid);
       }
+    }
+
+    // 4. on 档投递完，末尾触发 job 执行体；shadow 档到此为止绝不干活，off 早已在开头 return。
+    //    engine 不判 job 该不该跑，只在 tick 末尾把钩子喊一声（边界 §1）。
+    if (mode === "on") {
+      await this.deps.onTickEnd?.();
     }
 
     return { mode, planned, skipped, rolled, notices };
