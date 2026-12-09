@@ -206,6 +206,12 @@ export class JobStore {
     return row ? toJob(row) : undefined;
   }
 
+  /** 按 job_id 直查（CLI 本地数据用，不经 uid 隔离；HTTP 路由仍走带 uid 的 getJob） */
+  findJobById(jobId: string): JobRecord | undefined {
+    const row = this.deps.db.prepare("SELECT * FROM jobs WHERE job_id = ?").get(jobId) as JobRow | undefined;
+    return row ? toJob(row) : undefined;
+  }
+
   listJobs(uid: string): JobRecord[] {
     const rows = this.deps.db
       .prepare("SELECT * FROM jobs WHERE uid = ? ORDER BY created_ts, job_id")
