@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { api, type TodayPlanView } from "../api";
+import { api, type PlanStatusLoose, type TodayPlanView } from "../api";
 import { CheckSolidIcon } from "../icons";
 
 /** 距今天还有几天：负数=过期，0=今天，正数=未来 */
@@ -9,8 +9,9 @@ export function daysTo(due: string, today: string): number {
   return Math.round((a - b) / 86_400_000);
 }
 
-/** 带截止日的，是"时间"这一类；没有截止日只有次数的，是"打卡"这一类。两者不进同一组。 */
-export const isTimed = (plan: TodayPlanView): boolean => plan.due !== undefined;
+/** 带截止日/计划日的，是"时间"这一类；没有时间只有次数的，是"打卡"这一类。两者不进同一组。 */
+export const isTimed = (plan: TodayPlanView): boolean =>
+  plan.due !== undefined || plan.dueDate !== undefined || plan.scheduledDate !== undefined;
 
 /** 习惯节奏词：属于"多久一次"，跟截止日不是一回事 */
 export const SCOPE_LABEL: Record<string, string> = { day: "每天", week: "每周", month: "每月", year: "每年" };
@@ -48,6 +49,219 @@ const localYmd = (ts: number): string => {
 const field =
   "min-w-0 rounded-lg border border-line bg-surface px-2.5 py-1.5 text-sm text-ink outline-none focus:border-accent";
 
+// ── 任务模型 v2 第 6 片 · 投影面分支 ─────────────────────────────────────
+// 账本折叠面（plansSource=ledger）走下面的旧 PlanRow，一行不动；投影面走 ProjectionPlanRow。
+// 投影行带 status 字段（四态 + 放弃），旧折叠行没有该字段——以此判别分支，不靠额外标记。
+
+const STATUS_OPTIONS: { value: PlanStatusLoose; label: string }[] = [
+  { value: "todo", label: "待办" },
+  { value: "in_progress", label: "进行中" },
+  { value: "testing", label: "测试中" },
+  { value: "done", label: "完成" },
+];
+
+/** 一对日期+时分：日期必填；时分填了但日期为空时置灰不可用（体验层兜底，后端再校验一次） */
+function TimePair({
+  label,
+  date,
+  time,
+  onDate,
+  onTime,
+}: {
+  label: string;
+  date: string;
+  time: string;
+  onDate: (v: string) => void;
+  onTime: (v: string) => void;
+}) {
+  return (
+    <label className="flex items-center gap-1.5 text-xs text-ink2">
+      <span className="w-8 shrink-0">{label}</span>
+      <input
+        className={field}
+        type="date"
+        value={date}
+        onChange={(e) => {
+          onDate(e.target.value);
+          // 日期清空时分一并清掉，避免留下"没日期的裸时间"
+          if (e.target.value === "") onTime("");
+        }}
+        aria-label={`${label}日期`}
+      />
+      <input
+        className={field}
+        type="time"
+        value={time}
+        disabled={date === ""}
+        onChange={(e) => onTime(e.target.value)}
+        aria-label={`${label}时分`}
+      />
+    </label>
+  );
+}
+
+/** 投影面副标题：截止优先，其次计划日、等待日；逾期用暖色标 */
+function projTimeLabel(plan: TodayPlanView, viewDate: string): { text: string; tone: "error" | "accent" | "" } {
+  const due = plan.dueDate ?? plan.due;
+  if (due !== undefined) {
+    const d = daysTo(due, viewDate);
+    const time = plan.dueTime !== undefined ? ` ${plan.dueTime}` : "";
+    if (d < 0) return { text: `逾期 ${-d} 天${time}`, tone: "error" };
+    if (d === 0) return { text: `今天截止${time}`, tone: "accent" };
+    if (d === 1) return { text: `明天${time}`, tone: "accent" };
+    return { text: `${due.slice(5)}${time}`, tone: "" };
+  }
+  if (plan.scheduledDate !== undefined) {
+    return {
+      text: `计划 ${plan.scheduledDate.slice(5)}${plan.scheduledTime ? ` ${plan.scheduledTime}` : ""}`,
+      tone: "",
+    };
+  }
+  if (plan.waitDate !== undefined) {
+    return { text: `等待 ${plan.waitDate.slice(5)}${plan.waitTime ? ` ${plan.waitTime}` : ""}`, tone: "" };
+  }
+  return { text: "", tone: "" };
+}
+
+function ProjectionPlanRow({
+  plan,
+  viewDate,
+  onChanged,
+}: {
+  plan: TodayPlanView;
+  viewDate: string;
+  onChanged: () => void | Promise<void>;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [timeEditing, setTimeEditing] = useState(false);
+  const [schedDate, setSchedDate] = useState(plan.scheduledDate ?? "");
+  const [schedTime, setSchedTime] = useState(plan.scheduledTime ?? "");
+  const [waitDate, setWaitDate] = useState(plan.waitDate ?? "");
+  const [waitTime, setWaitTime] = useState(plan.waitTime ?? "");
+  const [dueDateDraft, setDueDateDraft] = useState(plan.dueDate ?? plan.due ?? "");
+  const [dueTime, setDueTime] = useState(plan.dueTime ?? "");
+
+  const terminal = plan.status === "done" || plan.dropped === true;
+  const time = projTimeLabel(plan, viewDate);
+
+  const switchStatus = async (status: PlanStatusLoose) => {
+    if (busy || terminal) return;
+    setBusy(true);
+    try {
+      await api.setPlanStatus(plan.planId, { status });
+      await onChanged();
+    } catch (e) {
+      window.alert(String((e as Error).message));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const drop = async () => {
+    if (busy || terminal) return;
+    const reason = window.prompt("放弃这件事的原因（必填）");
+    if (reason === null) return;
+    if (reason.trim() === "") {
+      window.alert("放弃要写明原因");
+      return;
+    }
+    setBusy(true);
+    try {
+      await api.setPlanStatus(plan.planId, { dropped: true, dropReason: reason.trim() });
+      await onChanged();
+    } catch (e) {
+      window.alert(String((e as Error).message));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const saveTimes = async () => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      await api.updatePlanTimes(plan.planId, {
+        scheduled: { date: schedDate, ...(schedTime !== "" ? { time: schedTime } : {}) },
+        wait: { date: waitDate, ...(waitTime !== "" ? { time: waitTime } : {}) },
+        due: { date: dueDateDraft, ...(dueTime !== "" ? { time: dueTime } : {}) },
+      });
+      setTimeEditing(false);
+      await onChanged();
+    } catch (e) {
+      window.alert(String((e as Error).message));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const action = "shrink-0 rounded px-1.5 py-0.5 text-[10px] transition";
+
+  return (
+    <div className={`nt-row ${terminal ? "opacity-90" : "hover:bg-surface2/60"}`}>
+      <div className="min-w-0 flex-1">
+        <div className="flex items-center gap-2">
+          <div className={`truncate text-[15px] ${terminal ? "text-ink3 line-through" : "text-ink"}`}>{plan.title}</div>
+          {/* hard 前置未完成：仍留在列表，标一句等前置（不进「现在做」） */}
+          {plan.blocked === true && plan.blockedReason !== undefined && (
+            <span className="shrink-0 text-xs text-warm">{plan.blockedReason}</span>
+          )}
+        </div>
+        <div className="mt-0.5 flex items-center gap-2 text-[13px]">
+          {time.text !== "" && <span className={`num ${toneClass(time.tone)}`}>{time.text}</span>}
+          {plan.dropped === true && plan.dropReason !== undefined && (
+            <span className="text-ink3">已放弃：{plan.dropReason}</span>
+          )}
+        </div>
+        <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+          {STATUS_OPTIONS.map((o) => (
+            <button
+              key={o.value}
+              className={`${action} ${plan.status === o.value ? "bg-accent3 text-accent" : "text-ink3 hover:bg-surface2 hover:text-accent"}`}
+              disabled={busy || terminal}
+              onClick={() => void switchStatus(o.value)}
+            >
+              {o.label}
+            </button>
+          ))}
+          {plan.dropped !== true && (
+            <button
+              className={`${action} text-ink3 hover:bg-surface2 hover:text-warm`}
+              disabled={busy || terminal}
+              onClick={() => void drop()}
+            >
+              放弃
+            </button>
+          )}
+          <button
+            className={`${action} text-ink3 hover:bg-surface2 hover:text-ink`}
+            disabled={busy}
+            onClick={() => setTimeEditing((v) => !v)}
+          >
+            时间
+          </button>
+        </div>
+        {timeEditing && (
+          <div className="mt-2 flex flex-wrap items-center gap-2">
+            <TimePair label="计划" date={schedDate} time={schedTime} onDate={setSchedDate} onTime={setSchedTime} />
+            <TimePair label="等待" date={waitDate} time={waitTime} onDate={setWaitDate} onTime={setWaitTime} />
+            <TimePair label="截止" date={dueDateDraft} time={dueTime} onDate={setDueDateDraft} onTime={setDueTime} />
+            <button
+              className="rounded bg-accent2 px-2.5 py-1.5 text-xs font-semibold text-white transition hover:opacity-90 disabled:opacity-50"
+              disabled={busy}
+              onClick={() => void saveTimes()}
+            >
+              保存时间
+            </button>
+            <button className="text-xs text-ink3 transition hover:text-ink" onClick={() => setTimeEditing(false)}>
+              取消
+            </button>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
 /**
  * 唯一的计划行：勾在左；第一行只有标题，第二行只承载一种信息（时间或次数），
  * 行内操作（补卡/详情/编辑/跳过）压成第二行右侧的小字，不跟勾和时间抢位置。
@@ -81,6 +295,11 @@ export function PlanRow({
   const canBackfill = plan.scope !== "deadline" && !done;
   const habit = plan.timesPerPeriod !== undefined;
   const due = dueLabel(plan, viewDate);
+
+  // 投影面（带四态 status）走新行；账本折叠面无此字段，走下面旧渲染，保持原样
+  if (plan.status !== undefined) {
+    return <ProjectionPlanRow plan={plan} viewDate={viewDate} onChanged={onChanged} />;
+  }
 
   const skip = async () => {
     if (plan.seq === undefined || !window.confirm(`跳过「${plan.title}」？= 作废这条计划（留痕可审计）。`)) return;

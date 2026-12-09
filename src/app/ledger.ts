@@ -56,6 +56,23 @@ export interface PlanRecord extends LedgerEventBase {
   recurLunar?: boolean;
   recurLegal?: boolean;
   recurUntil?: string;
+  // ── 任务模型 v2 第 6 片：四态/放弃/三时间/优先级/分数索引。
+  // 本片状态切换与时间编辑走既有 kind='plan' 修订路径（追加新快照版本，同 planId seq 最大者胜），
+  // 未新增 kind='status' 事件类型；这些字段随 plan 修订版本落账，投影由 append 路径同事务派生，可全量重建。
+  status?: "todo" | "in_progress" | "testing" | "done";
+  dropped?: boolean;
+  dropReason?: string;
+  priority?: "critical" | "high" | "medium" | "low";
+  sortKey?: string;
+  startDate?: string;
+  startTime?: string;
+  scheduledDate?: string;
+  scheduledTime?: string;
+  waitDate?: string;
+  waitTime?: string;
+  dueDate?: string;
+  dueTime?: string;
+  tz?: string;
 }
 
 /** 打卡：认证"计划做了没"（引用 planId，不与流水混同） */
@@ -127,7 +144,7 @@ export function insertLedgerRecord(db: DatabaseSync, uid: string, record: Ledger
       break;
     case "plan":
       db.prepare(
-        "INSERT INTO ledger_entries (uid, seq, kind, ts, source, actor_conv, actor_agent, plan_id, title, scope, due, ndays, times_per_period, plan_goal_id, details, parent_id, recur_every, recur_unit, recur_mode, recur_base, recur_days, recur_monthdays, recur_lunar, recur_legal, recur_until) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO ledger_entries (uid, seq, kind, ts, source, actor_conv, actor_agent, plan_id, title, scope, due, ndays, times_per_period, plan_goal_id, details, parent_id, recur_every, recur_unit, recur_mode, recur_base, recur_days, recur_monthdays, recur_lunar, recur_legal, recur_until, plan_status, dropped, drop_reason, start_date, start_time, scheduled_date, scheduled_time, wait_date, wait_time, due_date, due_time, priority, sort_key, tz) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
       ).run(
         uid,
         record.seq,
@@ -154,6 +171,20 @@ export function insertLedgerRecord(db: DatabaseSync, uid: string, record: Ledger
         record.recurLunar ? 1 : 0,
         record.recurLegal ? 1 : 0,
         record.recurUntil ?? null,
+        record.status ?? null,
+        record.dropped ? 1 : 0,
+        record.dropReason ?? null,
+        record.startDate ?? null,
+        record.startTime ?? null,
+        record.scheduledDate ?? null,
+        record.scheduledTime ?? null,
+        record.waitDate ?? null,
+        record.waitTime ?? null,
+        record.dueDate ?? null,
+        record.dueTime ?? null,
+        record.priority ?? null,
+        record.sortKey ?? null,
+        record.tz ?? null,
       );
       break;
     case "checkin":
@@ -256,6 +287,20 @@ export type LedgerRow = {
   recur_lunar: number | null;
   recur_legal: number | null;
   recur_until: string | null;
+  plan_status: string | null;
+  dropped: number | null;
+  drop_reason: string | null;
+  start_date: string | null;
+  start_time: string | null;
+  scheduled_date: string | null;
+  scheduled_time: string | null;
+  wait_date: string | null;
+  wait_time: string | null;
+  due_date: string | null;
+  due_time: string | null;
+  priority: string | null;
+  sort_key: string | null;
+  tz: string | null;
 };
 
 /** 行 → 记录：与旧 JSON 透传同构（缺省键不出现，fold 层零感知） */
@@ -307,6 +352,20 @@ function rowToRecord(row: LedgerRow): LedgerRecord | null {
         ...(row.recur_lunar === 1 ? { recurLunar: true } : {}),
         ...(row.recur_legal === 1 ? { recurLegal: true } : {}),
         ...(row.recur_until !== null ? { recurUntil: row.recur_until } : {}),
+        ...(row.plan_status !== null ? { status: row.plan_status as PlanRecord["status"] } : {}),
+        ...(row.dropped === 1 ? { dropped: true } : {}),
+        ...(row.drop_reason !== null ? { dropReason: row.drop_reason } : {}),
+        ...(row.start_date !== null ? { startDate: row.start_date } : {}),
+        ...(row.start_time !== null ? { startTime: row.start_time } : {}),
+        ...(row.scheduled_date !== null ? { scheduledDate: row.scheduled_date } : {}),
+        ...(row.scheduled_time !== null ? { scheduledTime: row.scheduled_time } : {}),
+        ...(row.wait_date !== null ? { waitDate: row.wait_date } : {}),
+        ...(row.wait_time !== null ? { waitTime: row.wait_time } : {}),
+        ...(row.due_date !== null ? { dueDate: row.due_date } : {}),
+        ...(row.due_time !== null ? { dueTime: row.due_time } : {}),
+        ...(row.priority !== null ? { priority: row.priority as PlanRecord["priority"] } : {}),
+        ...(row.sort_key !== null ? { sortKey: row.sort_key } : {}),
+        ...(row.tz !== null ? { tz: row.tz } : {}),
       };
     case "goal":
       return {

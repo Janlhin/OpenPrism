@@ -798,6 +798,21 @@ export function openDb(dbPath: string): DatabaseSync {
   ensureColumn(db, "ledger_entries", "recur_lunar", "INTEGER");
   ensureColumn(db, "ledger_entries", "recur_legal", "INTEGER");
   ensureColumn(db, "ledger_entries", "recur_until", "TEXT");
+  // 任务模型 v2 第 6 片：plan 修订版本携带四态/放弃/三时间/优先级/分数索引（投影可由账本全量重建）
+  ensureColumn(db, "ledger_entries", "plan_status", "TEXT");
+  ensureColumn(db, "ledger_entries", "dropped", "INTEGER");
+  ensureColumn(db, "ledger_entries", "drop_reason", "TEXT");
+  ensureColumn(db, "ledger_entries", "start_date", "TEXT");
+  ensureColumn(db, "ledger_entries", "start_time", "TEXT");
+  ensureColumn(db, "ledger_entries", "scheduled_date", "TEXT");
+  ensureColumn(db, "ledger_entries", "scheduled_time", "TEXT");
+  ensureColumn(db, "ledger_entries", "wait_date", "TEXT");
+  ensureColumn(db, "ledger_entries", "wait_time", "TEXT");
+  ensureColumn(db, "ledger_entries", "due_date", "TEXT");
+  ensureColumn(db, "ledger_entries", "due_time", "TEXT");
+  ensureColumn(db, "ledger_entries", "priority", "TEXT");
+  ensureColumn(db, "ledger_entries", "sort_key", "TEXT");
+  ensureColumn(db, "ledger_entries", "tz", "TEXT");
   // 任务微信推送上下文锚（2026-09-30）：空 contextToken 凭空推送 iLink 可拒（ret=-2 prepare failed 实锤），
   // 存最近入站消息的 token 供主动推送复用
   ensureColumn(db, "wechat_binds", "last_context_token", "TEXT");

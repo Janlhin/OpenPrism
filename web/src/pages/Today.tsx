@@ -264,9 +264,13 @@ export function Today() {
     const d = new Date(ts);
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
   };
-  const todayPlans = view.plans.filter(
-    (p) => (p.state !== "upcoming" && p.state !== "done") || (p.doneAt !== undefined && ymd(p.doneAt) === view.date),
-  );
+  const projection = view.plans.some((p) => p.status !== undefined);
+  const todayPlans = projection
+    ? view.plans.filter((p) => p.dropped !== true)
+    : view.plans.filter(
+        (p) =>
+          (p.state !== "upcoming" && p.state !== "done") || (p.doneAt !== undefined && ymd(p.doneAt) === view.date),
+      );
   const doneCount = todayPlans.filter((p) => p.done).length;
 
   return (

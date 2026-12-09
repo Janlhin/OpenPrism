@@ -18,9 +18,10 @@ function bandsOf(plans: TodayPlanView[], date: string): Band[] {
   const later: TodayPlanView[] = [];
   for (const plan of plans) {
     const state = plan.state ?? "todo";
+    const due = plan.dueDate ?? plan.due;
     if (state === "overdue") overdue.push(plan);
-    else if (plan.due !== undefined && daysTo(plan.due, date) > 7) later.push(plan);
-    else if (state === "upcoming" && plan.due !== undefined) week.push(plan);
+    else if (due !== undefined && daysTo(due, date) > 7) later.push(plan);
+    else if (state === "upcoming" && due !== undefined) week.push(plan);
     else today.push(plan);
   }
   return [
@@ -76,15 +77,17 @@ export function FlowBoard({ view, reload }: { view: TodayView; reload: () => voi
     await reload();
   };
 
-  const live = view.plans.filter((p) => !p.done);
+  const live = view.plans.filter((p) => !p.done && p.dropped !== true);
   const timed = live.filter(isTimed);
   const habits = live.filter((p) => !isTimed(p));
   const done = view.plans.filter((p) => p.done);
+  const dropped = view.plans.filter((p) => p.dropped === true);
   const list = bandsOf(timed, view.date);
+  // 「现在做」跳过被 hard 前置拦截的条目：它仍在下面列表里可见，只是不抢这个位置
   const next = [
     ...(list.find((b) => b.key === "overdue")?.items ?? []),
     ...(list.find((b) => b.key === "today")?.items ?? []),
-  ][0];
+  ].find((p) => p.blocked !== true);
   const nextDue = next !== undefined ? dueLabel(next, view.date) : undefined;
   // 「现在做」那一张就是列表里的这一条，提到上面强调一次即可——两处都列会让人以为有两件事
   const bands =
@@ -94,12 +97,14 @@ export function FlowBoard({ view, reload }: { view: TodayView; reload: () => voi
           .map((band) => ({ ...band, items: band.items.filter((p) => p.planId !== next.planId) }))
           .filter((band) => band.items.length > 0);
 
-  // 现在做那一条只可能是 deadline 型（bandsOf 只喂 timed），直接打卡即可
+  // 现在做那一条只可能是 deadline 型（bandsOf 只喂 timed）：账本面打卡，投影面切完成态
   const finishNext = async (planId: string) => {
     if (pending !== null) return;
     setPending(planId);
     try {
-      await api.checkin(planId, true);
+      const plan = view.plans.find((p) => p.planId === planId);
+      if (plan?.status !== undefined) await api.setPlanStatus(planId, { status: "done" });
+      else await api.checkin(planId, true);
     } catch (e) {
       window.alert(String((e as Error).message));
     }
@@ -207,6 +212,13 @@ export function FlowBoard({ view, reload }: { view: TodayView; reload: () => voi
             <span className="text-ink3">{showDone ? "收起" : "展开"}</span>
           </button>
           {showDone && <div className="nt-group">{done.map(row)}</div>}
+        </section>
+      )}
+
+      {dropped.length > 0 && (
+        <section className="mb-5">
+          <div className="mb-2 px-1 text-[13px] font-semibold text-ink2">已放弃 {dropped.length}</div>
+          <div className="nt-group">{dropped.map(row)}</div>
         </section>
       )}
 

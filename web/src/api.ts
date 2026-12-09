@@ -63,7 +63,31 @@ export interface TodayPlanView {
   /** 执行内容（2026-10-17 计划执行内容存储与AI读取）：有标记可展开；HTTP 面带全文，AI 面只标记 */
   hasDetails?: boolean;
   details?: string;
+  // ── 投影面补充字段（任务模型 v2 第 6 片；ledger 分支恒缺省，前端按 plansSource 分支消费） ──
+  /** 四态：todo/in_progress/testing/done */
+  status?: PlanStatusLoose;
+  dropped?: boolean;
+  dropReason?: string;
+  startDate?: string;
+  startTime?: string;
+  scheduledDate?: string;
+  scheduledTime?: string;
+  waitDate?: string;
+  waitTime?: string;
+  dueDate?: string;
+  dueTime?: string;
+  tz?: string;
+  priority?: string;
+  sortKey?: string;
+  /** 被 hard 前置拦截：不进「现在做」，但留在列表里 */
+  blocked?: boolean;
+  blockers?: string[];
+  blockerTitles?: string[];
+  blockedReason?: string;
 }
+
+/** 四态（任务模型 v2 第 6 片；投影面字段，账本折叠面不出现） */
+export type PlanStatusLoose = "todo" | "in_progress" | "testing" | "done";
 
 export interface TodayFlowView {
   seq: number;
@@ -82,6 +106,8 @@ export interface TodayView {
   streakDays: number;
   /** 今日必做（确定性折叠：逾期 > 今日截止 > 覆盖今天的未完成；目标层级 2026-09-30 下线后无补位终端） */
   top3: TopItemLoose[];
+  /** 计划列表数据源：projection=plans 投影（第 6 片缺省）；ledger=旧账本折叠。缺省按 projection 兜底 */
+  plansSource?: "projection" | "ledger";
 }
 
 /** 今日必做条目（确定性折叠：逾期 > 今日截止 > 覆盖今天） */
@@ -302,6 +328,28 @@ export const api = {
     request<{ ok: boolean; planId: string; title: string }>(`/api/plans/${encodeURIComponent(planId)}`, {
       method: "PUT",
       body: JSON.stringify(patch),
+    }),
+
+  // ── 任务模型 v2 第 6 片：投影面状态切换 / 三时间编辑（账本追加修订版本，投影同事务刷新） ──
+  /** 切四态或放弃；放弃必须带原因。终态（完成/放弃）后端拒收回退 */
+  setPlanStatus: (planId: string, patch: { status?: PlanStatusLoose; dropped?: boolean; dropReason?: string }) =>
+    request<{ ok: boolean; planId: string }>(`/api/plans/${encodeURIComponent(planId)}/status`, {
+      method: "POST",
+      body: JSON.stringify(patch),
+    }),
+  /** 三时间编辑：日期必填、时分可选；不传的一对保留，日期空串清空。时区由后端按档案默认，不入参 */
+  updatePlanTimes: (
+    planId: string,
+    times: {
+      start?: { date?: string; time?: string };
+      scheduled?: { date?: string; time?: string };
+      wait?: { date?: string; time?: string };
+      due?: { date?: string; time?: string };
+    },
+  ) =>
+    request<{ ok: boolean; planId: string }>(`/api/plans/${encodeURIComponent(planId)}/times`, {
+      method: "PUT",
+      body: JSON.stringify(times),
     }),
 };
 

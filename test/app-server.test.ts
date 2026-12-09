@@ -26,6 +26,7 @@ import { open } from "../src/app/secretbox";
 import { WechatBridge } from "../src/app/wechat-bridge";
 import { createMockLlmAdapter, type LlmAdapter } from "../src/harness/index";
 import { testDb } from "./helpers-db";
+import { setPlansSource } from "../src/app/plan-source";
 import { sleep } from "./helpers";
 import { createHash } from "node:crypto";
 
@@ -59,6 +60,9 @@ const wechatFetch = async (
   };
 };
 const db = testDb();
+// 既有 HTTP 用例断言账本折叠面字段（state/periodCount/checkins 等），钉死 ledger 源；
+// 投影面读口子由 plan-read.test.ts 按服务层覆盖。
+setPlansSource(db, "ledger");
 const users = new Map<string, UserRecord>();
 const ledgers = new Map<string, Promise<Ledger>>();
 const ledgerFor = (uid: string): Promise<Ledger> => {

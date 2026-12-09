@@ -28,6 +28,9 @@ import type { Ledger } from "./ledger";
 import { categoryView, listCategories, progressView, todayView } from "./fold";
 import { mergePlanUpdate, parseAt, PLAN_DETAILS_MAX_CHARS } from "./plans";
 import type { PlanRecord } from "./ledger";
+import { plansSource } from "./plan-source";
+import { listProjectionPlans } from "./plan-read";
+import { setPlanStatus, updatePlanTimes } from "./plan-write";
 import { buildExportJson, buildExportMarkdown, type ExportConversation } from "./export";
 import { ModelNotConfiguredError, ModelNotMultimodalError, type ConversationStore } from "./conversations";
 import { parseAttachments } from "./attachments";
@@ -1551,7 +1554,18 @@ async function handle(
     const tz = Number(url.searchParams.get("tz") ?? "0") || 0;
     const ledger = await deps.ledgerFor(uid);
     // includePlanDetails（2026-10-17）：HTTP 面带执行内容全文供前端展开；模型面（query_ledger what=today）只带 hasDetails 标记
-    return sendJson(res, 200, todayView(ledger.readAll(), deps.env.now(), tz, { includePlanDetails: true }));
+    const view = todayView(ledger.readAll(), deps.env.now(), tz, { includePlanDetails: true });
+    // 第 6 片：计划列表数据源按 meta 开关分支——projection 读 plans 投影（四态/三时间/优先级/排序），
+    // ledger 走旧账本 scope 折叠（fold.ts，旧路径保留不删）。流水/统计/连续打卡/Top3 仍由账本折叠给出。
+    const source = plansSource(deps.db);
+    if (source === "projection") {
+      // 投影视图与旧折叠视图字段集不同；前端按 plansSource 分支消费，这里做一次类型隔离
+      view.plans = listProjectionPlans(
+        { db: deps.db, now: deps.env.now, today: view.date },
+        uid,
+      ) as unknown as typeof view.plans;
+    }
+    return sendJson(res, 200, { ...view, plansSource: source });
   }
 
   if (method === "POST" && path === "/api/flows") {
@@ -1702,6 +1716,51 @@ async function handle(
       return sendJson(res, 200, { ok: true, planId, title: merged.title });
     } catch (error) {
       return sendError(res, 400, String((error as Error).message));
+    }
+  }
+
+  // 状态切换（第 6 片）：四态 todo/in_progress/testing/done + 放弃（dropped=1 带原因）。
+  // 走 plan-write 服务：账本追加新 plan 修订版本 + void 旧版本，投影由 append 事务同事务刷新，不绕过账本。
+  const planStatusMatch = /^\/api\/plans\/([^/]+)\/status$/.exec(path);
+  if (planStatusMatch && method === "POST") {
+    const planId = decodeURIComponent(planStatusMatch[1]!);
+    const body = (await readBody(req)) as {
+      status?: string;
+      dropped?: boolean;
+      dropReason?: string;
+    };
+    const status = body.status === undefined ? undefined : (body.status as "todo" | "in_progress" | "testing" | "done");
+    try {
+      await setPlanStatus(
+        { db: deps.db, now: deps.env.now, randomUUID, ledgerFor: deps.ledgerFor },
+        { uid, planId, status, dropped: body.dropped, dropReason: body.dropReason },
+      );
+      return sendJson(res, 200, { ok: true, planId });
+    } catch (error) {
+      const msg = String((error as Error).message);
+      return sendError(res, msg.includes("不存在") ? 404 : 400, msg);
+    }
+  }
+
+  // 三时间编辑（第 6 片）：计划/等待/截止（开始随基线保留）；日期必填、时分可选，tz 取用户档案默认，界面不暴露时区。
+  const planTimesMatch = /^\/api\/plans\/([^/]+)\/times$/.exec(path);
+  if (planTimesMatch && method === "PUT") {
+    const planId = decodeURIComponent(planTimesMatch[1]!);
+    const body = (await readBody(req)) as {
+      start?: { date?: string; time?: string };
+      scheduled?: { date?: string; time?: string };
+      wait?: { date?: string; time?: string };
+      due?: { date?: string; time?: string };
+    };
+    try {
+      await updatePlanTimes(
+        { db: deps.db, now: deps.env.now, randomUUID, ledgerFor: deps.ledgerFor },
+        { uid, planId, times: body },
+      );
+      return sendJson(res, 200, { ok: true, planId });
+    } catch (error) {
+      const msg = String((error as Error).message);
+      return sendError(res, msg.includes("不存在") ? 404 : 400, msg);
     }
   }
 
