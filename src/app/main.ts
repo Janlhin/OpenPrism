@@ -35,6 +35,8 @@ import { WidgetStore } from "./widgets";
 import { GitSync } from "./gitsync";
 import { RtcEngine } from "./rtc/engine";
 import { JobTrigger } from "./job-trigger";
+import { JobStore } from "./job-store";
+import { JobRunner } from "./job-runner";
 import { createAppServer } from "./server";
 import { createOpenAICompatAdapter, type LlmAdapter } from "../harness/index";
 import { gatewayExtraHeaders, timeoutSignal, MODEL_TEST_TIMEOUT_MS } from "./provider-gateways";
@@ -99,6 +101,12 @@ async function main(): Promise<void> {
       return adapter.complete(request, options);
     },
   });
+  // 定时任务执行体的模型接入：读用户全局 BYOK 配置；未配置返回 null（runner 归 model_failed）
+  const jobAdapterFor = async (uid: string) => {
+    const config = await modelConfigFor(uid, null);
+    if (!config) return null;
+    return { adapter: adapterFactory(uid, null, config), model: config.model };
+  };
 
   const agents = new AgentStore({ db, now: () => Date.now(), randomUUID: () => nodeEnv.randomUUID() });
   const skills = new SkillStore({ db, now: () => Date.now(), randomUUID: () => nodeEnv.randomUUID() });
@@ -117,8 +125,17 @@ async function main(): Promise<void> {
   });
   // 站内通知库（RTC 投递面经 notify 回调注入本实例；先装配，供下方 RTC 内核复用）
   const notifications = new NotificationStore({ db, now: () => Date.now() });
-  // 定时任务执行器（2026-12-09，spec §1）：rtc 到点喊一声之后由它串行干活；本片只落门闩与 run 行，
-  // 抓取/解析/模型/落地在后续片补齐。onTickEnd 仅在 on 档被 engine 调用，shadow 档不触发。
+  // 定时任务执行器（2026-12-09，spec §1）：rtc 到点喊一声之后由它串行干活；门闩在 job-trigger，
+  // 抓取/解析/模型/落地在 job-runner。onTickEnd 仅在 on 档被 engine 调用，shadow 档不触发。
+  const jobStore = new JobStore({ db, now: () => Date.now(), randomUUID: () => nodeEnv.randomUUID() });
+  const jobRunner = new JobRunner({
+    db,
+    now: () => Date.now(),
+    randomUUID: () => nodeEnv.randomUUID(),
+    env: nodeEnv,
+    adapterFor: jobAdapterFor,
+    notifications,
+  });
   const jobTrigger = new JobTrigger({
     db,
     now: () => Date.now(),
@@ -136,7 +153,9 @@ async function main(): Promise<void> {
       await notifications.push(uid, payload);
     },
     onTickEnd: async () => {
-      await jobTrigger.runOnce();
+      await jobTrigger.runOnce(async (ctx) => {
+        await jobRunner.run(ctx);
+      });
     },
   });
   // 旧 L2/槽数据一次性迁移（幂等）；水位线初始化 = 现状（历史不重喂，见 Spec §6.4）
@@ -418,6 +437,7 @@ async function main(): Promise<void> {
     widgets,
     sync, // Git 同步（2026-12-08）：/api/sync/* 仓库配置与远端动作
     rtc, // RTC 内核（2026-12-09）：/api/rtc/* 只读总览与预演
+    jobs: jobStore, // 定时任务执行器（2026-12-09）：/api/jobs/* 列表与确认
     wechat, // 微信桥（2026-09-27）：IM 绑定路由
     im, // 通道注册表（2026-12-06）：/api/im/* 统一面
     qq, // QQ 通道（2026-12-06）：凭证与绑定码

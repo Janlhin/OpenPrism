@@ -118,6 +118,8 @@ export interface ServerDeps {
   sync?: import("./gitsync").GitSync;
   /** RTC 内核（2026-12-09）：只读总览/预演；缺省 = 未装配（/api/rtc/* 404） */
   rtc?: import("./rtc/engine").RtcEngine;
+  /** 定时任务执行器存储（2026-12-09）：任务列表/确认产出；缺省 = 未装配（/api/jobs/* 404） */
+  jobs?: import("./job-store").JobStore;
   staticDir?: string;
 }
 
@@ -2114,6 +2116,23 @@ async function handle(
     if (method === "GET" && path === "/api/rtc/simulate") {
       const date = url.searchParams.get("date") ?? undefined;
       return sendJson(res, 200, deps.rtc.simulate(uid, date));
+    }
+  }
+
+  if (path === "/api/jobs" && method === "GET") {
+    if (!deps.jobs) return sendError(res, 404, "定时任务未装配");
+    return sendJson(res, 200, deps.jobs.listJobs(uid));
+  }
+
+  if (path.startsWith("/api/jobs/")) {
+    if (!deps.jobs) return sendError(res, 404, "定时任务未装配");
+    // 确认待确认产出：POST /api/jobs/:id/runs/:runId/confirm
+    const confirmMatch = /^\/api\/jobs\/([^/]+)\/runs\/([^/]+)\/confirm$/.exec(path);
+    if (confirmMatch && method === "POST") {
+      const [, , runId] = confirmMatch;
+      const run = deps.jobs.confirmRun(uid, runId);
+      if (!run) return sendError(res, 404, "run 不存在");
+      return sendJson(res, 200, run);
     }
   }
 

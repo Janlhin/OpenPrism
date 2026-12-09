@@ -294,4 +294,70 @@ export class JobStore {
       .get(uid, jobId) as { n: number };
     return row.n;
   }
+
+  /** 查某条 run（按 runId，经 jobs 表隔离用户） */
+  getRun(uid: string, runId: string): JobRunRecord | undefined {
+    const row = this.deps.db
+      .prepare(
+        `SELECT r.* FROM job_runs r JOIN jobs j ON j.job_id = r.job_id
+          WHERE j.uid = ? AND r.run_id = ?`,
+      )
+      .get(uid, runId) as unknown as RunRow | undefined;
+    return row ? toRun(row) : undefined;
+  }
+
+  listRuns(uid: string, jobId: string): JobRunRecord[] {
+    const rows = this.deps.db
+      .prepare(
+        `SELECT r.* FROM job_runs r JOIN jobs j ON j.job_id = r.job_id
+          WHERE j.uid = ? AND r.job_id = ? ORDER BY r.run_date DESC`,
+      )
+      .all(uid, jobId) as unknown as RunRow[];
+    return rows.map(toRun);
+  }
+
+  /** 收尾一条 run：落终态/错误码/产出路径/模型/工具次数/令牌；running 行原地更新 */
+  finishRun(
+    uid: string,
+    jobId: string,
+    runDate: string,
+    patch: {
+      status: JobRunStatus;
+      errorCode?: string | null;
+      outputPath?: string | null;
+      model?: string | null;
+      toolCalls: number;
+      tokens: number;
+    },
+  ): JobRunRecord {
+    const existing = this.findRun(uid, jobId, runDate);
+    if (!existing) throw new Error("run 不存在");
+    this.deps.db
+      .prepare(
+        `UPDATE job_runs SET finished_ts = ?, status = ?, error_code = ?, output_path = ?, model = ?,
+               tool_calls = ?, tokens = ? WHERE run_id = ?`,
+      )
+      .run(
+        this.deps.now(),
+        patch.status,
+        patch.errorCode ?? null,
+        patch.outputPath ?? null,
+        patch.model ?? null,
+        patch.toolCalls,
+        patch.tokens,
+        existing.runId,
+      );
+    return this.findRun(uid, jobId, runDate)!;
+  }
+
+  /** 确认待确认产出：pending_review → ok；非待确认状态抛错（不可重复确认） */
+  confirmRun(uid: string, runId: string): JobRunRecord | undefined {
+    const existing = this.getRun(uid, runId);
+    if (!existing) return undefined;
+    if (existing.status !== "pending_review") throw new Error("只有待确认的产出可确认");
+    this.deps.db
+      .prepare("UPDATE job_runs SET status = 'ok', finished_ts = ? WHERE run_id = ?")
+      .run(this.deps.now(), runId);
+    return this.getRun(uid, runId)!;
+  }
 }
