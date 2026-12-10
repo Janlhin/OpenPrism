@@ -6,6 +6,7 @@ import { existsSync, mkdirSync, readdirSync, unlinkSync, writeFileSync } from "n
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { renderAdocTree, STATUS_DIRS, type AdocPlan, type PlanStatus } from "./plan-adoc";
+import { parseSortKey } from "./plan-sort";
 
 /** plans 冻结列（第 1 片建表；本片按这套字段读，不自己建表）。 */
 interface PlanRow {
@@ -39,8 +40,9 @@ function tableExists(db: DatabaseSync, name: string): boolean {
   return row !== undefined && row !== null;
 }
 
-/** 行 → 导出对象；空字段整段省略，不写空属性行。 */
+/** 行 → 导出对象；空字段整段省略，不写空属性行；脏排序键按无分数索引处理，不带上脏值。 */
 function toAdocPlan(row: PlanRow, dependsOn: string[]): AdocPlan {
+  const sortKey = parseSortKey(row.sort_key);
   return {
     planId: row.plan_id,
     title: row.title,
@@ -54,7 +56,7 @@ function toAdocPlan(row: PlanRow, dependsOn: string[]): AdocPlan {
     ...(row.start_date ? { startDate: row.start_date, ...(row.start_time ? { startTime: row.start_time } : {}) } : {}),
     tz: row.tz ?? "",
     ...(row.priority ? { priority: row.priority } : {}),
-    ...(row.sort_key ? { sortKey: row.sort_key } : {}),
+    ...(sortKey !== null ? { sortKey } : {}),
     ...(row.parent_id ? { parentId: row.parent_id } : {}),
     ...(row.details ? { details: row.details } : {}),
     dependsOn,

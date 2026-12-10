@@ -1,6 +1,6 @@
 // 定时任务执行器 · 第 5 片：CLI 手动触发 `openprism job run <任务ID>`。
-// 走与服务端同一套 JobRunner/JobStore；不在这里接真实模型（未配置 BYOK 归 model_failed），
-// 只断言命令能把一轮执行跑起来、落一条 run 行，退出码透传。
+// 走与服务端同一套 JobRunner/JobStore；未配置 BYOK 的归因由执行器层用例覆盖。
+// 退出码口径：run 终态 failed 归非零，ok / partial 归 0；任务不存在 / 缺参数仍非零。
 
 import { spawnSync } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -10,6 +10,7 @@ import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { openDb } from "../src/app/db";
 import { JobStore } from "../src/app/job-store";
+import { exitCodeForStatus } from "../src/app/cli";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -18,6 +19,15 @@ function seedUser(db: ReturnType<typeof openDb>): void {
     "INSERT INTO users (uid, username, salt, pwd_hash, created_ts, emoji, color, tz_offset_minutes, builtins_seeded) VALUES (?, 'u1', 's', 'h', ?, '🐱', '#123456', 480, 1)",
   ).run("u1", 1000);
 }
+
+describe("CLI：退出码口径（终态映射）", () => {
+  it("failed 非零；ok / partial / pending_review 归 0", () => {
+    expect(exitCodeForStatus("failed")).not.toBe(0);
+    expect(exitCodeForStatus("ok")).toBe(0);
+    expect(exitCodeForStatus("partial")).toBe(0);
+    expect(exitCodeForStatus("pending_review")).toBe(0);
+  });
+});
 
 describe("CLI：openprism job run", () => {
   let cliDir: string;
@@ -48,9 +58,9 @@ describe("CLI：openprism job run", () => {
       windowsHide: true,
     });
 
-  it("手动跑一次：退出码 0，落一条当日 run 行（未配模型归 model_failed）", () => {
+  it("无订阅源：零条目归 no_items，终态 failed → 非零退出码，落一条当日 run 行", () => {
     const res = runCli(["job", "run", jobId]);
-    expect(res.status, res.stderr ?? res.stdout).toBe(0);
+    expect(res.status, res.stderr ?? res.stdout).not.toBe(0);
     expect(res.stdout).toContain("执行完成");
     expect(res.stdout).toContain("手动早报");
 
@@ -62,7 +72,7 @@ describe("CLI：openprism job run", () => {
     db.close();
     expect(row).toBeDefined();
     expect(row.status).toBe("failed");
-    expect(row.error_code).toBe("model_failed");
+    expect(row.error_code).toBe("no_items");
   });
 
   it("任务不存在：非零退出码 + 中文报错", () => {
