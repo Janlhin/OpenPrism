@@ -1,5 +1,5 @@
 // 任务模型 v2 第 3 片 · A4 重复三字段组校验与推进（docs/design/task-model.md §4/§11 A4）。
-// 纯函数用例：校验错误聚合 + nextOccurrence 三模式日历算术；lunar/legal 抛未实现。
+// 纯函数用例：校验错误聚合 + nextOccurrence 三模式日历算术；lunar 走内置历表，legal 抛未实现。
 
 import { describe, expect, it } from "vitest";
 import { nextOccurrence, validateRecur, type RecurSpec } from "../src/app/plan-recur";
@@ -88,11 +88,16 @@ describe("A4-4 农历 / 法定工作日", () => {
     expect(codes(validateRecur(spec, okCtx))).toContain("recur_legal_unit");
   });
 
-  it("组合合法的 lunar/legal 仍被 recur_calendar_unsupported 拒收（本片不接日历）", () => {
+  it("组合合法的 lunar 通过校验；legal 仍被 recur_legal_unsupported 拒收", () => {
     const lunar = base({ lunar: true, unit: "month", monthdays: 1 });
-    expect(codes(validateRecur(lunar, okCtx))).toContain("recur_calendar_unsupported");
+    expect(codes(validateRecur(lunar, okCtx))).toEqual([]);
     const legal = base({ legal: true, unit: "week", days: 31 });
-    expect(codes(validateRecur(legal, okCtx))).toContain("recur_calendar_unsupported");
+    expect(codes(validateRecur(legal, okCtx))).toContain("recur_legal_unsupported");
+  });
+
+  it("农历日掩码带第 31 位 → recur_lunar_day", () => {
+    const spec = base({ lunar: true, unit: "month", monthdays: 1 << 30 });
+    expect(codes(validateRecur(spec, okCtx))).toContain("recur_lunar_day");
   });
 });
 
@@ -129,10 +134,10 @@ describe("A4-6 nextOccurrence 三模式", () => {
     expect(nextOccurrence(spec, "2026-12-09", "2026-12-09")).toBe("2026-12-12");
   });
 
-  it("lunar / legal 推进抛未实现，不静默算日期", () => {
-    const lunar = base({ lunar: true, unit: "month", monthdays: 1 });
-    expect(() => nextOccurrence(lunar, "2026-12-09", "2026-12-09")).toThrow(/未实现/);
+  it("legal 推进抛未实现；农历走内置历表推进", () => {
     const legal = base({ legal: true, unit: "week", days: 31 });
     expect(() => nextOccurrence(legal, "2026-12-09", "2026-12-09")).toThrow(/未实现/);
+    const lunar = base({ lunar: true, unit: "month", monthdays: 1 });
+    expect(nextOccurrence(lunar, "2025-01-29", "2025-01-29")).toBe("2025-02-28");
   });
 });

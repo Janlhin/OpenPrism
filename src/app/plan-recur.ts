@@ -1,7 +1,9 @@
 // 重复三字段组：校验与下一期日期推进（任务模型 v2 第 3 片，docs/design/task-model.md §4）。
 // 纪律：纯函数——不读库、不读时钟（today 由入参给）、不改入参；多条错误一次返回，不抛栈。
 // 日历算术只用 YYYY-MM-DD 字符串 + Date.UTC，不引第三方库。
-// 农历 / 法定节假日本片不接日历数据：写入侧校验直接拒收，推进函数遇到这两个开关明确抛未实现。
+// 农历走内置历表推进（plan-lunar.ts）；法定节假日仍拒收（年度公告未逐年维护）。
+
+import { nextLunarOccurrence } from "./plan-lunar";
 
 export type RecurUnit = "day" | "week" | "month";
 export type RecurMode = "fixed" | "catchup" | "after_done";
@@ -155,30 +157,33 @@ export function validateRecur(
     }
   }
 
-  // 农历：unit=month 且 monthdays 非空；法定工作日：unit=week 且 days 是周一~周五掩码
+  // 农历：unit=month 且 monthdays 非空，农历日掩码只占初一到三十（1..30 位）；
+  // 法定工作日：unit=week 且 days 是周一~周五掩码。
   if (spec.lunar === true) {
     if (spec.unit !== "month") {
-      errors.push({ code: "recur_lunar_unit", message: "lunar=1 只支持 unit=month" });
+      errors.push({ code: "recur_lunar_unit", message: "农历重复只支持 recur_unit=month" });
     }
     if (spec.monthdays === undefined) {
-      errors.push({ code: "recur_lunar_monthdays", message: "lunar=1 需要 recur_monthdays" });
+      errors.push({
+        code: "recur_lunar_monthdays",
+        message: "农历重复需要 recur_monthdays（农历日掩码，1=初一 … 30=三十）",
+      });
+    } else if (spec.monthdays & ~((1 << 30) - 1)) {
+      errors.push({ code: "recur_lunar_day", message: "农历日只能是初一到三十（1..30 位掩码）" });
     }
   }
   if (spec.legal === true) {
     if (spec.unit !== "week") {
-      errors.push({ code: "recur_legal_unit", message: "legal=1 只支持 unit=week" });
+      errors.push({ code: "recur_legal_unit", message: "法定工作日重复只支持 recur_unit=week" });
     }
     const weekdayMask = spec.days ?? 0;
     if (spec.unit !== "week" || !(weekdayMask & 31) || weekdayMask & 96) {
-      errors.push({ code: "recur_legal_days", message: "legal=1 的 recur_days 只能是周一~周五掩码（1..31）" });
+      errors.push({ code: "recur_legal_days", message: "法定工作日重复的 recur_days 只能是周一~周五掩码（1..31）" });
     }
-  }
-
-  // 本片不接农历 / 法定日历：就算组合合法也写入侧拒收，不许静默算错日期
-  if (spec.lunar === true || spec.legal === true) {
+    // 法定节假日：年度公告未逐年维护，当前仍拒收；农历组合已放开
     errors.push({
-      code: "recur_calendar_unsupported",
-      message: "农历 / 法定节假日重复本片未接日历数据，后续片支持；当前拒收",
+      code: "recur_legal_unsupported",
+      message: "法定节假日重复暂未支持：历日未按年度公告逐年维护，当前拒收；农历重复可用",
     });
   }
 
@@ -239,14 +244,17 @@ function pickWeekday(days: number, startISO: string): string {
  * - fixed：锚点 + 一个间隔（week 有 days 掩码取下一个命中星期；month 有 monthdays 取下一个命中日）；
  * - catchup：加间隔直到 ≥ today（欠几期都不连开多次，只跳一次到当前周期）；
  * - after_done：从完成日（anchorDate）起算，不看 today。
- * lunar / legal 直接抛未实现（纯函数抛，不碰 IO）。
+ * 农历组合走内置历表；超出 1900–2100 窗口返回 null（没有下一次，不就近近似）；legal 抛未实现。
  */
-export function nextOccurrence(spec: RecurSpec, anchorDate: string, today: string): string {
-  if (spec.lunar === true || spec.legal === true) {
-    throw new Error("未实现：本片未接农历/法定日历数据");
-  }
+export function nextOccurrence(spec: RecurSpec, anchorDate: string, today: string): string | null {
   if (!isValidDate(anchorDate)) throw new Error(`非法锚点日期：${anchorDate}`);
   if (!isValidDate(today)) throw new Error(`非法 today：${today}`);
+
+  if (spec.lunar === true) {
+    if (spec.monthdays === undefined) throw new Error("农历重复需要 recur_monthdays");
+    return nextLunarOccurrence({ every: spec.every, monthdays: spec.monthdays, mode: spec.mode }, anchorDate, today);
+  }
+  if (spec.legal === true) throw new Error("未实现：法定工作日重复暂不支持");
 
   const { every, unit, mode } = spec;
 

@@ -214,8 +214,9 @@ export async function completePlan(deps: CompleteDeps, args: CompleteArgs): Prom
       const anchorForNext = anchor ?? dueDate;
       const nextDate = nextOccurrence(spec, anchorForNext, doneOn);
 
-      // until 已到：不再开新期
-      if (spec.until === undefined || nextDate <= spec.until) {
+      // nextDate 为 null：超出历表窗口，没有下一次——不开新期，按现有路径留旧期；
+      // until 已到：同样不再开新期。
+      if (nextDate !== null && (spec.until === undefined || nextDate <= spec.until)) {
         const newPlanId = `plan-${deps.randomUUID().slice(0, 8)}`;
         // 谱系口径：本期已有母任务就沿用祖先，否则指回本期本身（链 child → parent）
         const parentId = row.parent_id ?? args.planId;

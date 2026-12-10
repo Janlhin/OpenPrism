@@ -1,6 +1,6 @@
 // 任务模型 v2 第 3 片 · A5 完成记录与重复开期（docs/design/task-model.md §5/§11 A5）。
 // 非重复：落完成记录 + 当期终态；重复：保留当期、开下一期、谱系指回；账本只追加不 UPDATE/DELETE；
-// again 自增；同参数幂等；重建后 recur 字段与谱系逐行一致；lunar/legal 完成时明确报错不留半截。
+// again 自增；同参数幂等；重建后 recur 字段与谱系逐行一致；lunar 完成按历表开下一期，legal 完成拒收不留半截。
 
 import { describe, expect, it } from "vitest";
 import type { DatabaseSync } from "node:sqlite";
@@ -202,8 +202,8 @@ describe("A5-5 重建后谱系与 recur 字段逐行一致", () => {
   });
 });
 
-describe("A5-6 lunar/legal 计划完成时明确报错，不留半截行", () => {
-  it("lunar 计划完成抛 recur_calendar_unsupported；无 completion、无衍生期、当期未被改动", async () => {
+describe("A5-6 农历完成开下一期；法定节假日仍拒收", () => {
+  it("lunar 计划完成：按农历历表开衍生期，当期留旧期", async () => {
     const db = testDb();
     const uid = "u1";
     seedLedger(db, uid, [
@@ -225,8 +225,41 @@ describe("A5-6 lunar/legal 计划完成时明确报错，不留半截行", () =>
     ]);
     rebuildPlans(db, uid);
 
-    await expect(completePlan(depsFor(db, uid), { uid, planId: "p-lunar", doneOn: "2026-12-09" })).rejects.toThrow(
-      /农历|recur_calendar_unsupported/,
+    const result = await completePlan(depsFor(db, uid), { uid, planId: "p-lunar", doneOn: "2026-12-09" });
+
+    const plans = readPlans(db, uid);
+    expect(plans).toHaveLength(2);
+    const child = plans.find((p) => p.parent_id === "p-lunar")!;
+    expect(child).toMatchObject({ recur_lunar: 1, recur_unit: "month" });
+    // 衍生期是 2026-12-09 之后的下一个农历初一（2027-01-08 腊月初一）
+    expect(child.due_date).toBe("2027-01-08");
+    expect(result.nextPlanId).toBe(child.plan_id);
+  });
+
+  it("legal 计划完成抛 recur_legal_unsupported；无 completion、无衍生期、当期未被改动", async () => {
+    const db = testDb();
+    const uid = "u1";
+    seedLedger(db, uid, [
+      {
+        kind: "plan",
+        ts: NOW,
+        source: "ui",
+        planId: "p-legal",
+        title: "法定工作日重复",
+        scope: "month",
+        recurEvery: 1,
+        recurUnit: "week",
+        recurMode: "fixed",
+        recurBase: "due",
+        recurDays: 31,
+        recurLegal: true,
+        due: "2026-12-09",
+      },
+    ]);
+    rebuildPlans(db, uid);
+
+    await expect(completePlan(depsFor(db, uid), { uid, planId: "p-legal", doneOn: "2026-12-09" })).rejects.toThrow(
+      /法定节假日重复暂未支持/,
     );
 
     const completionCount = (db.prepare("SELECT COUNT(*) AS n FROM plan_completions").get() as { n: number }).n;
