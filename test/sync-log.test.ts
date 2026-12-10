@@ -3,10 +3,16 @@
 
 import { describe, expect, it } from "vitest";
 import { readFileSync, rmSync } from "node:fs";
-import { mkdtemp } from "node:fs/promises";
+import { appendFile, mkdir, mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { ledgerFilePath, readLedgerEntries, SyncLedger, type SyncEntry } from "../src/app/sync-log";
+import { dirname, join } from "node:path";
+import {
+  ledgerFilePath,
+  readLedgerEntries,
+  readLedgerEntriesWithResult,
+  SyncLedger,
+  type SyncEntry,
+} from "../src/app/sync-log";
 
 const BASE_TS = 1_700_000_000_000;
 
@@ -81,6 +87,30 @@ describe("日志读取", () => {
       const rows: SyncEntry[] = readLedgerEntries(ledgerFilePath(root, "desktop-a1b2"));
       expect(rows).toHaveLength(1);
       expect(rows[0]!.plan_id).toBe("p1");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("损坏 JSON 行被隔离跳过并计数，其余行照常解析", async () => {
+    const root = await mkdtemp(join(tmpdir(), "op-sync-log-"));
+    try {
+      const file = ledgerFilePath(root, "desktop-a1b2");
+      await mkdir(dirname(file), { recursive: true });
+      await appendFile(
+        file,
+        [
+          JSON.stringify({ dev: "desktop-a1b2", seq: 1, ts: 1, op: "append", plan_id: "p1", patch: { title: "一" } }),
+          "{这不是合法JSON",
+          JSON.stringify({ dev: "desktop-a1b2", seq: 2, ts: 2, op: "append", plan_id: "p2", patch: { title: "二" } }),
+        ].join("\n") + "\n",
+        "utf8",
+      );
+
+      const result = readLedgerEntriesWithResult(file);
+      expect(result.skipped).toBe(1);
+      expect(result.entries).toHaveLength(2);
+      expect(result.entries.map((row) => row.plan_id)).toEqual(["p1", "p2"]);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

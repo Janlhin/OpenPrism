@@ -3,6 +3,7 @@
 
 import { describe, expect, it } from "vitest";
 import type { DatabaseSync } from "node:sqlite";
+import { Ledger } from "../src/app/ledger";
 import { type PlanRow } from "../src/app/plan-project";
 import { rebuildPlans } from "../src/app/plan-store";
 import { replayAndRebuild, replayPlans, replayToLedger } from "../src/app/sync-replay";
@@ -112,7 +113,8 @@ describe("日志落库与重建", () => {
       append("phone", 1, "p2", { title: "夜读", scope: "week" }, BASE_TS + 300),
     ];
 
-    await replayToLedger(db, uid, entries);
+    const outcome = await replayToLedger(db, uid, entries);
+    expect(outcome.orphanVoids).toEqual([]);
     const firstPass = readPlans(db, uid);
     expect(firstPass.map((row) => row.planId)).toEqual(["p1", "p2"]);
 
@@ -137,6 +139,80 @@ describe("日志落库与重建", () => {
     const rebuilt = await replayAndRebuild(db, uid, entries);
     const rows = readPlans(db, uid);
     expect(rebuilt.upserted).toBe(1);
+    expect(rows.map((row) => row.planId)).toEqual(["p1"]);
+  });
+
+  it("交错场景：void 指向 p1 修订版，p1 回初版、p2 存活，不误伤 p2", async () => {
+    const db = testDb();
+    const uid = "u1";
+    const entries = [
+      append("desktop-a1b2", 1, "p1", { title: "初版", scope: "day" }, BASE_TS + 100),
+      append("phone", 1, "p2", { title: "夜读", scope: "week" }, BASE_TS + 200),
+      patchRow("desktop-a1b2", 2, "p1", { title: "修订版" }, BASE_TS + 300),
+      voidRow("desktop-a1b2", 3, "desktop-a1b2", 2, "p1", BASE_TS + 400),
+    ];
+
+    await replayAndRebuild(db, uid, entries);
+    const rows = readPlans(db, uid);
+    const byId = new Map(rows.map((row) => [row.planId, row]));
+
+    // p2 存活；p1 回落到初版
+    expect(byId.has("p2")).toBe(true);
+    expect(byId.get("p2")!.title).toBe("夜读");
+    expect(byId.get("p1")!.title).toBe("初版");
+
+    // 账本里 void 的目标 seq 必须是 p1 修订版那一行，不能指到 p2
+    const voidEntry = db.prepare("SELECT target_seq FROM ledger_entries WHERE kind = 'void' AND uid = ?").get(uid) as {
+      target_seq: number;
+    };
+    const p2Seq = db
+      .prepare("SELECT seq FROM ledger_entries WHERE kind = 'plan' AND plan_id = 'p2' AND uid = ?")
+      .get(uid) as { seq: number };
+    expect(voidEntry.target_seq).not.toBe(p2Seq.seq);
+  });
+
+  it("账本已有历史行时二次重放：void 仍指向正确目标，既有计划不误伤", async () => {
+    const db = testDb();
+    const uid = "u1";
+    // 既有历史行（第一次同步之前就存在的账本）
+    const history = await Ledger.open(db, uid);
+    await history.append({ kind: "plan", source: "ui", planId: "p0", title: "既有计划", scope: "day" }, 500);
+
+    const entries = [
+      append("desktop-a1b2", 1, "p1", { title: "初版", scope: "day" }, BASE_TS + 100),
+      append("phone", 1, "p2", { title: "夜读", scope: "week" }, BASE_TS + 200),
+      patchRow("desktop-a1b2", 2, "p1", { title: "修订版" }, BASE_TS + 300),
+      voidRow("desktop-a1b2", 3, "desktop-a1b2", 2, "p1", BASE_TS + 400),
+    ];
+
+    await replayAndRebuild(db, uid, entries);
+    const rows = readPlans(db, uid);
+    const byId = new Map(rows.map((row) => [row.planId, row]));
+
+    // 既有计划存活；新计划里 p2 存活、p1 回初版
+    expect(byId.get("p0")!.title).toBe("既有计划");
+    expect(byId.get("p2")!.title).toBe("夜读");
+    expect(byId.get("p1")!.title).toBe("初版");
+  });
+
+  it("void 目标不在归并序：计入 orphanVoids，目标 seq 记 -1，不误伤任何计划", async () => {
+    const db = testDb();
+    const uid = "u1";
+    const entries = [
+      append("desktop-a1b2", 1, "p1", { title: "晨跑", scope: "day" }, BASE_TS + 100),
+      voidRow("phone", 1, "ghost", 99, "p1", BASE_TS + 200),
+    ];
+
+    const outcome = await replayToLedger(db, uid, entries);
+    expect(outcome.orphanVoids).toHaveLength(1);
+    expect(outcome.orphanVoids[0]!).toMatchObject({ targetDev: "ghost", targetSeq: 99 });
+
+    const voidEntry = db.prepare("SELECT target_seq FROM ledger_entries WHERE kind = 'void' AND uid = ?").get(uid) as {
+      target_seq: number;
+    };
+    expect(voidEntry.target_seq).toBe(-1);
+
+    const rows = readPlans(db, uid);
     expect(rows.map((row) => row.planId)).toEqual(["p1"]);
   });
 });

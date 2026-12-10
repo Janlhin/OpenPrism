@@ -42,21 +42,42 @@ export function isVoidPatch(patch: SyncEntry["patch"]): patch is VoidPatch {
   return typeof patch === "object" && patch !== null && "target_dev" in patch && "target_seq" in patch;
 }
 
-/** 读取一份日志：文件不存在按空日志处理；空行跳过，每行必须是合法 JSON 对象 */
+export interface LedgerParseResult {
+  entries: SyncEntry[];
+  /** 解析失败被隔离跳过的坏行数 */
+  skipped: number;
+}
+
+/** 解析 JSONL 文本：空行跳过；坏行隔离跳过并计数，不抛错拖垮整份日志 */
+export function parseLedgerLines(text: string): LedgerParseResult {
+  const entries: SyncEntry[] = [];
+  let skipped = 0;
+  for (const line of text.split("\n")) {
+    if (line.trim() === "") continue;
+    try {
+      entries.push(JSON.parse(line) as SyncEntry);
+    } catch {
+      skipped += 1;
+    }
+  }
+  return { entries, skipped };
+}
+
+/** 读取一份日志：文件不存在按空日志处理；坏行被隔离跳过 */
 export function readLedgerEntries(filePath: string): SyncEntry[] {
+  return readLedgerEntriesWithResult(filePath).entries;
+}
+
+/** 读取一份日志并带回跳过计数：文件不存在按空日志处理 */
+export function readLedgerEntriesWithResult(filePath: string): LedgerParseResult {
   let text: string;
   try {
     text = readFileSync(filePath, "utf8");
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return { entries: [], skipped: 0 };
     throw error;
   }
-  const entries: SyncEntry[] = [];
-  for (const line of text.split("\n")) {
-    if (line.trim() === "") continue;
-    entries.push(JSON.parse(line) as SyncEntry);
-  }
-  return entries;
+  return parseLedgerLines(text);
 }
 
 function assertDevice(dev: string): void {
