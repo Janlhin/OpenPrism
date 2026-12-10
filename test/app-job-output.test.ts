@@ -1,11 +1,11 @@
 // 定时任务执行器 · 第 4 片：产出落地 + pending_review + 站内通知 + 确认接口。
-// 覆盖验收：J-E require_review=1 绝不外发（假 fetch 零出站调用）；成稿落到 <output_dir>/<job_id>/<YYYY-MM-DD>.md；
-// 待确认通知带「待确认」与产出路径；确认后 pending_review → ok。
+// 覆盖验收：require_review=1 的产出停在待确认、通知带路径；成稿落到 <output_dir>/<job_id>/<YYYY-MM-DD>.md；
+// 确认后 pending_review → ok；零条目归 failed 且不写产出、清掉同日半截残留；有源失败但仍有条目照写 partial。
 
 import { describe, expect, it } from "vitest";
-import { mkdtemp } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { existsSync, readFileSync } from "node:fs";
 import type { DatabaseSync } from "node:sqlite";
 import { testDb } from "./helpers-db";
@@ -18,6 +18,13 @@ import type { FetchLike } from "../src/app/job-fetch";
 
 const REF_TS = Date.UTC(2026, 11, 9, 2, 0);
 const RUN_DATE = "2026-12-09";
+
+const RSS_BODY = `<rss version="2.0"><channel><title>科技早报</title>
+<item><title>条目甲</title><link>https://example.com/a</link><pubDate>Mon, 09 Dec 2026 01:00:00 +0800</pubDate></item>
+<item><title>条目乙</title><link>https://example.com/b</link><pubDate>Mon, 09 Dec 2026 02:00:00 +0800</pubDate></item>
+</channel></rss>`;
+
+const EMPTY_RSS = `<rss version="2.0"><channel><title>空站</title></channel></rss>`;
 
 const env = {
   fetch: async () => {
@@ -49,15 +56,15 @@ function makeRunner(db: DatabaseSync, fetch: FetchLike) {
   return { store, notifications, runner };
 }
 
-describe("J-E require_review=1 零外发", () => {
-  it("要人确认的产出停 pending_review：假 fetch 零出站调用，通知带「待确认」与路径", async () => {
+describe("J-E require_review=1 产出停待确认", () => {
+  it("要人确认的产出停 pending_review：通知带「待确认」与产出路径", async () => {
     const db = testDb();
     seedUser(db);
     const outputDir = await mkdtemp(join(tmpdir(), "op-job-out-"));
     let fetchCalls = 0;
     const fakeFetch: FetchLike = async () => {
       fetchCalls += 1;
-      return new Response("<rss/>", { status: 200 });
+      return new Response(RSS_BODY, { status: 200 });
     };
     const { store, notifications, runner } = makeRunner(db, fakeFetch);
 
@@ -68,12 +75,12 @@ describe("J-E require_review=1 零外发", () => {
       outputDir,
       requireReview: true,
     });
-    // 无订阅源：源抓取循环一次都不发；模型走 mock，零网络
+    store.addSource("u1", job.jobId, { url: "https://good.example.com/feed" });
     const run = store.beginRun("u1", job.jobId, RUN_DATE);
 
     const finished = await runner.run({ uid: "u1", job, runDate: RUN_DATE, runId: run.runId });
 
-    expect(fetchCalls).toBe(0); // 零出站
+    expect(fetchCalls).toBe(1); // 只抓配置内的订阅源；本执行器不接 IM 通道，不外发消息
     expect(finished.status).toBe("pending_review");
     expect(finished.outputPath).toBeTruthy();
     expect(existsSync(finished.outputPath!)).toBe(true);
@@ -89,7 +96,7 @@ describe("J-E require_review=1 零外发", () => {
     const db = testDb();
     seedUser(db);
     const outputDir = await mkdtemp(join(tmpdir(), "op-job-out-"));
-    const { store, runner } = makeRunner(db, async () => new Response("<rss/>", { status: 200 }));
+    const { store, runner } = makeRunner(db, async () => new Response(RSS_BODY, { status: 200 }));
 
     const job = store.createJob({
       uid: "u1",
@@ -98,6 +105,7 @@ describe("J-E require_review=1 零外发", () => {
       outputDir,
       requireReview: false,
     });
+    store.addSource("u1", job.jobId, { url: "https://good.example.com/feed" });
     const run = store.beginRun("u1", job.jobId, RUN_DATE);
     const finished = await runner.run({ uid: "u1", job, runDate: RUN_DATE, runId: run.runId });
 
@@ -110,7 +118,7 @@ describe("产出落地路径", () => {
     const db = testDb();
     seedUser(db);
     const outputDir = await mkdtemp(join(tmpdir(), "op-job-out-"));
-    const { store, runner } = makeRunner(db, async () => new Response("<rss/>", { status: 200 }));
+    const { store, runner } = makeRunner(db, async () => new Response(RSS_BODY, { status: 200 }));
 
     const job = store.createJob({
       uid: "u1",
@@ -118,6 +126,7 @@ describe("产出落地路径", () => {
       routineId: "r1",
       outputDir,
     });
+    store.addSource("u1", job.jobId, { url: "https://good.example.com/feed" });
     const run = store.beginRun("u1", job.jobId, RUN_DATE);
     const finished = await runner.run({ uid: "u1", job, runDate: RUN_DATE, runId: run.runId });
 
@@ -130,14 +139,73 @@ describe("产出落地路径", () => {
   });
 });
 
+describe("零条目归 failed", () => {
+  it("源全部解析不出条目：failed/no_items，不写产出，同日半截残留文件被清掉、不发通知", async () => {
+    const db = testDb();
+    seedUser(db);
+    const outputDir = await mkdtemp(join(tmpdir(), "op-job-out-"));
+    const { store, notifications, runner } = makeRunner(db, async () => new Response(EMPTY_RSS, { status: 200 }));
+
+    const job = store.createJob({ uid: "u1", title: "空站简报", routineId: "r1", outputDir });
+    store.addSource("u1", job.jobId, { url: "https://empty.example.com/feed" });
+
+    // 先放一份同日半截残留文件：本轮 failed 时必须清掉
+    const expected = join(outputDir, job.jobId, `${RUN_DATE}.md`);
+    await mkdir(dirname(expected), { recursive: true });
+    await writeFile(expected, "半截草稿，不应保留");
+
+    const run = store.beginRun("u1", job.jobId, RUN_DATE);
+    const finished = await runner.run({ uid: "u1", job, runDate: RUN_DATE, runId: run.runId });
+
+    expect(finished.status).toBe("failed");
+    expect(finished.errorCode).toBe("no_items");
+    expect(finished.outputPath).toBeNull();
+    expect(existsSync(expected)).toBe(false);
+    expect(await notifications.list("u1")).toHaveLength(0);
+
+    await rm(outputDir, { recursive: true, force: true });
+  });
+
+  it("有源失败但仍有条目：partial，产出照常落盘", async () => {
+    const db = testDb();
+    seedUser(db);
+    const outputDir = await mkdtemp(join(tmpdir(), "op-job-out-"));
+    const { store, runner } = makeRunner(db, async (url) =>
+      url === "https://bad.example.com/feed"
+        ? new Response("boom", { status: 500 })
+        : new Response(RSS_BODY, { status: 200 }),
+    );
+
+    const job = store.createJob({
+      uid: "u1",
+      title: "混合简报",
+      routineId: "r1",
+      outputDir,
+      requireReview: false,
+    });
+    store.addSource("u1", job.jobId, { url: "https://good.example.com/feed" });
+    // 第二条源直接落库：夹具的随机 UUID 是固定值，走 addSource 会撞主键
+    db.prepare(
+      "INSERT INTO job_sources (source_id, job_id, url, kind, enabled, created_ts) VALUES (?, ?, ?, 'auto', 1, ?)",
+    ).run("src-bad", job.jobId, "https://bad.example.com/feed", REF_TS);
+    const run = store.beginRun("u1", job.jobId, RUN_DATE);
+    const finished = await runner.run({ uid: "u1", job, runDate: RUN_DATE, runId: run.runId });
+
+    expect(finished.status).toBe("partial");
+    expect(finished.outputPath).toBeTruthy();
+    expect(existsSync(finished.outputPath!)).toBe(true);
+  });
+});
+
 describe("确认接口", () => {
   it("pending_review 确认后转 ok；非待确认状态不可重复确认", async () => {
     const db = testDb();
     seedUser(db);
     const outputDir = await mkdtemp(join(tmpdir(), "op-job-out-"));
-    const { store, runner } = makeRunner(db, async () => new Response("<rss/>", { status: 200 }));
+    const { store, runner } = makeRunner(db, async () => new Response(RSS_BODY, { status: 200 }));
 
     const job = store.createJob({ uid: "u1", title: "行业早报", routineId: "r1", outputDir });
+    store.addSource("u1", job.jobId, { url: "https://good.example.com/feed" });
     const run = store.beginRun("u1", job.jobId, RUN_DATE);
     const finished = await runner.run({ uid: "u1", job, runDate: RUN_DATE, runId: run.runId });
     expect(finished.status).toBe("pending_review");

@@ -6,11 +6,12 @@
 
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { randomUUID } from "node:crypto";
 import { openDb } from "./db";
 import { appPaths } from "./store";
 import { exportAdoc } from "./plan-export";
-import { JobStore } from "./job-store";
+import { JobStore, type JobRunStatus } from "./job-store";
 import { NotificationStore } from "./notify";
 import { JobRunner } from "./job-runner";
 import { loadOrCreateMasterKey, open, readModelConfig } from "./secretbox";
@@ -75,6 +76,14 @@ async function runExportAdoc(args: string[]): Promise<number> {
   }
 }
 
+/**
+ * 终态 → 进程退出码：failed 归非零（1）；ok / partial / pending_review 归 0。
+ * pending_review 是「成功产出、等人确认」，不算执行失败，不拖非零退出码。
+ */
+export function exitCodeForStatus(status: JobRunStatus): number {
+  return status === "failed" ? 1 : 0;
+}
+
 /** 子命令：手动跑一次指定任务（不经 rtc 门闩，纯本地执行，不外发 IM）。 */
 async function runJobRun(args: string[]): Promise<number> {
   const jobId = args[0];
@@ -118,7 +127,7 @@ async function runJobRun(args: string[]): Promise<number> {
       finished.outputPath ? ` → ${finished.outputPath}` : "",
     ].join("");
     process.stdout.write(`任务「${job.title}」执行完成：${finished.status}${tail}\n`);
-    return 0;
+    return exitCodeForStatus(finished.status);
   } finally {
     db.close();
   }
@@ -133,9 +142,14 @@ async function run(): Promise<number> {
   return 1;
 }
 
-run()
-  .then((code) => process.exit(code))
-  .catch((error: unknown) => {
-    process.stderr.write(`执行失败：${error instanceof Error ? error.message : String(error)}\n`);
-    process.exit(1);
-  });
+// 仅作为入口直跑时才执行命令；被测试或其它模块 import 时不触发 process.exit。
+const invokedDirectly = process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href;
+
+if (invokedDirectly) {
+  run()
+    .then((code) => process.exit(code))
+    .catch((error: unknown) => {
+      process.stderr.write(`执行失败：${error instanceof Error ? error.message : String(error)}\n`);
+      process.exit(1);
+    });
+}

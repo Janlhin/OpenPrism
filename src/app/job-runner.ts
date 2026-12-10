@@ -3,9 +3,9 @@
 // 不外发 IM：通知只写本地 notifications 库；require_review=1 的产出停在 pending_review，等确认。
 
 import type { DatabaseSync } from "node:sqlite";
-import { mkdir, writeFile as fsWriteFile } from "node:fs/promises";
+import { mkdir, rm, writeFile as fsWriteFile } from "node:fs/promises";
 import { Buffer } from "node:buffer";
-import { dirname } from "node:path";
+import { dirname, join } from "node:path";
 import type { LlmAdapter } from "../harness/llm/adapter";
 import type { PlatformEnv } from "../harness/env";
 import { JobStore, type JobRecord, type JobRunRecord, type JobRunStatus } from "./job-store";
@@ -13,6 +13,7 @@ import { fetchUrl, JobFetchError, createFetchBudget, type FetchLike } from "./jo
 import { summarizeSources, extractFeed, type SourceOutcome } from "./job-parse";
 import { buildJobTools, runJobSession, buildJobUserPrompt } from "./job-exec";
 import { buildJobMarkdown, writeJobOutput } from "./job-output";
+import { resolveJobOutputPath } from "./job-paths";
 import type { NotificationStore } from "./notify";
 
 /** job 会话系统提示：约束角色、工具边界与成稿口径 */
@@ -87,6 +88,21 @@ export class JobRunner {
       return this.store.finishRun(uid, job.jobId, runDate, {
         status: "failed",
         errorCode: "model_failed",
+        outputPath: null,
+        model: null,
+        toolCalls: 0,
+        tokens: 0,
+      });
+    }
+
+    // 2.5 零条目：无素材可用（无源 / 全部源失败 / 解析全空）→ failed，不进模型会话、不写产出；
+    // 同日若已有半截残留文件一并清掉，不留半成品。有源失败但仍有条目时走下面的 partial 路径，照写产出。
+    if (summary.items.length === 0) {
+      const stalePath = resolveJobOutputPath(job.outputDir, join(job.jobId, `${runDate}.md`));
+      await rm(stalePath, { force: true });
+      return this.store.finishRun(uid, job.jobId, runDate, {
+        status: "failed",
+        errorCode: "no_items",
         outputPath: null,
         model: null,
         toolCalls: 0,

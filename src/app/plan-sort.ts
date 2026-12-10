@@ -5,6 +5,12 @@ export const BASE62 = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstu
 
 const BASE = BASE62.length;
 
+/** 排序键长度上限：足够宽，覆盖连插很多层后产生的键；只拦异常超长脏数据 */
+export const SORT_KEY_MAX_LENGTH = 256;
+
+/** 键字符白名单：base62 内字符；用预编译正则避免逐字符 indexOf 的开销 */
+const SORT_KEY_RE = new RegExp(`^[${BASE62}]+$`);
+
 const PRIORITY_RANK: Record<string, number> = { critical: 0, high: 1, medium: 2, low: 3 };
 
 function digitOf(char: string): number {
@@ -55,6 +61,26 @@ export function sortKeyBetween(prev: string | null, next: string | null): string
   if (prev === null) return midpoint("", next ?? "");
   if (next === null) return midpoint(prev, "");
   return midpoint(prev, next);
+}
+
+/**
+ * 读回校验：判断一个值是否可作为排序键重新落库/参与比较。
+ * 口径（实测生成器输出后定，避免自产键读不回）：
+ * - 必须是字符串、非空、长度不超上限；
+ * - 每个字符都在 base62 白名单内；
+ * - 单字符键合法：`sortKeyBetween(null, null)` 直接产出单字符中位键；
+ * - 尾随 `0` 的键也合法：相邻数字取中、右边界后缀回退会补 `0`，自产键可能以此结尾；
+ *   因此这里不按「长度前缀 / 尾随零」做非规范形态拒绝，只拦字符与长度两类脏数据。
+ */
+export function isValidSortKey(key: unknown): key is string {
+  if (typeof key !== "string") return false;
+  if (key.length === 0 || key.length > SORT_KEY_MAX_LENGTH) return false;
+  return SORT_KEY_RE.test(key);
+}
+
+/** 读回解析：合法原样返回，非法返回 null（调用方按空键兜底排序处理） */
+export function parseSortKey(key: unknown): string | null {
+  return isValidSortKey(key) ? key : null;
 }
 
 /** 优先级比较：critical > high > medium > low > 空；返回负数 a 在前 */

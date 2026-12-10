@@ -19,6 +19,7 @@ let server: Server;
 let base: string;
 let cookie: string;
 let jobId: string;
+let uid: string;
 
 const fakeRun: JobRunRecord = {
   runId: "job-seed@today",
@@ -62,7 +63,7 @@ beforeAll(async () => {
     body: JSON.stringify({ username: "dora", password: "hunter2" }),
   });
   expect(reg.status).toBe(200);
-  const uid = (await reg.json()).uid as string;
+  uid = (await reg.json()).uid as string;
   cookie = reg.headers.get("set-cookie")!.split(";")[0]!;
   const job = store.createJob({ uid, title: "行业早报", outputDir: "briefs" });
   jobId = job.jobId;
@@ -126,5 +127,57 @@ describe("POST /api/jobs/:id/run", () => {
       n: number;
     };
     expect(row.n).toBe(1);
+  });
+});
+
+describe("POST /api/jobs/:id/runs/:runId/confirm", () => {
+  const REVIEW_DATE = "2026-12-09";
+  let runId: string;
+
+  beforeAll(() => {
+    const run = store.beginRun(uid, jobId, REVIEW_DATE);
+    runId = run.runId;
+    store.finishRun(uid, jobId, REVIEW_DATE, {
+      status: "pending_review",
+      outputPath: "/tmp/briefs.md",
+      model: "mock",
+      toolCalls: 0,
+      tokens: 0,
+    });
+  });
+
+  it("待确认 run 确认后转 ok、确认标记落库；重复确认被拒（非幂等口径：已 ok 再确认回非 200）", async () => {
+    const first = await fetch(`${base}/api/jobs/${jobId}/runs/${runId}/confirm`, {
+      method: "POST",
+      headers: { cookie },
+    });
+    expect(first.status).toBe(200);
+    const body = (await first.json()) as { status: string };
+    expect(body.status).toBe("ok");
+
+    // 确认标记读回落库：库里该行已是 ok
+    const row = db.prepare("SELECT status FROM job_runs WHERE run_id = ?").get(runId) as {
+      status: string;
+    };
+    expect(row.status).toBe("ok");
+
+    // 重复确认：非幂等，路由拒收（非 200），库里状态不被二次改写
+    const second = await fetch(`${base}/api/jobs/${jobId}/runs/${runId}/confirm`, {
+      method: "POST",
+      headers: { cookie },
+    });
+    expect(second.status).not.toBe(200);
+    const rowAfter = db.prepare("SELECT status FROM job_runs WHERE run_id = ?").get(runId) as {
+      status: string;
+    };
+    expect(rowAfter.status).toBe("ok");
+  });
+
+  it("run 不存在：404", async () => {
+    const res = await fetch(`${base}/api/jobs/${jobId}/runs/no-such-run/confirm`, {
+      method: "POST",
+      headers: { cookie },
+    });
+    expect(res.status).toBe(404);
   });
 });
