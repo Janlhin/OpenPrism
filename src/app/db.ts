@@ -34,14 +34,15 @@ CREATE TABLE IF NOT EXISTS sessions (
 );
 CREATE INDEX IF NOT EXISTS idx_sessions_uid ON sessions(uid);
 
--- 账本：五类记录（event 流水 / plan 计划 / checkin 打卡 / void 作废 / goal 目标）单表继承，
+-- 账本：六类记录（event 流水 / plan 计划 / checkin 打卡 / void 作废 / goal 目标 / status 状态迁移）单表继承，
 -- (uid, seq) 主键 = 用户内追加序；void 引用 target_seq，折叠层剔除、审计保留。
 -- goal（2026-09-28 B1，SDD 个人工作台业务借鉴）：方向/阶段/项目层级一等公民；
 -- 修订 = 追加新快照（同 goalId 最新胜出），void 仅真删；title/due 复用既有列。
+-- status（状态迁移独立事件）：只记「从谁切到谁」+ 放弃原因，不追加计划快照；投影按 seq 顺序回放。
 CREATE TABLE IF NOT EXISTS ledger_entries (
   uid         TEXT NOT NULL,
   seq         INTEGER NOT NULL,
-  kind        TEXT NOT NULL CHECK (kind IN ('event','plan','checkin','void','goal')),
+  kind        TEXT NOT NULL CHECK (kind IN ('event','plan','checkin','void','goal','status')),
   ts          INTEGER NOT NULL,
   source      TEXT NOT NULL CHECK (source IN ('agent','ui')),
   actor_conv  TEXT,
@@ -642,7 +643,7 @@ export function ensureGoalKind(db: DatabaseSync): void {
     CREATE TABLE ledger_entries_rebuild (
       uid         TEXT NOT NULL,
       seq         INTEGER NOT NULL,
-      kind        TEXT NOT NULL CHECK (kind IN ('event','plan','checkin','void','goal')),
+      kind        TEXT NOT NULL CHECK (kind IN ('event','plan','checkin','void','goal','status')),
       ts          INTEGER NOT NULL,
       source      TEXT NOT NULL CHECK (source IN ('agent','ui')),
       actor_conv  TEXT,
@@ -682,6 +683,99 @@ export function ensureGoalKind(db: DatabaseSync): void {
     CREATE INDEX IF NOT EXISTS idx_ledger_kind_time ON ledger_entries(uid, kind, time);
     CREATE INDEX IF NOT EXISTS idx_ledger_category ON ledger_entries(uid, category, time);
   `);
+    db.exec("COMMIT");
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
+  }
+}
+
+/**
+ * 存量库 ledger_entries 的 kind CHECK 不含 status（SQLite 改 CHECK 只能重建表）：
+ * 检测建表 SQL 里没有 'status' 即事务内重建（数据原样搬运 + 重建索引）；幂等，新库直接跳过。
+ * 三种起点都能续用：无 goal 的旧库 / 已是 goal 级 / 已是 status 级；连跑两次结果不变。
+ * 导出仅为迁移测试（test/plan-status.test.ts），调用方只有 openDb。
+ */
+export function ensureStatusKind(db: DatabaseSync): void {
+  const row = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'ledger_entries'").get() as
+    { sql: string } | undefined;
+  if (!row || row.sql.includes("'status'")) return;
+  // 旧表实际存在的列：INSERT SELECT 只搬这些，新表缺列默认 NULL（旧库没有 goal/recur 列也不报错）
+  const oldCols = (db.prepare("PRAGMA table_info(ledger_entries)").all() as unknown as { name: string }[]).map(
+    (c) => c.name,
+  );
+  const colList = oldCols.join(", ");
+  // 重建跨多条自动提交 DDL——包进事务（SQLite DDL 可回滚），中途崩溃不留半迁移态（账本表尤其致命）
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    db.exec(`
+    CREATE TABLE ledger_entries_rebuild (
+      uid         TEXT NOT NULL,
+      seq         INTEGER NOT NULL,
+      kind        TEXT NOT NULL CHECK (kind IN ('event','plan','checkin','void','goal','status')),
+      ts          INTEGER NOT NULL,
+      source      TEXT NOT NULL CHECK (source IN ('agent','ui')),
+      actor_conv  TEXT,
+      actor_agent TEXT,
+      time        INTEGER,
+      category    TEXT,
+      note        TEXT,
+      value       REAL,
+      unit        TEXT,
+      attrs_json  TEXT,
+      plan_id     TEXT,
+      title       TEXT,
+      scope       TEXT,
+      due         TEXT,
+      ndays       INTEGER,
+      times_per_period INTEGER,
+      details           TEXT,
+      checkin_plan_id TEXT,
+      at          INTEGER,
+      done        INTEGER,
+      target_seq  INTEGER,
+      reason      TEXT,
+      goal_id     TEXT,
+      level       TEXT,
+      parent_id   TEXT,
+      g_why       TEXT,
+      g_outcome   TEXT,
+      g_metric    TEXT,
+      g_next_step TEXT,
+      g_status    TEXT,
+      plan_goal_id TEXT,
+      recur_every INTEGER,
+      recur_unit  TEXT,
+      recur_mode  TEXT,
+      recur_base  TEXT,
+      recur_days  INTEGER,
+      recur_monthdays INTEGER,
+      recur_lunar INTEGER,
+      recur_legal INTEGER,
+      recur_until TEXT,
+      plan_status TEXT,
+      dropped     INTEGER,
+      drop_reason TEXT,
+      start_date  TEXT,
+      start_time  TEXT,
+      scheduled_date TEXT,
+      scheduled_time TEXT,
+      wait_date   TEXT,
+      wait_time   TEXT,
+      due_date    TEXT,
+      due_time    TEXT,
+      priority    TEXT,
+      sort_key    TEXT,
+      tz          TEXT,
+      from_status TEXT,
+      PRIMARY KEY (uid, seq)
+    );
+    INSERT INTO ledger_entries_rebuild (${colList}) SELECT ${colList} FROM ledger_entries;
+    DROP TABLE ledger_entries;
+    ALTER TABLE ledger_entries_rebuild RENAME TO ledger_entries;
+    CREATE INDEX IF NOT EXISTS idx_ledger_kind_time ON ledger_entries(uid, kind, time);
+    CREATE INDEX IF NOT EXISTS idx_ledger_category ON ledger_entries(uid, category, time);
+    `);
     db.exec("COMMIT");
   } catch (error) {
     db.exec("ROLLBACK");
@@ -823,6 +917,7 @@ export function openDb(dbPath: string): DatabaseSync {
   ensureColumn(db, "users", "color", "TEXT NOT NULL DEFAULT ''");
   ensureInterestKind(db); // 存量库 kind CHECK 补 interest（重建表，幂等）
   ensureGoalKind(db); // 存量库 kind CHECK 补 goal + goal 列（重建表，幂等，2026-09-28 B1）
+  ensureStatusKind(db); // 存量库 kind CHECK 补 status 状态迁移事件（重建表，幂等）
   // 任务模型 v2 第 3 片：plans 投影重复列必须在 ensurePlansInvariants 重建之前补——
   // 重建的 INSERT SELECT 要把这些列原样搬走；先补列，旧表才有源可搬。
   ensureColumn(db, "plans", "recur_every", "INTEGER");
@@ -851,6 +946,7 @@ export function openDb(dbPath: string): DatabaseSync {
   ensureColumn(db, "ledger_entries", "recur_until", "TEXT");
   // 任务模型 v2 第 6 片：plan 修订版本携带四态/放弃/三时间/优先级/分数索引（投影可由账本全量重建）
   ensureColumn(db, "ledger_entries", "plan_status", "TEXT");
+  ensureColumn(db, "ledger_entries", "from_status", "TEXT");
   ensureColumn(db, "ledger_entries", "dropped", "INTEGER");
   ensureColumn(db, "ledger_entries", "drop_reason", "TEXT");
   ensureColumn(db, "ledger_entries", "start_date", "TEXT");

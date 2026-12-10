@@ -108,7 +108,8 @@ function snapshotFromRow(
  * 切换状态 / 放弃计划。
  * - 四态：todo → in_progress → testing → done；done 与 dropped 是终态，不可回退；
  * - dropped=true 必须带非空原因；dropped=false 不受理（放弃后要做只能新建一条）。
- * 落账：追加新 plan 快照 + void 上一存活版本；投影由 append 事务同事务刷新。
+ * 落账：追加一条独立 kind='status' 事件（只记 from/to 与放弃原因，不追加计划快照、不作废旧版本）；
+ * 投影由 append 事务同事务回放刷新。
  */
 export async function setPlanStatus(
   deps: PlanWriteDeps,
@@ -127,34 +128,32 @@ export async function setPlanStatus(
     throw new Error(`状态只能是 ${STATUSES.join(" | ")}`);
   }
 
-  let dropped = row.dropped === 1;
-  let dropReason = row.drop_reason ?? undefined;
-  let status = row.status;
+  let dropped = false;
+  let dropReason: string | undefined;
+  const toStatus: PlanStatus = wantStatus ?? row.status;
 
   if (wantDrop) {
     const reason = typeof args.dropReason === "string" ? args.dropReason.trim() : "";
     if (reason === "") throw new Error("放弃计划要写明原因");
     dropped = true;
     dropReason = reason;
-  } else if (wantStatus !== undefined) {
-    status = wantStatus;
   }
 
   const ledger = await deps.ledgerFor(args.uid);
-  const winner = ledger.activeRecords().find((r) => r.kind === "plan" && (r as PlanRecord).planId === args.planId) as
-    PlanRecord | undefined;
-
-  const snapshot = snapshotFromRow(row, winner, {
-    status,
-    dropped,
-    ...(dropReason !== undefined ? { dropReason } : {}),
-  });
-  const record = await ledger.append(snapshot, deps.now());
-  // 旧版本作废（与 update_plan 工具同构）：planId 稳定，历史打卡引用不断；账本一行不删
-  if (winner !== undefined) {
-    await ledger.append({ kind: "void", source: "ui", targetSeq: winner.seq, reason: "更新计划状态" }, deps.now());
-  }
-  return { planId: (record as PlanRecord).planId };
+  await ledger.append(
+    {
+      kind: "status",
+      source: "ui",
+      planId: args.planId,
+      fromStatus: row.status,
+      toStatus,
+      ...(dropped ? { dropped: true } : {}),
+      ...(dropReason !== undefined ? { reason: dropReason } : {}),
+      at: deps.now(),
+    },
+    deps.now(),
+  );
+  return { planId: args.planId };
 }
 
 export interface PlanTimePatch {

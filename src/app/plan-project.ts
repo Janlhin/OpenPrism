@@ -2,7 +2,7 @@
 // 纪律：本文件纯函数——不读库、不读时钟、不改入参；IO 层在 plan-store.ts。
 // 口径：账本是真相，本表只是它的当前态快照；同一 planId 取 seq 最大的存活版本，被 void 指向的版本整条剔除。
 
-import type { LedgerRecord, PlanRecord } from "./ledger";
+import type { LedgerRecord, PlanRecord, StatusRecord } from "./ledger";
 
 /** 习惯周期（可续期）：配额只在这几个 scope 下有意义（与 fold.ts isHabitPlan 同口径） */
 const HABIT_SCOPES = new Set(["day", "week", "month", "year"]);
@@ -71,6 +71,15 @@ export function projectPlans(records: LedgerRecord[]): PlanRow[] {
 
   const winners = new Map<string, PlanRecord>();
   const createdTs = new Map<string, number>();
+  // status 状态迁移事件：按 seq 顺序归集（records 已按 seq 排好），回放得到最终状态
+  const statusEvents = new Map<string, StatusRecord[]>();
+  for (const record of records) {
+    if (record.kind !== "status" || voided.has(record.seq)) continue;
+    const list = statusEvents.get(record.planId) ?? [];
+    list.push(record);
+    statusEvents.set(record.planId, list);
+  }
+
   for (const record of records) {
     if (record.kind !== "plan" || voided.has(record.seq)) continue;
     const current = winners.get(record.planId);
@@ -81,15 +90,27 @@ export function projectPlans(records: LedgerRecord[]): PlanRow[] {
   const rows: PlanRow[] = [];
   for (const [planId, winner] of winners) {
     const habit = HABIT_SCOPES.has(winner.scope);
+    // 状态口径：显式 status 事件优先（按 seq 回放）；其次 plan 修订版本自带 status；
+    // 旧账本无状态字段时回退「存活 done 打卡即 done，否则 todo」。
+    let status: PlanRow["status"] = winner.status ?? (donePlans.has(planId) ? "done" : "todo");
+    let dropped = winner.dropped ? 1 : 0;
+    let dropReason = winner.dropReason;
+    const events = statusEvents.get(planId);
+    if (events !== undefined) {
+      for (const ev of events) {
+        status = ev.toStatus;
+        dropped = ev.dropped ? 1 : 0;
+        dropReason = ev.reason ?? dropReason;
+      }
+    }
     rows.push({
       planId,
       uid: "",
       title: winner.title,
       ...(winner.details !== undefined ? { details: winner.details } : {}),
-      // 状态口径：第 6 片起 plan 修订版本可显式带 status；旧账本无状态字段时回退「存活 done 打卡即 done」
-      status: winner.status ?? (donePlans.has(planId) ? "done" : "todo"),
-      dropped: winner.dropped ? 1 : 0,
-      ...(winner.dropReason !== undefined ? { dropReason: winner.dropReason } : {}),
+      status,
+      dropped,
+      ...(dropReason !== undefined ? { dropReason } : {}),
       ...(winner.startDate !== undefined ? { startDate: winner.startDate } : {}),
       ...(winner.startTime !== undefined ? { startTime: winner.startTime } : {}),
       ...(winner.scheduledDate !== undefined ? { scheduledDate: winner.scheduledDate } : {}),

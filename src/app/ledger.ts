@@ -4,7 +4,8 @@
 // 更正回路 = void 事件引用 targetSeq，不原地改写（历史永远可审计）。
 
 import type { DatabaseSync } from "node:sqlite";
-import { upsertPlanFromRecord } from "./plan-store";
+import { upsertPlanFromRecord, upsertPlanStatus } from "./plan-store";
+import type { PlanStatus } from "./plan-deps";
 
 export type LedgerSource = "agent" | "ui";
 
@@ -57,8 +58,8 @@ export interface PlanRecord extends LedgerEventBase {
   recurLegal?: boolean;
   recurUntil?: string;
   // ── 任务模型 v2 第 6 片：四态/放弃/三时间/优先级/分数索引。
-  // 本片状态切换与时间编辑走既有 kind='plan' 修订路径（追加新快照版本，同 planId seq 最大者胜），
-  // 未新增 kind='status' 事件类型；这些字段随 plan 修订版本落账，投影由 append 路径同事务派生，可全量重建。
+  // 时间编辑走既有 kind='plan' 修订路径（追加新快照版本，同 planId seq 最大者胜）；
+  // 状态切换走独立 kind='status' 事件（只记 from/to 与放弃原因，不追加快照），投影按 seq 顺序回放。
   status?: "todo" | "in_progress" | "testing" | "done";
   dropped?: boolean;
   dropReason?: string;
@@ -107,7 +108,21 @@ export interface GoalRecord extends LedgerEventBase {
   status: "active" | "paused" | "done" | "archived";
 }
 
-export type LedgerRecord = FlowRecord | PlanRecord | CheckinRecord | VoidRecord | GoalRecord;
+/** 状态迁移：独立事件——只记「从谁切到谁」与放弃原因，不追加计划快照。
+ *  普通流转：dropped 省略、reason 省略；放弃（终态）：dropped=true 且 reason 为非空原因。 */
+export interface StatusRecord extends LedgerEventBase {
+  kind: "status";
+  planId: string;
+  fromStatus: PlanStatus;
+  toStatus: PlanStatus;
+  /** 仅放弃时带原因；普通流转不出现 */
+  reason?: string;
+  /** 放弃标记：true = 该计划被放弃（终态） */
+  dropped?: boolean;
+  at: number;
+}
+
+export type LedgerRecord = FlowRecord | PlanRecord | CheckinRecord | VoidRecord | GoalRecord | StatusRecord;
 
 /** appender 视角（seq/ts 由账本分配）；联合逐成员 Omit，保留各自判别字段 */
 export type LedgerAppend =
@@ -115,7 +130,8 @@ export type LedgerAppend =
   | Omit<PlanRecord, "seq" | "ts">
   | Omit<CheckinRecord, "seq" | "ts">
   | Omit<VoidRecord, "seq" | "ts">
-  | Omit<GoalRecord, "seq" | "ts">;
+  | Omit<GoalRecord, "seq" | "ts">
+  | Omit<StatusRecord, "seq" | "ts">;
 
 /** 单条落库（迁移器复用）：kind 判别列 → 各自专有列 */
 export function insertLedgerRecord(db: DatabaseSync, uid: string, record: LedgerRecord): void {
@@ -241,6 +257,25 @@ export function insertLedgerRecord(db: DatabaseSync, uid: string, record: Ledger
         record.status,
       );
       break;
+    case "status":
+      db.prepare(
+        "INSERT INTO ledger_entries (uid, seq, kind, ts, source, actor_conv, actor_agent, plan_id, from_status, plan_status, reason, dropped, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      ).run(
+        uid,
+        record.seq,
+        record.kind,
+        record.ts,
+        record.source,
+        actorConv,
+        actorAgent,
+        record.planId,
+        record.fromStatus,
+        record.toStatus,
+        record.reason ?? null,
+        record.dropped ? 1 : 0,
+        record.at,
+      );
+      break;
   }
 }
 
@@ -288,6 +323,7 @@ export type LedgerRow = {
   recur_legal: number | null;
   recur_until: string | null;
   plan_status: string | null;
+  from_status: string | null;
   dropped: number | null;
   drop_reason: string | null;
   start_date: string | null;
@@ -382,6 +418,17 @@ function rowToRecord(row: LedgerRow): LedgerRecord | null {
         ...(row.g_metric !== null ? { metric: row.g_metric } : {}),
         ...(row.g_next_step !== null ? { nextStep: row.g_next_step } : {}),
       };
+    case "status":
+      return {
+        ...base,
+        kind: "status",
+        planId: row.plan_id ?? "",
+        fromStatus: (row.from_status ?? row.plan_status ?? "todo") as PlanStatus,
+        toStatus: (row.plan_status ?? "todo") as PlanStatus,
+        ...(row.reason !== null ? { reason: row.reason } : {}),
+        ...(row.dropped === 1 ? { dropped: true } : {}),
+        at: row.at ?? row.ts,
+      };
     case "checkin":
       return {
         ...base,
@@ -434,20 +481,25 @@ export class Ledger {
 
   append(record: LedgerAppend, ts: number = Date.now()): Promise<LedgerRecord> {
     const run = async (): Promise<LedgerRecord> => {
-      // plan 事件：账本落行 + plans 投影 upsert 包在同一事务（docs §1「投影与账本必须同事务写入」）；
+      // plan / status 事件：账本落行 + plans 投影 upsert 包在同一事务（docs §1「投影与账本必须同事务写入」）；
       // 失败双双回滚，账本与投影都不留行。其它 kind 保持原自动提交路径。
-      if (record.kind === "plan") {
+      if (record.kind === "plan" || record.kind === "status") {
         const seq = this.nextSeq; // 事务成功后才推进：失败不占号、不留空号
         const full = { ...record, seq, ts } as LedgerRecord;
         this.db.exec("BEGIN IMMEDIATE");
         try {
           insertLedgerRecord(this.db, this.uid, full);
-          // upsertPlanFromRecord 内部不开事务（调用方负责）；投影写入失败 → 整事务回滚。
-          // 第 2 片：账本事件仍是旧 scope 形态（时间对时输入面留到第 6 片工具/UI 接入），
-          // 这里显式 validate:false 跳过三时间严格校验；新形态写入由 upsert 校验路径兜底（A3-6）。
-          upsertPlanFromRecord({ db: this.db, uid: this.uid, now: () => ts }, full as PlanRecord, {
-            validate: false,
-          });
+          if (record.kind === "plan") {
+            // upsertPlanFromRecord 内部不开事务（调用方负责）；投影写入失败 → 整事务回滚。
+            // 第 2 片：账本事件仍是旧 scope 形态（时间对时输入面留到第 6 片工具/UI 接入），
+            // 这里显式 validate:false 跳过三时间严格校验；新形态写入由 upsert 校验路径兜底（A3-6）。
+            upsertPlanFromRecord({ db: this.db, uid: this.uid, now: () => ts }, full as PlanRecord, {
+              validate: false,
+            });
+          } else {
+            // status 事件：按事件回放刷新投影状态/放弃标记；账本与投影同事务。
+            upsertPlanStatus({ db: this.db, uid: this.uid, now: () => ts }, full as StatusRecord);
+          }
           this.db.exec("COMMIT");
         } catch (error) {
           this.db.exec("ROLLBACK");

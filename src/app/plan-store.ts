@@ -5,7 +5,7 @@
 // （Ledger.append 把账本插入与投影 upsert 包在同一事务；重建函数自己包裹事务）。
 
 import type { DatabaseSync, SQLInputValue } from "node:sqlite";
-import type { LedgerRecord, PlanRecord } from "./ledger";
+import type { LedgerRecord, PlanRecord, StatusRecord } from "./ledger";
 import { rowToLedgerRecord } from "./ledger";
 import { projectPlans, type PlanRow } from "./plan-project";
 import { resolvePlanTimes, type PlanTimeContext, type PlanTimeInput } from "./plan-time";
@@ -205,9 +205,99 @@ function readContext(db: DatabaseSync, deps: PlanStoreDeps): PlanTimeContext {
   return { userTimezone: row?.timezone ?? null, userOffsetMinutes: row?.tz_offset_minutes ?? null };
 }
 
+/** plans 表行（读取用；列名与 DDL 对齐，与 plan-complete.ts 同口径） */
+interface PlanDbRow {
+  plan_id: string;
+  uid: string;
+  title: string;
+  details: string | null;
+  status: PlanRow["status"];
+  dropped: number;
+  drop_reason: string | null;
+  start_date: string | null;
+  start_time: string | null;
+  scheduled_date: string | null;
+  scheduled_time: string | null;
+  wait_date: string | null;
+  wait_time: string | null;
+  due_date: string | null;
+  due_time: string | null;
+  tz: string;
+  priority: string | null;
+  sort_key: string | null;
+  habit_times: number | null;
+  parent_id: string | null;
+  recur_every: number | null;
+  recur_unit: string | null;
+  recur_mode: string | null;
+  recur_base: string | null;
+  recur_days: number | null;
+  recur_monthdays: number | null;
+  recur_lunar: number | null;
+  recur_legal: number | null;
+  recur_until: string | null;
+  ledger_seq: number;
+  created_ts: number;
+  updated_ts: number;
+}
+
+/** 库行 → 投影行（完成流程关闭当期 / status 事件回放刷新投影用） */
+function rowToPlanRow(r: PlanDbRow): PlanRow {
+  return {
+    planId: r.plan_id,
+    uid: r.uid,
+    title: r.title,
+    ...(r.details !== null ? { details: r.details } : {}),
+    status: r.status,
+    dropped: r.dropped,
+    ...(r.drop_reason !== null ? { dropReason: r.drop_reason } : {}),
+    ...(r.start_date !== null ? { startDate: r.start_date } : {}),
+    ...(r.start_time !== null ? { startTime: r.start_time } : {}),
+    ...(r.scheduled_date !== null ? { scheduledDate: r.scheduled_date } : {}),
+    ...(r.scheduled_time !== null ? { scheduledTime: r.scheduled_time } : {}),
+    ...(r.wait_date !== null ? { waitDate: r.wait_date } : {}),
+    ...(r.wait_time !== null ? { waitTime: r.wait_time } : {}),
+    ...(r.due_date !== null ? { dueDate: r.due_date } : {}),
+    ...(r.due_time !== null ? { dueTime: r.due_time } : {}),
+    tz: r.tz,
+    ...(r.priority !== null ? { priority: r.priority } : {}),
+    ...(r.sort_key !== null ? { sortKey: r.sort_key } : {}),
+    ...(r.habit_times !== null ? { habitTimes: r.habit_times } : {}),
+    ...(r.parent_id !== null ? { parentId: r.parent_id } : {}),
+    ...(r.recur_every !== null ? { recurEvery: r.recur_every } : {}),
+    ...(r.recur_unit !== null ? { recurUnit: r.recur_unit as PlanRow["recurUnit"] } : {}),
+    ...(r.recur_mode !== null ? { recurMode: r.recur_mode as PlanRow["recurMode"] } : {}),
+    ...(r.recur_base !== null ? { recurBase: r.recur_base as PlanRow["recurBase"] } : {}),
+    ...(r.recur_days !== null ? { recurDays: r.recur_days } : {}),
+    ...(r.recur_monthdays !== null ? { recurMonthdays: r.recur_monthdays } : {}),
+    ...(r.recur_lunar === 1 ? { recurLunar: true } : {}),
+    ...(r.recur_legal === 1 ? { recurLegal: true } : {}),
+    ...(r.recur_until !== null ? { recurUntil: r.recur_until } : {}),
+    ledgerSeq: r.ledger_seq,
+    createdTs: r.created_ts,
+    updatedTs: r.updated_ts,
+  };
+}
+
 /** 裸投影行 → upsert（不做账本映射、不做校验；完成流程关闭当期等场景直接刷新投影用） */
 export function upsertPlanRow(deps: { db: DatabaseSync; uid: string }, row: PlanRow): void {
   deps.db.prepare(UPSERT_SQL).run(...rowParams(deps.uid, row));
+}
+
+/**
+ * status 事件回放刷新投影：读当期投影行，按事件覆盖状态/放弃标记，其余列原样保留。
+ * 计划不存在时不落投影（写服务已守存在性）；内部不开事务（调用方负责）。
+ */
+export function upsertPlanStatus(deps: PlanStoreDeps, record: StatusRecord): void {
+  const existing = deps.db.prepare("SELECT * FROM plans WHERE uid = ? AND plan_id = ?").get(deps.uid, record.planId) as
+    PlanDbRow | undefined;
+  if (existing === undefined) return;
+  const row = rowToPlanRow(existing);
+  row.status = record.toStatus;
+  row.dropped = record.dropped ? 1 : 0;
+  row.dropReason = record.reason ?? row.dropReason;
+  row.updatedTs = deps.now();
+  upsertPlanRow({ db: deps.db, uid: deps.uid }, row);
 }
 
 /**

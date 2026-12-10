@@ -201,7 +201,7 @@ describe("投影读口子", () => {
 });
 
 describe("状态切换落账本", () => {
-  it("切到完成：账本多一条 plan 修订 + void 旧版，投影同步 done，投影不超前账本", async () => {
+  it("切到完成：账本恰好一条 status 事件，plan 快照条数不变、void 不新增，投影同步 done", async () => {
     const db = testDb();
     seedBaseline(db);
 
@@ -210,6 +210,9 @@ describe("状态切换落账本", () => {
     ).n;
     const voidBefore = (
       db.prepare("SELECT COUNT(*) AS n FROM ledger_entries WHERE kind = 'void'").get() as { n: number }
+    ).n;
+    const statusBefore = (
+      db.prepare("SELECT COUNT(*) AS n FROM ledger_entries WHERE kind = 'status'").get() as { n: number }
     ).n;
 
     await setPlanStatus(writeDeps(db), { uid: UID, planId: "p2", status: "done" });
@@ -220,8 +223,12 @@ describe("状态切换落账本", () => {
     const voidAfter = (
       db.prepare("SELECT COUNT(*) AS n FROM ledger_entries WHERE kind = 'void'").get() as { n: number }
     ).n;
-    expect(planLedgerAfter - planLedgerBefore).toBe(1);
-    expect(voidAfter - voidBefore).toBe(1);
+    const statusAfter = (
+      db.prepare("SELECT COUNT(*) AS n FROM ledger_entries WHERE kind = 'status'").get() as { n: number }
+    ).n;
+    expect(planLedgerAfter - planLedgerBefore).toBe(0); // 不再追加计划快照
+    expect(voidAfter - voidBefore).toBe(0); // 不再作废旧版本
+    expect(statusAfter - statusBefore).toBe(1); // 恰好一条状态迁移事件
 
     const byId = projectionById(db);
     expect(byId.get("p2")!.status).toBe("done");
@@ -244,7 +251,7 @@ describe("状态切换落账本", () => {
     expect(projectionById(db).get("p2")!.status).toBe("done");
   });
 
-  it("终态不可回退：完成/放弃再改状态被拒，账本不留半截", async () => {
+  it("终态不可回退：完成/放弃再改状态被拒，账本不留半截事件", async () => {
     const db = testDb();
     seedBaseline(db);
 
@@ -255,9 +262,15 @@ describe("状态切换落账本", () => {
 
     // 放弃必须带原因
     await expect(setPlanStatus(writeDeps(db), { uid: UID, planId: "p1", dropped: true })).rejects.toThrow(/原因/);
+
+    // 被拒的两次回退与一次缺原因放弃：账本不留任何 status 事件
+    const statusCount = (
+      db.prepare("SELECT COUNT(*) AS n FROM ledger_entries WHERE kind = 'status'").get() as { n: number }
+    ).n;
+    expect(statusCount).toBe(0);
   });
 
-  it("放弃：落 dropped 标记与原因，投影同步", async () => {
+  it("放弃：status 事件带 dropped 标记与原因，投影同步", async () => {
     const db = testDb();
     seedBaseline(db);
 
@@ -268,12 +281,12 @@ describe("状态切换落账本", () => {
     expect(p1.dropReason).toBe("排不进时间");
 
     const ledger = await Ledger.open(db, UID);
-    const winner = ledger
+    const statusEvt = ledger
       .activeRecords()
-      .filter((r) => r.kind === "plan")
+      .filter((r) => r.kind === "status")
       .find((r) => (r as { planId: string }).planId === "p1")!;
-    expect((winner as { dropped?: boolean }).dropped).toBe(true);
-    expect((winner as { dropReason?: string }).dropReason).toBe("排不进时间");
+    expect((statusEvt as { dropped?: boolean }).dropped).toBe(true);
+    expect((statusEvt as { reason?: string }).reason).toBe("排不进时间");
   });
 });
 
