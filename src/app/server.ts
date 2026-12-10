@@ -1733,7 +1733,7 @@ async function handle(
   }
 
   // 状态切换（第 6 片）：四态 todo/in_progress/testing/done + 放弃（dropped=1 带原因）。
-  // 走 plan-write 服务：账本追加新 plan 修订版本 + void 旧版本，投影由 append 事务同事务刷新，不绕过账本。
+  // 走 plan-write 服务：账本追加一条独立 status 事件，投影由 append 事务同事务回放刷新，不绕过账本。
   const planStatusMatch = /^\/api\/plans\/([^/]+)\/status$/.exec(path);
   if (planStatusMatch && method === "POST") {
     const planId = decodeURIComponent(planStatusMatch[1]!);

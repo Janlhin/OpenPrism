@@ -95,12 +95,16 @@ export function projectPlans(records: LedgerRecord[]): PlanRow[] {
     let status: PlanRow["status"] = winner.status ?? (donePlans.has(planId) ? "done" : "todo");
     let dropped = winner.dropped ? 1 : 0;
     let dropReason = winner.dropReason;
+    let lastStatusSeq: number | undefined;
+    let lastStatusTs: number | undefined;
     const events = statusEvents.get(planId);
     if (events !== undefined) {
       for (const ev of events) {
         status = ev.toStatus;
         dropped = ev.dropped ? 1 : 0;
         dropReason = ev.reason ?? dropReason;
+        lastStatusSeq = ev.seq;
+        lastStatusTs = ev.ts;
       }
     }
     rows.push({
@@ -135,9 +139,10 @@ export function projectPlans(records: LedgerRecord[]): PlanRow[] {
       ...(winner.recurLegal !== undefined ? { recurLegal: winner.recurLegal } : {}),
       ...(winner.recurUntil !== undefined ? { recurUntil: winner.recurUntil } : {}),
       tz: "Asia/Shanghai",
-      ledgerSeq: winner.seq,
+      // 水位取胜出版本与最后一条 status 事件的较大者（增量与重建逐行一致）
+      ledgerSeq: Math.max(winner.seq, lastStatusSeq ?? 0),
       createdTs: createdTs.get(planId) ?? winner.ts,
-      updatedTs: winner.ts,
+      updatedTs: Math.max(winner.ts, lastStatusTs ?? 0),
     });
   }
   // 稳定排序：重建与增量逐行比对时顺序确定

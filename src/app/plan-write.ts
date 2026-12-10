@@ -1,8 +1,7 @@
 // 任务模型 v2 第 6 片 · 计划状态/三时间写服务（docs/design/task-model.md §2/§3）。
 // 纪律（与 plan-complete.ts 同口径）：账本只追加，一行不 UPDATE/DELETE；投影由 append 路径同事务派生。
-// 事件形态选择：本片按现有 ledger 能力走 kind='plan' 修订路径——追加一条新的计划快照版本
-// （同 planId，seq 最大者胜），再 void 上一存活版本；未新增 kind='status' 事件类型。
-// 独立状态事件类型（kind CHECK / 折叠层回放）留待后续片统一上。
+// 事件形态选择：状态切换走独立 kind='status' 事件（只记 from/to 与放弃原因，不追加快照、不作废旧版）；
+// 时间编辑仍走 kind='plan' 修订路径（追加新快照版本，同 planId seq 最大者胜）。
 // 校验：四态状态机守卫、放弃必须带原因；三时间先过 resolvePlanTimes（tz 取用户档案默认），失败整笔回滚。
 
 import type { DatabaseSync } from "node:sqlite";

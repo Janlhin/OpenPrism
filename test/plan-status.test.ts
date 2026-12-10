@@ -7,7 +7,7 @@
 import { describe, expect, it } from "vitest";
 import { DatabaseSync } from "node:sqlite";
 import { Ledger, insertLedgerRecord, type LedgerAppend, type LedgerRecord } from "../src/app/ledger";
-import { rebuildPlans } from "../src/app/plan-store";
+import { migrateLedgerToPlans, rebuildPlans } from "../src/app/plan-store";
 import { ensureStatusKind } from "../src/app/db";
 import { setPlanStatus, type PlanWriteDeps } from "../src/app/plan-write";
 import { testDb } from "./helpers-db";
@@ -72,6 +72,23 @@ function readPlan(db: DatabaseSync, planId: string): { status: string; dropped: 
     dropped: number;
     drop_reason: string | null;
   };
+}
+
+interface ProjRow {
+  plan_id: string;
+  status: string;
+  dropped: number;
+  drop_reason: string | null;
+  ledger_seq: number;
+  updated_ts: number;
+}
+
+function readAllPlans(db: DatabaseSync): ProjRow[] {
+  return db
+    .prepare(
+      "SELECT plan_id, status, dropped, drop_reason, ledger_seq, updated_ts FROM plans WHERE uid = ? ORDER BY plan_id",
+    )
+    .all(UID) as unknown as ProjRow[];
 }
 
 describe("状态迁移独立事件", () => {
@@ -166,6 +183,69 @@ describe("状态迁移独立事件", () => {
     db.prepare("DELETE FROM plans").run();
     rebuildPlans(db, UID);
     expect(readPlan(db, "p1").status).toBe("done");
+  });
+});
+
+describe("启动迁移路径回放 status 事件", () => {
+  it("切状态 + 放弃后重跑迁移两次：状态/放弃标记不变、账本行数不变、两次结果相同", async () => {
+    const db = testDb();
+    seedUser(db);
+    seedLedger(db, [
+      {
+        kind: "plan",
+        ts: NOW,
+        source: "ui",
+        planId: "p1",
+        title: "进行中",
+        scope: "deadline",
+        due: "2026-12-20",
+        status: "todo",
+        dueDate: "2026-12-20",
+      },
+      {
+        kind: "plan",
+        ts: NOW,
+        source: "ui",
+        planId: "p2",
+        title: "被放弃",
+        scope: "deadline",
+        due: "2026-12-19",
+        status: "todo",
+        dueDate: "2026-12-19",
+      },
+    ]);
+    rebuildPlans(db, UID);
+
+    await setPlanStatus(writeDeps(db), { uid: UID, planId: "p1", status: "in_progress" });
+    await setPlanStatus(writeDeps(db), { uid: UID, planId: "p2", dropped: true, dropReason: "排不进时间" });
+
+    const ledgerBefore = countKind(db, "plan") + countKind(db, "status") + countKind(db, "void");
+
+    migrateLedgerToPlans(db);
+    const afterFirst = readAllPlans(db);
+    expect(afterFirst.find((p) => p.plan_id === "p1")!.status).toBe("in_progress");
+    const p2 = afterFirst.find((p) => p.plan_id === "p2")!;
+    expect(p2.dropped).toBe(1);
+    expect(p2.drop_reason).toBe("排不进时间");
+
+    migrateLedgerToPlans(db);
+    const afterSecond = readAllPlans(db);
+    expect(afterSecond).toEqual(afterFirst);
+
+    expect(countKind(db, "plan") + countKind(db, "status") + countKind(db, "void")).toBe(ledgerBefore);
+  });
+
+  it("增量投影与全量重建逐行相等（含 ledger_seq / updated_ts 水位）", async () => {
+    const db = testDb();
+    seedPlan(db, "p1", "写周报");
+
+    await setPlanStatus(writeDeps(db), { uid: UID, planId: "p1", status: "testing" });
+    const incremental = readAllPlans(db);
+
+    db.prepare("DELETE FROM plans").run();
+    rebuildPlans(db, UID);
+    const rebuilt = readAllPlans(db);
+    expect(rebuilt).toEqual(incremental);
   });
 });
 

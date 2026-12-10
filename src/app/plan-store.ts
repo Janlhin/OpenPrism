@@ -296,6 +296,8 @@ export function upsertPlanStatus(deps: PlanStoreDeps, record: StatusRecord): voi
   row.status = record.toStatus;
   row.dropped = record.dropped ? 1 : 0;
   row.dropReason = record.reason ?? row.dropReason;
+  // 水位推到本条 status 事件：增量与全量重建逐行一致
+  row.ledgerSeq = record.seq;
   row.updatedTs = deps.now();
   upsertPlanRow({ db: deps.db, uid: deps.uid }, row);
 }
@@ -502,10 +504,20 @@ export function migrateLedgerToPlans(db: DatabaseSync): { upserted: number; skip
 
   const donePlans = new Set<string>();
   const byPlan = new Map<string, { uid: string; versions: PlanRecord[] }>();
+  // status 状态迁移事件：按 seq 顺序归集（sealed 已按 seq 排好），回放得到最终状态
+  const statusEvents = new Map<string, StatusRecord[]>();
   let skipped = 0;
   for (const { uid, record } of sealed) {
     if (record.kind === "checkin") {
       if (record.done && !voided.has(record.seq)) donePlans.add(`${uid}::${record.planId}`);
+      continue;
+    }
+    if (record.kind === "status") {
+      if (voided.has(record.seq)) continue;
+      const key = `${uid}::${record.planId}`;
+      const list = statusEvents.get(key) ?? [];
+      list.push(record);
+      statusEvents.set(key, list);
       continue;
     }
     if (record.kind !== "plan") continue;
@@ -526,13 +538,31 @@ export function migrateLedgerToPlans(db: DatabaseSync): { upserted: number; skip
     const createdTs = Math.min(...entry.versions.map((v) => v.ts));
     const offset = tzByUid.get(entry.uid)?.tz_offset_minutes ?? null;
     const scopeMapping = mapScope(winner, offset ?? 0);
+    // 状态口径与 projectPlans 一致：显式 status 事件优先回放；其次胜出版本自带状态；
+    // 旧账本无状态字段时回退「存活 done 打卡即 done，否则 todo」。
+    const events = statusEvents.get(key);
+    let status: PlanRow["status"] = winner.status ?? (donePlans.has(key) ? "done" : "todo");
+    let dropped = winner.dropped ? 1 : 0;
+    let dropReason = winner.dropReason;
+    let lastStatusSeq: number | undefined;
+    let lastStatusTs: number | undefined;
+    if (events !== undefined) {
+      for (const ev of events) {
+        status = ev.toStatus;
+        dropped = ev.dropped ? 1 : 0;
+        dropReason = ev.reason ?? dropReason;
+        lastStatusSeq = ev.seq;
+        lastStatusTs = ev.ts;
+      }
+    }
     const row: PlanRow = {
       planId: winner.planId,
       uid: entry.uid,
       title: winner.title,
       ...(winner.details !== undefined ? { details: winner.details } : {}),
-      status: donePlans.has(key) ? "done" : "todo",
-      dropped: 0,
+      status,
+      dropped,
+      ...(dropReason !== undefined ? { dropReason } : {}),
       ...scopeMapping,
       ...(HABIT_SCOPES.has(winner.scope) && winner.timesPerPeriod !== undefined
         ? { habitTimes: winner.timesPerPeriod }
@@ -548,9 +578,10 @@ export function migrateLedgerToPlans(db: DatabaseSync): { upserted: number; skip
       ...(winner.recurLegal !== undefined ? { recurLegal: winner.recurLegal } : {}),
       ...(winner.recurUntil !== undefined ? { recurUntil: winner.recurUntil } : {}),
       tz: tzLabelFor(tzByUid.get(entry.uid) ?? { timezone: null, tz_offset_minutes: null }),
-      ledgerSeq: winner.seq,
+      // 水位取胜出版本与最后一条 status 事件的较大者（增量与重建逐行一致）
+      ledgerSeq: Math.max(winner.seq, lastStatusSeq ?? 0),
       createdTs,
-      updatedTs: winner.ts,
+      updatedTs: Math.max(winner.ts, lastStatusTs ?? 0),
     };
     upsert.run(...rowParams(entry.uid, row));
     upserted += 1;

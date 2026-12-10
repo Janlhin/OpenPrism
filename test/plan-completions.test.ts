@@ -268,4 +268,36 @@ describe("A5-6 农历完成开下一期；法定节假日仍拒收", () => {
     expect(plans).toHaveLength(1);
     expect(plans[0].status).toBe("todo");
   });
+
+  it("农历计划超出历表窗口：完成后不开新期，留旧期", async () => {
+    const db = testDb();
+    const uid = "u1";
+    seedLedger(db, uid, [
+      {
+        kind: "plan",
+        ts: NOW,
+        source: "ui",
+        planId: "p-far",
+        title: "腊月初一（窗口外）",
+        scope: "month",
+        recurEvery: 1,
+        recurUnit: "month",
+        recurMode: "fixed",
+        recurBase: "due",
+        recurMonthdays: 1,
+        recurLunar: true,
+        due: "2101-01-01",
+      },
+    ]);
+    rebuildPlans(db, uid);
+
+    const result = await completePlan(depsFor(db, uid), { uid, planId: "p-far", doneOn: "2101-01-01" });
+
+    expect(result.nextPlanId).toBeNull();
+    const plans = readPlans(db, uid);
+    expect(plans).toHaveLength(1);
+    expect(plans[0].status).toBe("done");
+    const completionCount = (db.prepare("SELECT COUNT(*) AS n FROM plan_completions").get() as { n: number }).n;
+    expect(completionCount).toBe(1);
+  });
 });
