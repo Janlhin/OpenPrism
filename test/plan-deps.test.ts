@@ -158,10 +158,10 @@ describe("A6-5 dropped 前置不阻塞后续", () => {
 
 describe("A6-6 sortKeyBetween 端点、幂等与 100 次连插压力", () => {
   it("null/null 给中间键；尾端键大于左侧；首端键小于右侧；同一输入幂等", () => {
-    const mid = sortKeyBetween(null, null);
+    const mid = sortKeyBetween(null, null)!;
     expect(mid.length).toBeGreaterThan(0);
-    expect(sortKeyBetween("A", null) > "A").toBe(true);
-    expect(sortKeyBetween(null, "A") < "A").toBe(true);
+    expect(sortKeyBetween("A", null)! > "A").toBe(true);
+    expect(sortKeyBetween(null, "A")! < "A").toBe(true);
     expect(sortKeyBetween("A", "C")).toBe(sortKeyBetween("A", "C"));
     expect(sortKeyBetween(null, null)).toBe(sortKeyBetween(null, null));
   });
@@ -170,7 +170,7 @@ describe("A6-6 sortKeyBetween 端点、幂等与 100 次连插压力", () => {
     const keys: string[] = [];
     let prev: string | null = null;
     for (let i = 0; i < 100; i += 1) {
-      const key = sortKeyBetween(prev, null);
+      const key: string = sortKeyBetween(prev, null)!;
       keys.push(key);
       prev = key;
     }

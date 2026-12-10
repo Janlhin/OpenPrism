@@ -1,5 +1,5 @@
 // 定时任务执行器 · 第 5 片：CLI 手动触发 `openprism job run <任务ID>`。
-// 走与服务端同一套 JobRunner/JobStore；不在这里接真实模型（未配置 BYOK 归 model_failed）。
+// 走与服务端同一套 JobRunner/JobStore；未配置 BYOK 的归因由执行器层用例覆盖。
 // 退出码口径：run 终态 failed 归非零，ok / partial 归 0；任务不存在 / 缺参数仍非零。
 
 import { spawnSync } from "node:child_process";
@@ -58,7 +58,7 @@ describe("CLI：openprism job run", () => {
       windowsHide: true,
     });
 
-  it("未配模型归 model_failed：终态 failed → 非零退出码，落一条当日 run 行", () => {
+  it("无订阅源：零条目归 no_items，终态 failed → 非零退出码，落一条当日 run 行", () => {
     const res = runCli(["job", "run", jobId]);
     expect(res.status, res.stderr ?? res.stdout).not.toBe(0);
     expect(res.stdout).toContain("执行完成");
@@ -72,7 +72,7 @@ describe("CLI：openprism job run", () => {
     db.close();
     expect(row).toBeDefined();
     expect(row.status).toBe("failed");
-    expect(row.error_code).toBe("model_failed");
+    expect(row.error_code).toBe("no_items");
   });
 
   it("任务不存在：非零退出码 + 中文报错", () => {

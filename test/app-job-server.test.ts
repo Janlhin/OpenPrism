@@ -146,7 +146,7 @@ describe("POST /api/jobs/:id/runs/:runId/confirm", () => {
     });
   });
 
-  it("待确认 run 确认后转 ok、确认标记落库；重复确认被拒（非幂等口径：已 ok 再确认回非 200）", async () => {
+  it("待确认 run 确认后转 ok、确认标记落库；重复确认回 409 冲突，库里状态不被二次改写", async () => {
     const first = await fetch(`${base}/api/jobs/${jobId}/runs/${runId}/confirm`, {
       method: "POST",
       headers: { cookie },
@@ -161,12 +161,12 @@ describe("POST /api/jobs/:id/runs/:runId/confirm", () => {
     };
     expect(row.status).toBe("ok");
 
-    // 重复确认：非幂等，路由拒收（非 200），库里状态不被二次改写
+    // 重复确认：非待确认状态，路由内回 409 冲突；库里状态不被二次改写
     const second = await fetch(`${base}/api/jobs/${jobId}/runs/${runId}/confirm`, {
       method: "POST",
       headers: { cookie },
     });
-    expect(second.status).not.toBe(200);
+    expect(second.status).toBe(409);
     const rowAfter = db.prepare("SELECT status FROM job_runs WHERE run_id = ?").get(runId) as {
       status: string;
     };

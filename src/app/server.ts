@@ -2141,7 +2141,16 @@ async function handle(
     const confirmMatch = /^\/api\/jobs\/([^/]+)\/runs\/([^/]+)\/confirm$/.exec(path);
     if (confirmMatch && method === "POST") {
       const [, , runId] = confirmMatch;
-      const run = deps.jobs.confirmRun(uid, runId);
+      let run;
+      try {
+        run = deps.jobs.confirmRun(uid, runId);
+      } catch (error) {
+        // 非待确认状态重复确认：冲突 409，不落到全局 500；其余异常仍上抛走全局兜底
+        if (error instanceof Error && error.message === "只有待确认的产出可确认") {
+          return sendError(res, 409, "只有待确认的产出可确认");
+        }
+        throw error;
+      }
       if (!run) return sendError(res, 404, "run 不存在");
       return sendJson(res, 200, run);
     }

@@ -200,6 +200,34 @@ describe("投影读口子", () => {
   });
 });
 
+describe("脏排序键读回兜底", () => {
+  it("非法字符 / 超长 sort_key 按无分数索引处理：视图不带 sortKey、排序回落 planId 兜底、不崩、不回写库", () => {
+    const db = testDb();
+    seedBaseline(db);
+
+    db.prepare("UPDATE plans SET sort_key = ? WHERE plan_id = ?").run("a0!", "p2");
+    db.prepare("UPDATE plans SET sort_key = ? WHERE plan_id = ?").run("x".repeat(257), "p3");
+    db.prepare("UPDATE plans SET sort_key = ? WHERE plan_id = ?").run("V", "p1");
+
+    const list = listProjectionPlans(readDeps(db), UID);
+    const byId = new Map(list.map((p) => [p.planId, p] as const));
+
+    // 脏键不带上视图；合法键正常带出
+    expect(byId.get("p2")!.sortKey).toBeUndefined();
+    expect(byId.get("p3")!.sortKey).toBeUndefined();
+    expect(byId.get("p1")!.sortKey).toBe("V");
+
+    // 排序不被脏键带偏：仍按 scheduled → due → priority → planId 兜底
+    expect(list.map((p) => p.planId)).toEqual(["p1", "p4", "p3", "p2", "p5"]);
+
+    // 脏原值留在库里，读路径不回写
+    const row2 = db.prepare("SELECT sort_key FROM plans WHERE plan_id = ?").get("p2") as {
+      sort_key: string | null;
+    };
+    expect(row2.sort_key).toBe("a0!");
+  });
+});
+
 describe("状态切换落账本", () => {
   it("切到完成：账本多一条 plan 修订 + void 旧版，投影同步 done，投影不超前账本", async () => {
     const db = testDb();

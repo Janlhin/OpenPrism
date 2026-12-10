@@ -82,12 +82,15 @@ export class JobRunner {
     }
     const summary = summarizeSources(outcomes);
 
-    // 2. 模型接入配置；未配置直接 failed/model_failed，不发起会话
-    const model = await this.deps.adapterFor(uid);
-    if (!model) {
+    // 2. 零条目：无素材可用（无源 / 全部源失败 / 解析全空）→ failed，不进模型会话、不写产出；
+    // 同日若已有半截残留文件一并清掉，不留半成品。排在模型配置检查之前，避免「零条目 + 未配模型」
+    // 被记成 model_failed 而掩盖真实归因。有源失败但仍有条目时走下面的 partial 路径，照写产出。
+    if (summary.items.length === 0) {
+      const stalePath = resolveJobOutputPath(job.outputDir, join(job.jobId, `${runDate}.md`));
+      await rm(stalePath, { force: true });
       return this.store.finishRun(uid, job.jobId, runDate, {
         status: "failed",
-        errorCode: "model_failed",
+        errorCode: "no_items",
         outputPath: null,
         model: null,
         toolCalls: 0,
@@ -95,14 +98,12 @@ export class JobRunner {
       });
     }
 
-    // 2.5 零条目：无素材可用（无源 / 全部源失败 / 解析全空）→ failed，不进模型会话、不写产出；
-    // 同日若已有半截残留文件一并清掉，不留半成品。有源失败但仍有条目时走下面的 partial 路径，照写产出。
-    if (summary.items.length === 0) {
-      const stalePath = resolveJobOutputPath(job.outputDir, join(job.jobId, `${runDate}.md`));
-      await rm(stalePath, { force: true });
+    // 3. 模型接入配置；未配置直接 failed/model_failed，不发起会话
+    const model = await this.deps.adapterFor(uid);
+    if (!model) {
       return this.store.finishRun(uid, job.jobId, runDate, {
         status: "failed",
-        errorCode: "no_items",
+        errorCode: "model_failed",
         outputPath: null,
         model: null,
         toolCalls: 0,

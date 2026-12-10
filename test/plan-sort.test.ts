@@ -44,14 +44,15 @@ describe("排序键读回校验：畸形键被拒", () => {
 describe("排序键读回校验：自产键全部读得回", () => {
   it("null/null 的中位键是单字符，判合法", () => {
     const first = sortKeyBetween(null, null);
-    expect(first.length).toBe(1);
+    expect(first).not.toBeNull();
+    expect(first!.length).toBe(1);
     expect(isValidSortKey(first)).toBe(true);
   });
 
   it("相邻字符取中可能产出尾随 0 的键，判合法（不按尾随零拒绝）", () => {
     for (let i = 0; i < BASE62.length - 1; i += 1) {
       const key = sortKeyBetween(BASE62[i]!, BASE62[i + 1]!);
-      expect(isValidSortKey(key)).toBe(true);
+      if (key !== null) expect(isValidSortKey(key)).toBe(true);
     }
   });
 
@@ -60,7 +61,8 @@ describe("排序键读回校验：自产键全部读得回", () => {
     let prev: string | null = null;
     for (let i = 0; i < 100; i += 1) {
       const key = sortKeyBetween(prev, null);
-      keys.push(key);
+      expect(key).not.toBeNull();
+      keys.push(key!);
       prev = key;
     }
     for (const key of keys) {
@@ -71,6 +73,69 @@ describe("排序键读回校验：自产键全部读得回", () => {
       expect(keys[i]! > keys[i - 1]!).toBe(true);
     }
     expect(new Set(keys).size).toBe(100);
+  });
+});
+
+describe("midpoint 边界越界修复", () => {
+  it("左边界：null / 空串 到最小字符 0 → 返回 null 信号，不产错误侧键", () => {
+    expect(sortKeyBetween(null, "0")).toBeNull();
+    expect(sortKeyBetween("", "0")).toBeNull();
+  });
+
+  it("从最小字符 0 继续往前插：拿到 null 信号，不产出键，也不出现 undefined 串", () => {
+    let next: string | null = "0";
+    for (let i = 0; i < 100; i += 1) {
+      const k = sortKeyBetween(null, next);
+      expect(k).toBeNull();
+      if (k === null) break;
+      next = k;
+    }
+  });
+
+  it("左插产出的非空键都严格小于右侧锚点，不落在错误一侧", () => {
+    for (const anchor of BASE62) {
+      const k = sortKeyBetween(null, anchor);
+      if (k !== null) expect(k < anchor).toBe(true);
+    }
+  });
+
+  it("右侧从最大字符 z 连插 100：全部合法、严格递增、无 undefined", () => {
+    const keys: string[] = [];
+    let prev: string | null = "z";
+    for (let i = 0; i < 100; i += 1) {
+      const k = sortKeyBetween(prev, null);
+      expect(k).not.toBeNull();
+      keys.push(k!);
+      prev = k;
+    }
+    for (const k of keys) {
+      expect(isValidSortKey(k)).toBe(true);
+      expect(k.includes("undefined")).toBe(false);
+    }
+    for (let i = 1; i < keys.length; i += 1) {
+      expect(keys[i]! > keys[i - 1]!).toBe(true);
+    }
+  });
+
+  it("左侧从首个中位键连插：有房间前缀内严格递减，贴到下界后回 null 信号", () => {
+    const first = sortKeyBetween(null, null)!;
+    const keys: string[] = [];
+    let next: string | null = first;
+    for (let i = 0; i < 100; i += 1) {
+      const k = sortKeyBetween(null, next);
+      if (k === null) break;
+      keys.push(k);
+      next = k;
+    }
+    for (const k of keys) {
+      expect(isValidSortKey(k)).toBe(true);
+      expect(k.includes("undefined")).toBe(false);
+    }
+    expect(keys.length).toBeGreaterThan(0);
+    expect(keys[0]! < first).toBe(true);
+    for (let i = 1; i < keys.length; i += 1) {
+      expect(keys[i]! < keys[i - 1]!).toBe(true);
+    }
   });
 });
 

@@ -11,8 +11,9 @@ import type { DatabaseSync } from "node:sqlite";
 import { testDb } from "./helpers-db";
 import { createMockLlmAdapter } from "../src/harness/index";
 import type { PlatformEnv } from "../src/harness/env";
+import type { LlmAdapter } from "../src/harness/llm/adapter";
 import { JobStore } from "../src/app/job-store";
-import { JobRunner } from "../src/app/job-runner";
+import { JobRunner, type JobRunnerDeps } from "../src/app/job-runner";
 import { NotificationStore } from "../src/app/notify";
 import type { FetchLike } from "../src/app/job-fetch";
 
@@ -40,20 +41,33 @@ function seedUser(db: DatabaseSync): void {
   ).run("u1", 1000);
 }
 
-function makeRunner(db: DatabaseSync, fetch: FetchLike) {
+function freshMockAdapter(): { adapter: LlmAdapter; model: string } {
+  return {
+    adapter: createMockLlmAdapter([{ kind: "text", text: "今日成稿：三条要点已整理。" }]).adapter,
+    model: "mock-model",
+  };
+}
+
+function makeRunner(
+  db: DatabaseSync,
+  fetch: FetchLike,
+  adapterResult: { adapter: LlmAdapter; model: string } | null | undefined = undefined,
+) {
   const store = new JobStore({ db, now: () => REF_TS, randomUUID: () => "job-uuid" });
   const notifications = new NotificationStore({ db, now: () => REF_TS });
-  const adapter = createMockLlmAdapter([{ kind: "text", text: "今日成稿：三条要点已整理。" }]).adapter;
-  const runner = new JobRunner({
+  // 不传 adapterResult 时每次新建 mock，避免队列被跨用例消费；传 null 表示未配模型
+  const resolved = adapterResult === undefined ? freshMockAdapter() : adapterResult;
+  const deps: JobRunnerDeps = {
     db,
     now: () => REF_TS,
     randomUUID: () => "run-uuid",
     env,
-    adapterFor: async () => ({ adapter, model: "mock-model" }),
+    adapterFor: async () => resolved,
     fetch,
     notifications,
-  });
-  return { store, notifications, runner };
+  };
+  const runner = new JobRunner(deps);
+  return { store, notifications, runner, deps };
 }
 
 describe("J-E require_review=1 产出停待确认", () => {
@@ -194,6 +208,59 @@ describe("零条目归 failed", () => {
     expect(finished.status).toBe("partial");
     expect(finished.outputPath).toBeTruthy();
     expect(existsSync(finished.outputPath!)).toBe(true);
+  });
+});
+
+describe("失败归因优先级", () => {
+  it("零条目 + 未配模型：归 no_items，不被 model_failed 掩盖", async () => {
+    const db = testDb();
+    seedUser(db);
+    const outputDir = await mkdtemp(join(tmpdir(), "op-job-out-"));
+    const { store, runner } = makeRunner(db, async () => new Response(EMPTY_RSS, { status: 200 }), null);
+
+    const job = store.createJob({ uid: "u1", title: "空站简报", routineId: "r1", outputDir });
+    store.addSource("u1", job.jobId, { url: "https://empty.example.com/feed" });
+    const run = store.beginRun("u1", job.jobId, RUN_DATE);
+    const finished = await runner.run({ uid: "u1", job, runDate: RUN_DATE, runId: run.runId });
+
+    expect(finished.status).toBe("failed");
+    expect(finished.errorCode).toBe("no_items");
+    expect(finished.outputPath).toBeNull();
+    await rm(outputDir, { recursive: true, force: true });
+  });
+
+  it("有条目但未配模型：归 model_failed", async () => {
+    const db = testDb();
+    seedUser(db);
+    const outputDir = await mkdtemp(join(tmpdir(), "op-job-out-"));
+    const { store, runner } = makeRunner(db, async () => new Response(RSS_BODY, { status: 200 }), null);
+
+    const job = store.createJob({ uid: "u1", title: "有条目早报", routineId: "r1", outputDir });
+    store.addSource("u1", job.jobId, { url: "https://good.example.com/feed" });
+    const run = store.beginRun("u1", job.jobId, RUN_DATE);
+    const finished = await runner.run({ uid: "u1", job, runDate: RUN_DATE, runId: run.runId });
+
+    expect(finished.status).toBe("failed");
+    expect(finished.errorCode).toBe("model_failed");
+    expect(finished.outputPath).toBeNull();
+    await rm(outputDir, { recursive: true, force: true });
+  });
+});
+
+describe("依赖面：无 IM/外发通道", () => {
+  it("deps 键集合不含信使/webhook；通知只挂本地 NotificationStore", () => {
+    const db = testDb();
+    seedUser(db);
+    const { deps } = makeRunner(db, async () => new Response(RSS_BODY, { status: 200 }));
+
+    const keys = Object.keys(deps);
+    for (const channel of ["imSender", "webhook", "notifySender", "pushExternal", "externalNotify"]) {
+      expect(keys).not.toContain(channel);
+    }
+    expect(deps.notifications).toBeInstanceOf(NotificationStore);
+    // 出站口只有源订阅 fetch；模型走注入 adapter，没有独立外发信使
+    expect(typeof deps.fetch).toBe("function");
+    expect(typeof deps.adapterFor).toBe("function");
   });
 });
 

@@ -6,7 +6,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import type { PlanStatus } from "./plan-deps";
 import { runnableToday } from "./plan-deps-store";
-import { comparePlans } from "./plan-sort";
+import { comparePlans, parseSortKey } from "./plan-sort";
 
 /** plans 表行（列名与 DDL 对齐；与 plan-complete.ts / plan-export.ts 同口径） */
 interface PlanDbRow {
@@ -91,8 +91,9 @@ export interface PlanReadDeps {
   today: string;
 }
 
-/** 库行 → 视图行 */
+/** 库行 → 视图行；脏排序键读回时按「无分数索引」处理，回落到 planId 兜底，不把脏值带上视图 */
 function toView(row: PlanDbRow): ProjectionPlanView {
+  const sortKey = parseSortKey(row.sort_key);
   return {
     planId: row.plan_id,
     title: row.title,
@@ -110,7 +111,7 @@ function toView(row: PlanDbRow): ProjectionPlanView {
     ...(row.due_time !== null ? { dueTime: row.due_time } : {}),
     tz: row.tz,
     ...(row.priority !== null ? { priority: row.priority } : {}),
-    ...(row.sort_key !== null ? { sortKey: row.sort_key } : {}),
+    ...(sortKey !== null ? { sortKey } : {}),
     ...(row.habit_times !== null ? { habitTimes: row.habit_times } : {}),
     ...(row.parent_id !== null ? { parentId: row.parent_id } : {}),
     ...(row.recur_every !== null ? { recurEvery: row.recur_every } : {}),
