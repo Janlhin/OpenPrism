@@ -52,7 +52,7 @@ interface PlanDbRow {
 const STATUSES: readonly PlanStatus[] = ["todo", "in_progress", "testing", "done"];
 
 /** 读档案时区上下文（与 plan-store.readContext 同口径：显式缺省 → users 行 IANA/旧偏移） */
-function readContext(db: DatabaseSync, uid: string): PlanTimeContext {
+export function readContext(db: DatabaseSync, uid: string): PlanTimeContext {
   const row = db.prepare("SELECT timezone, tz_offset_minutes FROM users WHERE uid = ?").get(uid) as
     { timezone: string | null; tz_offset_minutes: number | null } | undefined;
   return { userTimezone: row?.timezone ?? null, userOffsetMinutes: row?.tz_offset_minutes ?? null };
