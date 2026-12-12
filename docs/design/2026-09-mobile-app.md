@@ -1,5 +1,9 @@
 # OpenPrism 移动端重写设计纪要（2026-09，feat/design-standalone 分支）
 
+> **已推翻（2026-12-12）**：本纪要设想的是「独立 App 自己存一份 JSONL 当唯一持久层」，与本仓现状
+> （账本在服务端 SQLite、plans 是投影）不是一回事。现口径见 [2026-12-12 第一期纪要](2026-12-12-mobile-readonly.md)，
+> 反转理由记在 [DECISIONS.md](../../DECISIONS.md) D-13。本文只作历史记录保留，不再作为实现依据。
+
 > grill-with-docs 会话的持续记录：每个设计问题一条，含结论与理由。
 > 术语表见 [CONTEXT.md](../../CONTEXT.md)；架构决定立 [ADR 0004](../adr/0004-mobile-app-rewrite.md)。
 > 前史：[2026-08 纪要](2026-08-feature-design.md)（dsh 插件路线，Q0–Q9 六批次已实现、68 测试绿）——本纪要记录其推翻与移动端重写。
