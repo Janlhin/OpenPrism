@@ -571,6 +571,68 @@ describe("HTTP API", () => {
     ).toBe(400);
   });
 
+  it("清单分组（issue #11）：建清单/归属/移出/删清单；删清单不删任务，计划回到未分组；幽灵清单 400", async () => {
+    const uid = users.get("lathan")!.uid;
+    const ledger = await ledgers.get(uid)!;
+    const http = (path: string, body: unknown, method = "POST") =>
+      fetch(`${baseUrl}${path}`, {
+        ...json(body),
+        method,
+        headers: { "Content-Type": "application/json", cookie },
+      });
+
+    // 建清单
+    const created = (await (await http("/api/plan-containers", { name: "家庭杂务" })).json()) as {
+      containerId: string;
+    };
+    expect(created.containerId).toBeTruthy();
+    let list = (await (await fetch(`${baseUrl}/api/plan-containers`, { headers: { cookie } })).json()) as {
+      containerId: string;
+      name: string;
+      planCount: number;
+    }[];
+    expect(list).toEqual([{ containerId: created.containerId, name: "家庭杂务", sortKey: "", planCount: 0 }]);
+
+    // 新建计划直接归入清单
+    const plan = (await (
+      await http("/api/plans", {
+        title: "买礼物",
+        scope: "deadline",
+        due: isoAfter(5),
+        containerId: created.containerId,
+      })
+    ).json()) as { planId: string };
+    list = (await (await fetch(`${baseUrl}/api/plan-containers`, { headers: { cookie } })).json()) as {
+      containerId: string;
+      name: string;
+      planCount: number;
+    }[];
+    expect(list[0]!.planCount).toBe(1);
+
+    // 归属幽灵清单 400，且账本不追加半截版本
+    const ghost = await http(`/api/plans/${plan.planId}/container`, { containerId: "ghost" });
+    expect(ghost.status).toBe(400);
+
+    // 移出 = 回到未分组
+    await (await http(`/api/plans/${plan.planId}/container`, { containerId: null })).json();
+    list = (await (await fetch(`${baseUrl}/api/plan-containers`, { headers: { cookie } })).json()) as {
+      containerId: string;
+      name: string;
+      planCount: number;
+    }[];
+    expect(list[0]!.planCount).toBe(0);
+
+    // 删清单：计划保留，不级联删除
+    const activeBefore = ledger.activeRecords().filter((r) => r.kind === "plan").length;
+    const removed = await http(`/api/plan-containers/${created.containerId}`, {}, "DELETE");
+    expect(removed.status).toBe(200);
+    const activeAfter = ledger.activeRecords().filter((r) => r.kind === "plan").length;
+    expect(activeAfter).toBe(activeBefore);
+
+    // 删不存在的清单 404
+    expect((await http(`/api/plan-containers/${created.containerId}`, {}, "DELETE")).status).toBe(404);
+  });
+
   it("checkin 补卡（2026-09-29）：带 date 补历史卡 → today 的 checkins 出凭据；未来 400、非法格式 400", async () => {
     const uid = users.get("lathan")!.uid;
     const ledger = await ledgers.get(uid)!;

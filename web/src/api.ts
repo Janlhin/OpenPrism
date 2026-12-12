@@ -79,6 +79,12 @@ export interface TodayPlanView {
   tz?: string;
   priority?: string;
   sortKey?: string;
+  /** 清单归属（issue #11）：缺省 = 未分组；分组只影响显示，不进状态四态 */
+  containerId?: string;
+  /** 清单名（按 containerId 关联带出；未分组省略） */
+  containerName?: string;
+  /** 附件引用（issue #10）：只存 id/name，不存二进制、不做上传；文件本体将来放数据目录外 */
+  attachments?: { id: string; name: string }[];
   /** 被 hard 前置拦截：不进「现在做」，但留在列表里 */
   blocked?: boolean;
   blockers?: string[];
@@ -350,6 +356,24 @@ export const api = {
     request<{ ok: boolean; planId: string }>(`/api/plans/${encodeURIComponent(planId)}/times`, {
       method: "PUT",
       body: JSON.stringify(times),
+    }),
+
+  // ── 清单（issue #11）：任务的分组层，只存名字 + 排序；删清单不删任务，计划回到未分组 ──
+  listContainers: () => request<{ containerId: string; name: string; planCount: number }[]>("/api/plan-containers"),
+  createContainer: (name: string) =>
+    request<{ containerId: string }>("/api/plan-containers", { method: "POST", body: JSON.stringify({ name }) }),
+  renameContainer: (id: string, name: string) =>
+    request<{ ok: boolean }>(`/api/plan-containers/${encodeURIComponent(id)}`, {
+      method: "PUT",
+      body: JSON.stringify({ name }),
+    }),
+  deleteContainer: (id: string) =>
+    request<{ ok: boolean }>(`/api/plan-containers/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  /** 调整归属清单：containerId 为 null = 回到未分组 */
+  setPlanContainer: (planId: string, containerId: string | null) =>
+    request<{ ok: boolean; planId: string }>(`/api/plans/${encodeURIComponent(planId)}/container`, {
+      method: "POST",
+      body: JSON.stringify({ containerId }),
     }),
 };
 

@@ -27,13 +27,20 @@ import {
 import type { Ledger } from "./ledger";
 import type { SyncEntry } from "./sync-log";
 import { categoryView, listCategories, progressView, todayView } from "./fold";
-import { mergePlanUpdate, parseAt, PLAN_DETAILS_MAX_CHARS } from "./plans";
-import type { PlanRecord } from "./ledger";
+import { mergePlanUpdate, parseAt, PLAN_DETAILS_MAX_CHARS, validateAttachments } from "./plans";
+import type { PlanAttachmentRef, PlanRecord } from "./ledger";
 import { plansSource } from "./plan-source";
 import { listProjectionPlans } from "./plan-read";
-import { readContext, setPlanStatus, updatePlanTimes } from "./plan-write";
+import { readContext, setPlanContainer, setPlanStatus, updatePlanTimes } from "./plan-write";
 import { parseQuickTime, quickTimeFields } from "./quick-time";
 import type { PlanTimeContext } from "./plan-time";
+import {
+  createContainer,
+  deleteContainer,
+  getContainer,
+  listContainers,
+  renameContainer,
+} from "./plan-containers-store";
 import { buildExportJson, buildExportMarkdown, type ExportConversation } from "./export";
 import { ModelNotConfiguredError, ModelNotMultimodalError, type ConversationStore } from "./conversations";
 import { parseAttachments } from "./attachments";
@@ -1660,6 +1667,8 @@ async function handle(
       timesPerPeriod?: number;
       goalId?: string;
       details?: string;
+      containerId?: string | null;
+      attachments?: unknown;
     };
     if (body.goalId !== undefined)
       return sendError(res, 400, "目标层级（方向/阶段/项目）已下线，计划都是独立待办，不收 goalId");
@@ -1700,6 +1709,19 @@ async function handle(
     // 命中并通过校验：legacy due 只取解析出的截止日；解析失败才退回请求自带的 legacy due
     const legacyDue =
       quickFields === null ? (body.due !== undefined && body.due !== "" ? body.due : undefined) : quickFields.legacyDue;
+    // 清单归属（issue #11）：给了 containerId 必须是本用户既有清单；null/省略 = 未分组
+    if (body.containerId !== undefined && body.containerId !== null) {
+      if (getContainer(deps.db, uid, String(body.containerId)) === undefined) {
+        return sendError(res, 400, "清单不存在或不属于当前用户");
+      }
+    }
+    // 附件引用位（issue #10）：只存 id/name，不存二进制；校验拒收多出的键与大块内容
+    let attachments: PlanAttachmentRef[] | undefined;
+    try {
+      attachments = validateAttachments(body.attachments);
+    } catch (error) {
+      return sendError(res, 400, String((error as Error).message));
+    }
     const ledger = await deps.ledgerFor(uid);
     const record = await ledger.append({
       kind: "plan",
@@ -1712,6 +1734,8 @@ async function handle(
       ...(body.ndays !== undefined ? { ndays: body.ndays } : {}),
       ...(body.timesPerPeriod !== undefined ? { timesPerPeriod: body.timesPerPeriod } : {}),
       ...(details !== undefined && details !== "" ? { details } : {}),
+      ...(body.containerId !== undefined && body.containerId !== null ? { containerId: String(body.containerId) } : {}),
+      ...(attachments !== undefined ? { attachments } : {}),
     });
     return sendJson(res, 200, { planId: (record as { planId: string }).planId, ts: record.ts });
   }
@@ -1729,15 +1753,28 @@ async function handle(
       timesPerPeriod?: number;
       goalId?: string;
       details?: string;
+      containerId?: string | null;
+      attachments?: unknown;
     };
     if (body.goalId !== undefined)
       return sendError(res, 400, "目标层级（方向/阶段/项目）已下线，计划都是独立待办，不收 goalId");
+    if (body.containerId !== undefined && body.containerId !== null) {
+      if (getContainer(deps.db, uid, String(body.containerId)) === undefined) {
+        return sendError(res, 400, "清单不存在或不属于当前用户");
+      }
+    }
+    let attachments: PlanAttachmentRef[] | undefined;
+    try {
+      attachments = validateAttachments(body.attachments);
+    } catch (error) {
+      return sendError(res, 400, String((error as Error).message));
+    }
     const ledger = await deps.ledgerFor(uid);
     const hit = ledger.activeRecords().find((r) => r.kind === "plan" && (r as { planId: string }).planId === planId);
     if (!hit) return sendError(res, 404, `planId "${planId}" 不存在`);
     try {
       // details 三态（2026-10-17）：不传=保持、空白串=清除、非空=设置——mergePlanUpdate 内同源校验（含 8000 字上限）
-      const merged = mergePlanUpdate(hit as PlanRecord, body);
+      const merged = mergePlanUpdate(hit as PlanRecord, { ...body, attachments });
       await ledger.append({ ...merged, kind: "plan", source: "ui" });
       await ledger.append({ kind: "void", source: "ui", targetSeq: hit.seq, reason: "更新计划" });
       return sendJson(res, 200, { ok: true, planId, title: merged.title });
@@ -1783,6 +1820,55 @@ async function handle(
       await updatePlanTimes(
         { db: deps.db, now: deps.env.now, randomUUID, ledgerFor: deps.ledgerFor },
         { uid, planId, times: body },
+      );
+      return sendJson(res, 200, { ok: true, planId });
+    } catch (error) {
+      const msg = String((error as Error).message);
+      return sendError(res, msg.includes("不存在") ? 404 : 400, msg);
+    }
+  }
+
+  // 清单（issue #11）：任务的分组层，只存名字 + 排序，不承载状态。删清单不级联删任务——
+  // 归属它的计划 container_id 置空回到未分组（plan-containers-store.deleteContainer）。
+  const containersMatch = /^\/api\/plan-containers(?:\/([^/]+))?$/.exec(path);
+  if (containersMatch && method === "GET") {
+    return sendJson(res, 200, listContainers(deps.db, uid));
+  }
+  if (containersMatch && method === "POST") {
+    const body = (await readBody(req)) as { name?: string };
+    try {
+      const result = createContainer({ db: deps.db, now: deps.env.now, randomUUID }, uid, String(body.name ?? ""));
+      return sendJson(res, 200, result);
+    } catch (error) {
+      return sendError(res, 400, String((error as Error).message));
+    }
+  }
+  if (containersMatch && (method === "PUT" || method === "DELETE")) {
+    const containerId = decodeURIComponent(containersMatch[1]!);
+    try {
+      if (method === "PUT") {
+        const body = (await readBody(req)) as { name?: string };
+        renameContainer({ db: deps.db, now: deps.env.now, randomUUID }, uid, containerId, String(body.name ?? ""));
+      } else {
+        deleteContainer({ db: deps.db, now: deps.env.now, randomUUID }, uid, containerId);
+      }
+      return sendJson(res, 200, { ok: true, containerId });
+    } catch (error) {
+      const msg = String((error as Error).message);
+      return sendError(res, msg.includes("不存在") ? 404 : 400, msg);
+    }
+  }
+
+  // 调整计划归属清单：containerId 为 null = 回到未分组；分组只影响显示，不进四态状态机。
+  const planContainerMatch = /^\/api\/plans\/([^/]+)\/container$/.exec(path);
+  if (planContainerMatch && method === "POST") {
+    const planId = decodeURIComponent(planContainerMatch[1]!);
+    const body = (await readBody(req)) as { containerId?: string | null };
+    const containerId = body.containerId === undefined ? null : body.containerId;
+    try {
+      await setPlanContainer(
+        { db: deps.db, now: deps.env.now, randomUUID, ledgerFor: deps.ledgerFor },
+        { uid, planId, containerId },
       );
       return sendJson(res, 200, { ok: true, planId });
     } catch (error) {

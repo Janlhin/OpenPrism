@@ -74,6 +74,8 @@ CREATE TABLE IF NOT EXISTS ledger_entries (
   g_next_step TEXT,
   g_status    TEXT,
   plan_goal_id TEXT,
+  container_id TEXT,
+  attachments_json TEXT,
   PRIMARY KEY (uid, seq)
 );
 CREATE INDEX IF NOT EXISTS idx_ledger_kind_time ON ledger_entries(uid, kind, time);
@@ -103,6 +105,8 @@ CREATE TABLE IF NOT EXISTS plans (
   sort_key       TEXT,
   habit_times    INTEGER,
   parent_id      TEXT,
+  container_id   TEXT,
+  attachments_json TEXT,
   -- 重复三字段组（第 3 片，docs §4）：recur_* 随账本事件落库，投影可重建；lunar/legal 默认 0（本片不接日历）
   recur_every    INTEGER,
   recur_unit     TEXT,
@@ -147,6 +151,19 @@ CREATE TABLE IF NOT EXISTS plan_deps (
   PRIMARY KEY (before_id, after_id)
 );
 CREATE INDEX IF NOT EXISTS idx_plan_deps_after ON plan_deps(after_id);
+
+-- 清单（issue #11）：任务的分组层，只存名字 + 排序，不承载状态。删除清单不级联删任务——
+-- 归属该清单的计划 container_id 置空回到未分组（写服务 plan-containers-store.ts）。
+CREATE TABLE IF NOT EXISTS plan_containers (
+  container_id TEXT NOT NULL,
+  uid          TEXT NOT NULL,
+  name         TEXT NOT NULL,
+  sort_key     TEXT NOT NULL DEFAULT '',
+  created_ts   INTEGER NOT NULL,
+  updated_ts   INTEGER NOT NULL,
+  PRIMARY KEY (uid, container_id)
+);
+CREATE INDEX IF NOT EXISTS idx_plan_containers_uid ON plan_containers(uid);
 
 CREATE TABLE IF NOT EXISTS conversations (
   cid           TEXT PRIMARY KEY,
@@ -677,6 +694,8 @@ export function ensureGoalKind(db: DatabaseSync): void {
       g_next_step TEXT,
       g_status    TEXT,
       plan_goal_id TEXT,
+      container_id TEXT,
+      attachments_json TEXT,
       PRIMARY KEY (uid, seq)
     );
     INSERT INTO ledger_entries_rebuild (uid, seq, kind, ts, source, actor_conv, actor_agent, time, category, note, value, unit, attrs_json, plan_id, title, scope, due, ndays, checkin_plan_id, at, done, target_seq, reason)
@@ -773,6 +792,8 @@ export function ensureStatusKind(db: DatabaseSync): void {
       sort_key    TEXT,
       tz          TEXT,
       from_status TEXT,
+      container_id TEXT,
+      attachments_json TEXT,
       PRIMARY KEY (uid, seq)
     );
     INSERT INTO ledger_entries_rebuild (${colList}) SELECT ${colList} FROM ledger_entries;
@@ -808,6 +829,8 @@ export function ensurePlansInvariants(db: DatabaseSync): void {
   ensureColumn(db, "plans", "recur_lunar", "INTEGER NOT NULL DEFAULT 0");
   ensureColumn(db, "plans", "recur_legal", "INTEGER NOT NULL DEFAULT 0");
   ensureColumn(db, "plans", "recur_until", "TEXT");
+  ensureColumn(db, "plans", "container_id", "TEXT"); // 清单归属（issue #11）：重建 INSERT SELECT 原样搬走
+  ensureColumn(db, "plans", "attachments_json", "TEXT"); // 附件引用位（issue #10）：只存 id/name，不存二进制
   db.exec("BEGIN IMMEDIATE");
   try {
     db.exec(`
@@ -832,6 +855,8 @@ export function ensurePlansInvariants(db: DatabaseSync): void {
       sort_key       TEXT,
       habit_times    INTEGER,
       parent_id      TEXT,
+      container_id   TEXT,
+      attachments_json TEXT,
       recur_every    INTEGER,
       recur_unit     TEXT,
       recur_mode     TEXT,
@@ -854,7 +879,7 @@ export function ensurePlansInvariants(db: DatabaseSync): void {
       plan_id, uid, title, details, status, dropped, drop_reason,
       start_date, start_time, scheduled_date, scheduled_time,
       wait_date, wait_time, due_date, due_time, tz,
-      priority, sort_key, habit_times, parent_id,
+      priority, sort_key, habit_times, parent_id, container_id, attachments_json,
       recur_every, recur_unit, recur_mode, recur_base, recur_days, recur_monthdays,
       recur_lunar, recur_legal, recur_until,
       ledger_seq, created_ts, updated_ts
@@ -862,7 +887,7 @@ export function ensurePlansInvariants(db: DatabaseSync): void {
       plan_id, uid, title, details, status, dropped, drop_reason,
       start_date, start_time, scheduled_date, scheduled_time,
       wait_date, wait_time, due_date, due_time, tz,
-      priority, sort_key, habit_times, parent_id,
+      priority, sort_key, habit_times, parent_id, container_id, attachments_json,
       recur_every, recur_unit, recur_mode, recur_base, recur_days, recur_monthdays,
       recur_lunar, recur_legal, recur_until,
       ledger_seq, created_ts, updated_ts
@@ -970,6 +995,8 @@ export function openDb(dbPath: string): DatabaseSync {
   ensureColumn(db, "plans", "recur_lunar", "INTEGER NOT NULL DEFAULT 0");
   ensureColumn(db, "plans", "recur_legal", "INTEGER NOT NULL DEFAULT 0");
   ensureColumn(db, "plans", "recur_until", "TEXT");
+  ensureColumn(db, "plans", "container_id", "TEXT"); // 清单归属（issue #11）：重建 INSERT SELECT 要原样搬走
+  ensureColumn(db, "plans", "attachments_json", "TEXT"); // 附件引用位（issue #10）：只存 id/name，不存二进制
   ensurePlansInvariants(db); // 存量库 plans 补三时间 CHECK 不变量（重建表，幂等，2026-12-09 第 2 片）
   // 习惯化 + 任务编辑新列（2026-09-30）：必须在 ensureGoalKind 之后——重建会 DROP 原表，先加的列会被带走
   ensureColumn(db, "ledger_entries", "times_per_period", "INTEGER");
@@ -1001,6 +1028,8 @@ export function openDb(dbPath: string): DatabaseSync {
   ensureColumn(db, "ledger_entries", "priority", "TEXT");
   ensureColumn(db, "ledger_entries", "sort_key", "TEXT");
   ensureColumn(db, "ledger_entries", "tz", "TEXT");
+  ensureColumn(db, "ledger_entries", "container_id", "TEXT"); // 清单归属（issue #11）：账本事件字段，投影可重建
+  ensureColumn(db, "ledger_entries", "attachments_json", "TEXT"); // 附件引用位（issue #10）：只存引用，不进二进制
   // 设备同步出处（2026-12-12）：落账行持久化来源设备 + 来源序号，跨批次 void 凭此回查真实目标 seq
   ensureColumn(db, "ledger_entries", "source_dev", "TEXT");
   ensureColumn(db, "ledger_entries", "source_seq", "INTEGER");

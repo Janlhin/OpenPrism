@@ -2,7 +2,7 @@
 // 防两侧校验/合并规则漂移。修订 = 追加新版本 + void 旧记录（planId 稳定）。
 // 2026-09-30 目标层级下线：goalId 不再是合法入参；历史行的 goalId 在修订时剥离（新版本即独立计划）。
 
-import type { PlanRecord } from "./ledger";
+import type { PlanAttachmentRef, PlanRecord } from "./ledger";
 
 /** 时刻解析（record_flow/checkin_plan 的补卡共用）：
  * date 缺省=注入时钟的今天、time 缺省=当前时分；date 晚于当地今天抛错（未来不可预记） */
@@ -30,13 +30,51 @@ export function parseAt(date: string | undefined, time: string | undefined, now:
 /** 计划执行内容上限（2026-10-17 计划执行内容存储与AI读取）：自由文本；三分化课表约 2KB/天，8000 字留足余量 */
 export const PLAN_DETAILS_MAX_CHARS = 8000;
 
+/** 附件个数上限（issue #10）：引用位只挂标识，不存二进制；单条计划挂少量引用即可 */
+const ATTACHMENT_MAX = 6;
+/** 附件名长度上限：名字只是引用标签 */
+const ATTACHMENT_NAME_MAX = 200;
+
+/**
+ * 校验附件引用位（issue #10）：只收 id/name 字符串，不存二进制、不收 base64 之类的大块内容。
+ * undefined/null = 未提供（保留旧值）；空数组 = 清空。多出的键一律拒收，避免把二进制字段混进账本。
+ */
+export function validateAttachments(input: unknown): PlanAttachmentRef[] | undefined {
+  if (input === undefined || input === null) return undefined;
+  if (!Array.isArray(input)) throw new Error("attachments 必须是数组");
+  if (input.length > ATTACHMENT_MAX) throw new Error(`附件最多 ${ATTACHMENT_MAX} 个`);
+  return input.map((item, i) => {
+    if (typeof item !== "object" || item === null || Array.isArray(item)) {
+      throw new Error(`附件 ${i + 1} 必须是对象`);
+    }
+    const rec = item as Record<string, unknown>;
+    const id = typeof rec.id === "string" ? rec.id.trim() : "";
+    const name = typeof rec.name === "string" ? rec.name.trim() : "";
+    if (id === "") throw new Error(`附件 ${i + 1} 缺少 id`);
+    if (name === "") throw new Error(`附件 ${i + 1} 缺少 name`);
+    if (name.length > ATTACHMENT_NAME_MAX) throw new Error("附件名过长（≤200 字）");
+    const extra = Object.keys(rec).filter((k) => k !== "id" && k !== "name");
+    if (extra.length > 0) throw new Error(`附件只允许 id 与 name，不允许 ${extra.join("/")}`);
+    return { id, name };
+  });
+}
+
 /** 计划修订的校验+合并（纯函数，返回 append payload 的业务字段；seq/ts/source/actor 由调用方按写入方落账）。
  * 部分更新语义：title 空白串=未提供；周期切换不残留 due/ndays；goalId 修订时一律剥离（目标层级已下线）。
  * timesPerPeriod（2026-09-30 习惯化）：undefined=保留；提供须 ≥1 整数且 scope ∈ day/week/month/year（习惯续期）。
  * details（2026-10-17）：undefined=保留；非空白串=设置（trim）；空白串=清除。 */
 export function mergePlanUpdate(
   cur: PlanRecord,
-  changes: { title?: string; scope?: string; due?: string; ndays?: number; timesPerPeriod?: number; details?: string },
+  changes: {
+    title?: string;
+    scope?: string;
+    due?: string;
+    ndays?: number;
+    timesPerPeriod?: number;
+    details?: string;
+    containerId?: string | null;
+    attachments?: PlanAttachmentRef[];
+  },
 ): Omit<PlanRecord, "seq" | "ts" | "source" | "actor"> {
   const scopes = ["day", "week", "month", "year", "ndays", "deadline"] as const;
   const nextScope = changes.scope !== undefined ? scopes.find((s) => s === changes.scope) : undefined;
@@ -84,6 +122,8 @@ export function mergePlanUpdate(
     timesPerPeriod: _oldTimes,
     goalId: _oldGoalId,
     details: _oldDetails,
+    containerId: _oldContainer,
+    attachments: _oldAttachments,
     ...snapshot
   } = cur;
   const detailsInput = typeof changes.details === "string" ? changes.details.trim() : undefined;
@@ -98,6 +138,22 @@ export function mergePlanUpdate(
       : detailsInput === ""
         ? {}
         : { details: detailsInput };
+  // 清单归属（issue #11）：undefined=保留；null=回到未分组；非空=移入该清单
+  const nextContainer =
+    changes.containerId === undefined
+      ? _oldContainer !== undefined
+        ? { containerId: _oldContainer }
+        : {}
+      : changes.containerId === null
+        ? {}
+        : { containerId: changes.containerId };
+  // 附件引用位（issue #10）：undefined=保留；空数组=清空；非空=替换为校验后的引用列表
+  const nextAttachments =
+    changes.attachments === undefined
+      ? _oldAttachments !== undefined
+        ? { attachments: _oldAttachments }
+        : {}
+      : { attachments: changes.attachments };
   return {
     ...snapshot,
     ...(newTitle !== undefined && newTitle !== "" ? { title: newTitle } : {}),
@@ -106,5 +162,7 @@ export function mergePlanUpdate(
     ...(nextNdays !== undefined ? { ndays: nextNdays } : {}),
     ...(nextTimes !== undefined ? { timesPerPeriod: nextTimes } : {}),
     ...nextDetails,
+    ...nextContainer,
+    ...nextAttachments,
   };
 }

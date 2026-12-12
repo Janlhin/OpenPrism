@@ -5,7 +5,7 @@
 // （Ledger.append 把账本插入与投影 upsert 包在同一事务；重建函数自己包裹事务）。
 
 import type { DatabaseSync, SQLInputValue } from "node:sqlite";
-import type { LedgerRecord, PlanRecord, StatusRecord } from "./ledger";
+import type { LedgerRecord, PlanAttachmentRef, PlanRecord, StatusRecord } from "./ledger";
 import { rowToLedgerRecord } from "./ledger";
 import { projectPlans, type PlanRow } from "./plan-project";
 import { resolvePlanTimes, type PlanTimeContext, type PlanTimeInput } from "./plan-time";
@@ -43,11 +43,11 @@ const INSERT_SQL = `
     plan_id, uid, title, details, status, dropped, drop_reason,
     start_date, start_time, scheduled_date, scheduled_time,
     wait_date, wait_time, due_date, due_time, tz,
-    priority, sort_key, habit_times, parent_id,
+    priority, sort_key, habit_times, parent_id, container_id, attachments_json,
     recur_every, recur_unit, recur_mode, recur_base, recur_days, recur_monthdays,
     recur_lunar, recur_legal, recur_until,
     ledger_seq, created_ts, updated_ts
-  ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 `;
 
 // 冲突时只更新投影列：created_ts 保留最早版本（不被修订覆盖）；
@@ -71,6 +71,8 @@ const UPSERT_SQL = `${INSERT_SQL}
     tz = excluded.tz,
     habit_times = excluded.habit_times,
     parent_id = excluded.parent_id,
+    container_id = excluded.container_id,
+    attachments_json = excluded.attachments_json,
     recur_every = excluded.recur_every,
     recur_unit = excluded.recur_unit,
     recur_mode = excluded.recur_mode,
@@ -107,6 +109,8 @@ function rowParams(uid: string, row: PlanRow): SQLInputValue[] {
     row.sortKey ?? null,
     row.habitTimes ?? null,
     row.parentId ?? null,
+    row.containerId ?? null,
+    row.attachments !== undefined && row.attachments.length > 0 ? JSON.stringify(row.attachments) : null,
     row.recurEvery ?? null,
     row.recurUnit ?? null,
     row.recurMode ?? null,
@@ -157,6 +161,8 @@ function rowFromRecord(uid: string, record: PlanRecord & PlanTimeFields, status:
     ...(record.dueDate !== undefined ? { dueDate: record.dueDate } : {}),
     ...(record.dueTime !== undefined ? { dueTime: record.dueTime } : {}),
     ...(record.parentId !== undefined ? { parentId: record.parentId } : {}),
+    ...(record.containerId !== undefined ? { containerId: record.containerId } : {}),
+    ...(record.attachments !== undefined ? { attachments: record.attachments } : {}),
     ...(record.recurEvery !== undefined ? { recurEvery: record.recurEvery } : {}),
     ...(record.recurUnit !== undefined ? { recurUnit: record.recurUnit } : {}),
     ...(record.recurMode !== undefined ? { recurMode: record.recurMode } : {}),
@@ -227,6 +233,8 @@ interface PlanDbRow {
   sort_key: string | null;
   habit_times: number | null;
   parent_id: string | null;
+  container_id: string | null;
+  attachments_json: string | null;
   recur_every: number | null;
   recur_unit: string | null;
   recur_mode: string | null;
@@ -264,6 +272,8 @@ function rowToPlanRow(r: PlanDbRow): PlanRow {
     ...(r.sort_key !== null ? { sortKey: r.sort_key } : {}),
     ...(r.habit_times !== null ? { habitTimes: r.habit_times } : {}),
     ...(r.parent_id !== null ? { parentId: r.parent_id } : {}),
+    ...(r.container_id !== null ? { containerId: r.container_id } : {}),
+    ...(r.attachments_json !== null ? { attachments: JSON.parse(r.attachments_json) as PlanAttachmentRef[] } : {}),
     ...(r.recur_every !== null ? { recurEvery: r.recur_every } : {}),
     ...(r.recur_unit !== null ? { recurUnit: r.recur_unit as PlanRow["recurUnit"] } : {}),
     ...(r.recur_mode !== null ? { recurMode: r.recur_mode as PlanRow["recurMode"] } : {}),
@@ -568,6 +578,8 @@ export function migrateLedgerToPlans(db: DatabaseSync): { upserted: number; skip
         ? { habitTimes: winner.timesPerPeriod }
         : {}),
       ...(winner.parentId !== undefined ? { parentId: winner.parentId } : {}),
+      ...(winner.containerId !== undefined ? { containerId: winner.containerId } : {}),
+      ...(winner.attachments !== undefined ? { attachments: winner.attachments } : {}),
       ...(winner.recurEvery !== undefined ? { recurEvery: winner.recurEvery } : {}),
       ...(winner.recurUnit !== undefined ? { recurUnit: winner.recurUnit } : {}),
       ...(winner.recurMode !== undefined ? { recurMode: winner.recurMode } : {}),
