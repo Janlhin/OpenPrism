@@ -36,7 +36,15 @@ export const PLAN_DETAILS_MAX_CHARS = 8000;
  * details（2026-10-17）：undefined=保留；非空白串=设置（trim）；空白串=清除。 */
 export function mergePlanUpdate(
   cur: PlanRecord,
-  changes: { title?: string; scope?: string; due?: string; ndays?: number; timesPerPeriod?: number; details?: string },
+  changes: {
+    title?: string;
+    scope?: string;
+    due?: string;
+    ndays?: number;
+    timesPerPeriod?: number;
+    details?: string;
+    containerId?: string | null;
+  },
 ): Omit<PlanRecord, "seq" | "ts" | "source" | "actor"> {
   const scopes = ["day", "week", "month", "year", "ndays", "deadline"] as const;
   const nextScope = changes.scope !== undefined ? scopes.find((s) => s === changes.scope) : undefined;
@@ -84,6 +92,7 @@ export function mergePlanUpdate(
     timesPerPeriod: _oldTimes,
     goalId: _oldGoalId,
     details: _oldDetails,
+    containerId: _oldContainer,
     ...snapshot
   } = cur;
   const detailsInput = typeof changes.details === "string" ? changes.details.trim() : undefined;
@@ -98,6 +107,15 @@ export function mergePlanUpdate(
       : detailsInput === ""
         ? {}
         : { details: detailsInput };
+  // 清单归属（issue #11）：undefined=保留；null=回到未分组；非空=移入该清单
+  const nextContainer =
+    changes.containerId === undefined
+      ? _oldContainer !== undefined
+        ? { containerId: _oldContainer }
+        : {}
+      : changes.containerId === null
+        ? {}
+        : { containerId: changes.containerId };
   return {
     ...snapshot,
     ...(newTitle !== undefined && newTitle !== "" ? { title: newTitle } : {}),
@@ -106,5 +124,6 @@ export function mergePlanUpdate(
     ...(nextNdays !== undefined ? { ndays: nextNdays } : {}),
     ...(nextTimes !== undefined ? { timesPerPeriod: nextTimes } : {}),
     ...nextDetails,
+    ...nextContainer,
   };
 }

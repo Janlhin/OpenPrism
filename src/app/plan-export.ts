@@ -30,6 +30,7 @@ interface PlanRow {
   sort_key: string | null;
   habit_times: number | null;
   parent_id: string | null;
+  container_id: string | null;
   ledger_seq: number | null;
   created_ts: number | null;
   updated_ts: number | null;
@@ -41,7 +42,7 @@ function tableExists(db: DatabaseSync, name: string): boolean {
 }
 
 /** 行 → 导出对象；空字段整段省略，不写空属性行；脏排序键按无分数索引处理，不带上脏值。 */
-function toAdocPlan(row: PlanRow, dependsOn: string[]): AdocPlan {
+function toAdocPlan(row: PlanRow, dependsOn: string[], containerName?: string): AdocPlan {
   const sortKey = parseSortKey(row.sort_key);
   return {
     planId: row.plan_id,
@@ -58,6 +59,7 @@ function toAdocPlan(row: PlanRow, dependsOn: string[]): AdocPlan {
     ...(row.priority ? { priority: row.priority } : {}),
     ...(sortKey !== null ? { sortKey } : {}),
     ...(row.parent_id ? { parentId: row.parent_id } : {}),
+    ...(containerName !== undefined ? { containerName } : {}),
     ...(row.details ? { details: row.details } : {}),
     dependsOn,
     // 重复列由第 3 片落库；本片接口预留，投影读出前恒为 null。
@@ -74,20 +76,23 @@ function readPlans(db: DatabaseSync): AdocPlan[] {
 
   const rows = db
     .prepare(
-      `SELECT plan_id, uid, title, details, status, dropped, drop_reason,
-              start_date, start_time, scheduled_date, scheduled_time, wait_date, wait_time,
-              due_date, due_time, tz, priority, sort_key, habit_times, parent_id,
-              ledger_seq, created_ts, updated_ts
-         FROM plans
-        ORDER BY plan_id`,
+      `SELECT p.plan_id, p.uid, p.title, p.details, p.status, p.dropped, p.drop_reason,
+              p.start_date, p.start_time, p.scheduled_date, p.scheduled_time, p.wait_date, p.wait_time,
+              p.due_date, p.due_time, p.tz, p.priority, p.sort_key, p.habit_times, p.parent_id,
+              p.container_id,
+              c.name AS container_name,
+              p.ledger_seq, p.created_ts, p.updated_ts
+         FROM plans p
+         LEFT JOIN plan_containers c ON c.uid = p.uid AND c.container_id = p.container_id
+        ORDER BY p.plan_id`,
     )
-    .all() as unknown as PlanRow[];
+    .all() as unknown as (PlanRow & { container_name: string | null })[];
 
   return rows.map((row) => {
     const dependsOn = depStmt
       ? (depStmt.all(row.plan_id) as unknown as { before_id: string }[]).map((d) => d.before_id)
       : [];
-    return toAdocPlan(row, dependsOn);
+    return toAdocPlan(row, dependsOn, row.container_name ?? undefined);
   });
 }
 

@@ -32,6 +32,8 @@ export interface PlanRow {
   sortKey?: string;
   habitTimes?: number;
   parentId?: string;
+  /** 清单归属（issue #11）：缺省 = 未分组；分组只影响显示，不进状态四态 */
+  containerId?: string;
   // ── 第 3 片：重复三字段组（随账本折叠上来，重建前后逐行相等） ──
   recurEvery?: number;
   recurUnit?: "day" | "week" | "month";
@@ -129,6 +131,7 @@ export function projectPlans(records: LedgerRecord[]): PlanRow[] {
       ...(winner.sortKey !== undefined ? { sortKey: winner.sortKey } : {}),
       ...(habit && winner.timesPerPeriod !== undefined ? { habitTimes: winner.timesPerPeriod } : {}),
       ...(winner.parentId !== undefined ? { parentId: winner.parentId } : {}),
+      ...(winner.containerId !== undefined ? { containerId: winner.containerId } : {}),
       ...(winner.recurEvery !== undefined ? { recurEvery: winner.recurEvery } : {}),
       ...(winner.recurUnit !== undefined ? { recurUnit: winner.recurUnit } : {}),
       ...(winner.recurMode !== undefined ? { recurMode: winner.recurMode } : {}),

@@ -9,6 +9,7 @@ import type { Ledger, PlanRecord } from "./ledger";
 import type { PlanStatus } from "./plan-deps";
 import { resolvePlanTimes, type PlanTimeContext, type PlanTimeInput, type PlanTimePair } from "./plan-time";
 import type { PlanTimeFields } from "./plan-store";
+import { getContainer } from "./plan-containers-store";
 
 export interface PlanWriteDeps {
   db: DatabaseSync;
@@ -38,6 +39,7 @@ interface PlanDbRow {
   priority: string | null;
   sort_key: string | null;
   parent_id: string | null;
+  container_id: string | null;
   recur_every: number | null;
   recur_unit: string | null;
   recur_mode: string | null;
@@ -79,6 +81,7 @@ function snapshotFromRow(
     ...(winner?.timesPerPeriod !== undefined ? { timesPerPeriod: winner.timesPerPeriod } : {}),
     ...(row.details !== null ? { details: row.details } : {}),
     ...(row.parent_id !== null ? { parentId: row.parent_id } : {}),
+    ...(row.container_id !== null ? { containerId: row.container_id } : {}),
     ...(row.recur_every !== null ? { recurEvery: row.recur_every } : {}),
     ...(row.recur_unit !== null ? { recurUnit: row.recur_unit as PlanRecord["recurUnit"] } : {}),
     ...(row.recur_mode !== null ? { recurMode: row.recur_mode as PlanRecord["recurMode"] } : {}),
@@ -227,6 +230,37 @@ export async function updatePlanTimes(
   const record = await ledger.append(snapshot, deps.now());
   if (winner !== undefined) {
     await ledger.append({ kind: "void", source: "ui", targetSeq: winner.seq, reason: "更新计划时间" }, deps.now());
+  }
+  return { planId: (record as PlanRecord).planId };
+}
+
+/**
+ * 调整计划归属清单（issue #11）：containerId 为 null = 回到未分组。
+ * 落账走 plan 修订路径（新快照版本，同 planId seq 最大者胜）；清单是分组层，
+ * 不进四态状态机。分组只影响显示，删清单不删任务。
+ */
+export async function setPlanContainer(
+  deps: PlanWriteDeps,
+  args: { uid: string; planId: string; containerId: string | null },
+): Promise<{ planId: string }> {
+  const row = readPlan(deps.db, args.uid, args.planId);
+  if (row === undefined) throw new Error(`计划「${args.planId}」不存在或不属于当前用户`);
+
+  if (args.containerId !== null && getContainer(deps.db, args.uid, args.containerId) === undefined) {
+    throw new Error(`清单「${args.containerId}」找不到或不属于当前用户`);
+  }
+
+  const patch: Partial<PlanRecord> =
+    args.containerId === null ? { containerId: undefined } : { containerId: args.containerId };
+
+  const ledger = await deps.ledgerFor(args.uid);
+  const winner = ledger.activeRecords().find((r) => r.kind === "plan" && (r as PlanRecord).planId === args.planId) as
+    PlanRecord | undefined;
+
+  const snapshot = snapshotFromRow(row, winner, patch);
+  const record = await ledger.append(snapshot, deps.now());
+  if (winner !== undefined) {
+    await ledger.append({ kind: "void", source: "ui", targetSeq: winner.seq, reason: "调整归属清单" }, deps.now());
   }
   return { planId: (record as PlanRecord).planId };
 }

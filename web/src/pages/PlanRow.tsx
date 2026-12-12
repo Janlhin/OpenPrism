@@ -208,6 +208,9 @@ function ProjectionPlanRow({
         </div>
         <div className="mt-0.5 flex items-center gap-2 text-[13px]">
           {time.text !== "" && <span className={`num ${toneClass(time.tone)}`}>{time.text}</span>}
+          {plan.containerName !== undefined && (
+            <span className="shrink-0 rounded bg-surface2 px-1.5 py-0.5 text-xs text-ink2">{plan.containerName}</span>
+          )}
           {plan.dropped === true && plan.dropReason !== undefined && (
             <span className="text-ink3">已放弃：{plan.dropReason}</span>
           )}

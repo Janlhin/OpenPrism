@@ -34,6 +34,8 @@ export interface AdocPlan {
   priority?: string;
   sortKey?: string;
   parentId?: string;
+  /** 清单名（issue #11）：只带出分组标签，不进状态四态；未分组整段省略 */
+  containerName?: string;
   details?: string;
   /**
    * 前置依赖 planId 列表。口径（设计 §6）：只收 hard 依赖——hard 未完成时后续不进「可做」；
@@ -123,6 +125,7 @@ export function renderPlanAdoc(plan: AdocPlan): string {
     if (plan.recur.until) lines.push(`:recur-until: ${plan.recur.until}`);
   }
   if (plan.parentId) lines.push(`:parent: ${plan.parentId}`);
+  if (plan.containerName) lines.push(`:container: ${plan.containerName}`);
 
   const details = plan.details?.trim();
   if (details) {

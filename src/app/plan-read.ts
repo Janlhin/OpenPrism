@@ -6,6 +6,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import type { PlanStatus } from "./plan-deps";
 import { runnableToday } from "./plan-deps-store";
+import { listContainers } from "./plan-containers-store";
 import { comparePlans, parseSortKey } from "./plan-sort";
 
 /** plans 表行（列名与 DDL 对齐；与 plan-complete.ts / plan-export.ts 同口径） */
@@ -30,6 +31,7 @@ interface PlanDbRow {
   sort_key: string | null;
   habit_times: number | null;
   parent_id: string | null;
+  container_id: string | null;
   recur_every: number | null;
   recur_unit: string | null;
   recur_mode: string | null;
@@ -62,6 +64,10 @@ export interface ProjectionPlanView {
   sortKey?: string;
   habitTimes?: number;
   parentId?: string;
+  /** 清单归属（issue #11）：缺省 = 未分组；分组只影响显示 */
+  containerId?: string;
+  /** 清单名（按 containerId 关联 plan_containers 带出；清单被删后此段省略） */
+  containerName?: string;
   recurEvery?: number;
   recurUnit?: "day" | "week" | "month";
   recurMode?: "fixed" | "catchup" | "after_done";
@@ -92,7 +98,7 @@ export interface PlanReadDeps {
 }
 
 /** 库行 → 视图行；脏排序键读回时按「无分数索引」处理，回落到 planId 兜底，不把脏值带上视图 */
-function toView(row: PlanDbRow): ProjectionPlanView {
+function toView(row: PlanDbRow, containerName?: string): ProjectionPlanView {
   const sortKey = parseSortKey(row.sort_key);
   return {
     planId: row.plan_id,
@@ -114,6 +120,9 @@ function toView(row: PlanDbRow): ProjectionPlanView {
     ...(sortKey !== null ? { sortKey } : {}),
     ...(row.habit_times !== null ? { habitTimes: row.habit_times } : {}),
     ...(row.parent_id !== null ? { parentId: row.parent_id } : {}),
+    ...(row.container_id !== null
+      ? { containerId: row.container_id, ...(containerName !== undefined ? { containerName } : {}) }
+      : {}),
     ...(row.recur_every !== null ? { recurEvery: row.recur_every } : {}),
     ...(row.recur_unit !== null ? { recurUnit: row.recur_unit as ProjectionPlanView["recurUnit"] } : {}),
     ...(row.recur_mode !== null ? { recurMode: row.recur_mode as ProjectionPlanView["recurMode"] } : {}),
@@ -140,12 +149,13 @@ function toView(row: PlanDbRow): ProjectionPlanView {
 export function listProjectionPlans(deps: PlanReadDeps, uid: string): ProjectionPlanView[] {
   const rows = deps.db.prepare("SELECT * FROM plans WHERE uid = ?").all(uid) as unknown as PlanDbRow[];
 
+  const containerNames = new Map(listContainers(deps.db, uid).map((c) => [c.containerId, c.name] as const));
   const byId = new Map(rows.map((r) => [r.plan_id, r] as const));
   const runnable = runnableToday({ db: deps.db, now: deps.now, today: deps.today }, uid);
   const blockedBy = new Map(runnable.blocked.map((b) => [b.planId, b.blockers] as const));
 
   const views = rows.map((row) => {
-    const view = toView(row);
+    const view = toView(row, row.container_id !== null ? containerNames.get(row.container_id) : undefined);
     const blockers = blockedBy.get(view.planId) ?? [];
     if (blockers.length > 0) {
       view.blocked = true;
