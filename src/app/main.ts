@@ -33,6 +33,7 @@ import { WhatsAppChannel } from "./im/whatsapp";
 import { createImRegistry } from "./im/registry";
 import { WidgetStore } from "./widgets";
 import { GitSync } from "./gitsync";
+import { DeviceSync } from "./sync-device";
 import { RtcEngine } from "./rtc/engine";
 import { JobTrigger } from "./job-trigger";
 import { JobStore } from "./job-store";
@@ -123,6 +124,8 @@ async function main(): Promise<void> {
     randomUUID: () => nodeEnv.randomUUID(),
     dataRoot,
   });
+  // 设备日志同步（2026-12-12）：远端事件落 <dataRoot>/sync/ledger，归并重放账本与投影
+  const deviceSync = new DeviceSync({ db, dataRoot });
   // 站内通知库（RTC 投递面经 notify 回调注入本实例；先装配，供下方 RTC 内核复用）
   const notifications = new NotificationStore({ db, now: () => Date.now() });
   // 定时任务执行器（2026-12-09，spec §1）：rtc 到点喊一声之后由它串行干活；门闩在 job-trigger，
@@ -436,6 +439,7 @@ async function main(): Promise<void> {
     taskRunner,
     widgets,
     sync, // Git 同步（2026-12-08）：/api/sync/* 仓库配置与远端动作
+    deviceSync, // 设备日志同步（2026-12-12）：/api/device-sync/* 远端事件归并重放
     rtc, // RTC 内核（2026-12-09）：/api/rtc/* 只读总览与预演
     jobs: jobStore, // 定时任务执行器（2026-12-09）：/api/jobs/* 列表与确认
     jobRunner, // 定时任务执行体（2026-12-09）：界面「手动跑一次」

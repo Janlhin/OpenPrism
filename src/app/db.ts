@@ -648,6 +648,8 @@ export function ensureGoalKind(db: DatabaseSync): void {
       source      TEXT NOT NULL CHECK (source IN ('agent','ui')),
       actor_conv  TEXT,
       actor_agent TEXT,
+      source_dev  TEXT,
+      source_seq  INTEGER,
       time        INTEGER,
       category    TEXT,
       note        TEXT,
@@ -717,6 +719,8 @@ export function ensureStatusKind(db: DatabaseSync): void {
       source      TEXT NOT NULL CHECK (source IN ('agent','ui')),
       actor_conv  TEXT,
       actor_agent TEXT,
+      source_dev  TEXT,
+      source_seq  INTEGER,
       time        INTEGER,
       category    TEXT,
       note        TEXT,
@@ -960,6 +964,9 @@ export function openDb(dbPath: string): DatabaseSync {
   ensureColumn(db, "ledger_entries", "priority", "TEXT");
   ensureColumn(db, "ledger_entries", "sort_key", "TEXT");
   ensureColumn(db, "ledger_entries", "tz", "TEXT");
+  // 设备同步出处（2026-12-12）：落账行持久化来源设备 + 来源序号，跨批次 void 凭此回查真实目标 seq
+  ensureColumn(db, "ledger_entries", "source_dev", "TEXT");
+  ensureColumn(db, "ledger_entries", "source_seq", "INTEGER");
   // 任务微信推送上下文锚（2026-09-30）：空 contextToken 凭空推送 iLink 可拒（ret=-2 prepare failed 实锤），
   // 存最近入站消息的 token 供主动推送复用
   ensureColumn(db, "wechat_binds", "last_context_token", "TEXT");
