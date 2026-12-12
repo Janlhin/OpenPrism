@@ -1,18 +1,45 @@
 // 2026-10-12 工作台化一期（SDD 2026-10-11_23-42）：WidgetStore（今天页自定义卡片）+ 四工具契约。
-// 卡片 kind 固定枚举（note|progress），payload 服务端校验全中文报错；uid 严格隔离。
+// 卡片 kind 固定枚举（note|progress|plan），payload 服务端校验全中文报错；uid 严格隔离。
+// issue #6：plan 为引用型卡片，只存 planId，取值读时实时解析；payload 禁止带计划快照字段。
 
+import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 import type { ToolDefinition } from "../src/harness/index";
-import { WidgetStore, createWidgetTools, type ProgressPayload } from "../src/app/widgets";
+import { ensureWidgetPlanKind } from "../src/app/db";
+import { WidgetStore, createWidgetTools, type PlanPayload, type ProgressPayload } from "../src/app/widgets";
+import type { PlanStatus } from "../src/app/plan-deps";
 import { testDb } from "./helpers-db";
 
 const NOW = Date.UTC(2026, 9, 12, 4, 0, 0); // 2026-10-12 12:00 UTC+8
 let seq = 0;
 
 function fresh(uid = "u1") {
-  const store = new WidgetStore(testDb(), { now: () => NOW, randomUUID: () => `w${(seq += 1)}` });
+  const db = testDb();
+  const store = new WidgetStore(db, { now: () => NOW, randomUUID: () => `w${(seq += 1)}` });
   const tools = createWidgetTools({ store, uid });
-  return { store, tools, by: (name: string) => tools.find((t) => t.name === name)! };
+  return { db, store, tools, by: (name: string) => tools.find((t) => t.name === name)! };
+}
+
+/** 直接往 plans 投影表塞一条计划（测试夹具；真相口径以账本派生为准，这里只供引用解析读取） */
+function seedPlan(
+  db: DatabaseSync,
+  uid: string,
+  planId: string,
+  fields: { title?: string; status?: PlanStatus; dropped?: number; dueDate?: string | null } = {},
+): void {
+  db.prepare(
+    `INSERT INTO plans (plan_id, uid, title, status, dropped, due_date, tz, ledger_seq, created_ts, updated_ts)
+     VALUES (?, ?, ?, ?, ?, ?, 'Asia/Shanghai', 1, ?, ?)`,
+  ).run(
+    planId,
+    uid,
+    fields.title ?? "计划",
+    fields.status ?? "todo",
+    fields.dropped ?? 0,
+    fields.dueDate ?? null,
+    NOW,
+    NOW,
+  );
 }
 
 const ctx = { signal: new AbortController().signal } as Parameters<ToolDefinition["execute"]>[1];
@@ -97,6 +124,134 @@ describe("WidgetStore", () => {
   });
 });
 
+describe("plan 引用卡（issue #6：只存 planId，取值实时，不存任务副本）", () => {
+  it("创建：payload 只落 planId；list 带出读时实时解析的 ref（标题/状态/截止日/放弃标记）", () => {
+    const { db, store } = fresh();
+    seedPlan(db, "u1", "plan-1", { title: "写周报", status: "in_progress", dueDate: "2026-12-15" });
+    const card = store.create("u1", { kind: "plan", title: "跟进周报", payload: { planId: "plan-1" } });
+    // 落库 payload 深等于 { planId }：没有标题/状态/截止日等任何快照字段
+    expect(card.payload).toEqual({ planId: "plan-1" });
+    expect(Object.keys(card.payload)).toEqual(["planId"]);
+    const list = store.list("u1");
+    expect(list[0]!.ref).toMatchObject({
+      planId: "plan-1",
+      title: "写周报",
+      status: "in_progress",
+      dueDate: "2026-12-15",
+      dropped: false,
+    });
+  });
+
+  it("实时性：plans 投影里标题/状态变了，卡片 ref 下次读取跟着变（卡片侧没存会过期的快照）", () => {
+    const { db, store } = fresh();
+    seedPlan(db, "u1", "plan-1", { title: "旧标题", status: "todo" });
+    store.create("u1", { kind: "plan", title: "跟进", payload: { planId: "plan-1" } });
+    db.prepare("UPDATE plans SET title = '改后标题', status = 'done' WHERE plan_id = ?").run("plan-1");
+    const ref = store.list("u1")[0]!.ref;
+    expect(ref?.title).toBe("改后标题");
+    expect(ref?.status).toBe("done");
+  });
+
+  it("引用不存在的计划：ref 为 null，卡片仍在列表里（前端按空引用展示）", () => {
+    const { store } = fresh();
+    store.create("u1", { kind: "plan", title: "悬空引用", payload: { planId: "plan-ghost" } });
+    expect(store.list("u1")[0]!.ref).toBeNull();
+  });
+
+  it("update：plan 卡只换引用 planId；合并结果整体校验", () => {
+    const { db, store } = fresh();
+    seedPlan(db, "u1", "plan-1", { title: "计划一" });
+    seedPlan(db, "u1", "plan-2", { title: "计划二" });
+    const card = store.create("u1", { kind: "plan", title: "跟进", payload: { planId: "plan-1" } });
+    const moved = store.update("u1", card.id, { payload: { planId: "plan-2" } });
+    expect((moved.payload as PlanPayload).planId).toBe("plan-2");
+    expect(moved.ref?.title).toBe("计划二");
+  });
+
+  it("守护：payload 夹带任何计划快照字段（标题/状态/截止日/执行内容/放弃标记/前置…）一律拒绝", () => {
+    const { store } = fresh();
+    const snapshotKeys = [
+      "title",
+      "status",
+      "dueDate",
+      "due",
+      "details",
+      "dropped",
+      "dropReason",
+      "priority",
+      "startDate",
+      "scheduledDate",
+      "waitDate",
+      "habitTimes",
+      "parentId",
+    ];
+    for (const key of snapshotKeys) {
+      expect(
+        () => store.create("u1", { kind: "plan", title: "x", payload: { planId: "plan-1", [key]: "快照值" } }),
+        `夹带字段 ${key} 应被拒绝`,
+      ).toThrow("只允许 planId");
+    }
+  });
+
+  it("校验：planId 缺失/空串/非字符串拒绝；planId 超长拒绝", () => {
+    const { store } = fresh();
+    expect(() => store.create("u1", { kind: "plan", title: "x", payload: {} })).toThrow("planId");
+    expect(() => store.create("u1", { kind: "plan", title: "x", payload: { planId: "  " } })).toThrow("planId");
+    expect(() => store.create("u1", { kind: "plan", title: "x", payload: { planId: 123 } })).toThrow("planId");
+    expect(() => store.create("u1", { kind: "plan", title: "x", payload: { planId: "p".repeat(201) } })).toThrow(
+      "planId 过长",
+    );
+  });
+});
+
+describe("ensureWidgetPlanKind 存量迁移幂等", () => {
+  /** 直接建一张旧 kind CHECK 的 widgets 表，插一条便签样本行 */
+  function seedLegacy(allowed: string[]): DatabaseSync {
+    const db = new DatabaseSync(":memory:");
+    db.exec(`
+      CREATE TABLE widgets (
+        id TEXT PRIMARY KEY,
+        uid TEXT NOT NULL,
+        kind TEXT NOT NULL CHECK (kind IN (${allowed.map((k) => `'${k}'`).join(",")})),
+        title TEXT NOT NULL,
+        payload_json TEXT NOT NULL,
+        sort INTEGER NOT NULL DEFAULT 0,
+        created_ts INTEGER NOT NULL
+      );
+      INSERT INTO widgets (id, uid, kind, title, payload_json, sort, created_ts)
+        VALUES ('wid-old', 'u1', 'note', '旧便签', '{"text":"留着"}', 1, 1000);
+    `);
+    return db;
+  }
+
+  it("旧 schema（CHECK 无 plan）：重建后旧行保留，plan 可写可读，连跑两次不变", () => {
+    const db = seedLegacy(["note", "progress"]);
+    ensureWidgetPlanKind(db);
+    ensureWidgetPlanKind(db); // 幂等
+
+    const oldRow = db.prepare("SELECT id, title, payload_json FROM widgets WHERE id = 'wid-old'").get() as unknown as {
+      id: string;
+      title: string;
+      payload_json: string;
+    };
+    expect(oldRow).toEqual({ id: "wid-old", title: "旧便签", payload_json: '{"text":"留着"}' });
+
+    db.prepare(
+      "INSERT INTO widgets (id, uid, kind, title, payload_json, sort, created_ts) VALUES (?, ?, ?, ?, ?, ?, ?)",
+    ).run("wid-new", "u1", "plan", "引用卡", '{"planId":"plan-1"}', 2, 1000);
+    const n = (db.prepare("SELECT COUNT(*) AS n FROM widgets").get() as { n: number }).n;
+    expect(n).toBe(2);
+  });
+
+  it("已是 plan 级：直接跳过，旧行不重复搬", () => {
+    const db = seedLegacy(["note", "progress", "plan"]);
+    ensureWidgetPlanKind(db);
+    ensureWidgetPlanKind(db);
+    const n = (db.prepare("SELECT COUNT(*) AS n FROM widgets").get() as { n: number }).n;
+    expect(n).toBe(1);
+  });
+});
+
 describe("widget 工具契约", () => {
   it("四工具名与并发标记：list_widgets 只读并发安全，其余写库不安全", () => {
     const { tools } = fresh();
@@ -156,6 +311,21 @@ describe("widget 工具契约", () => {
     expect(by("list_widgets").output.render({}, after)[0]).toMatchObject({
       type: "text",
       text: "「今天」页还没有自定义卡片",
+    });
+  });
+
+  it("create_widget：plan 引用卡回执中文标签为「引用卡」；payload 只带 planId", async () => {
+    const { by, db, store } = fresh();
+    seedPlan(db, "u1", "plan-1", { title: "写周报" });
+    const value = await by("create_widget").execute(
+      { kind: "plan", title: "跟进周报", payload: { planId: "plan-1" } },
+      ctx,
+    );
+    expect(value).toMatchObject({ kind: "plan", title: "跟进周报" });
+    expect(store.list("u1")[0]!.payload).toEqual({ planId: "plan-1" });
+    expect(by("create_widget").output.render({}, value)[0]).toMatchObject({
+      type: "text",
+      text: "已在「今天」页创建引用卡「跟进周报」",
     });
   });
 

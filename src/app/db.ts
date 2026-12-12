@@ -406,11 +406,12 @@ CREATE TABLE IF NOT EXISTS archives (
 );
 
 -- 今天页自定义卡片（2026-10-12，工作台化一期）：Agent/用户创建的配置驱动小卡；
--- kind 枚举（note|progress）服务端校验，payload_json 按 kind 校验后落库，渲染在前端按 kind 分发。
+-- kind 枚举（note|progress|plan）服务端校验，payload_json 按 kind 校验后落库，渲染在前端按 kind 分发。
+-- plan 为引用型：只存 planId，取值读时实时解析，payload 不许存计划快照字段（issue #6）。
 CREATE TABLE IF NOT EXISTS widgets (
   id          TEXT PRIMARY KEY,
   uid         TEXT NOT NULL,
-  kind        TEXT NOT NULL CHECK (kind IN ('note','progress')),
+  kind        TEXT NOT NULL CHECK (kind IN ('note','progress','plan')),
   title       TEXT NOT NULL,
   payload_json TEXT NOT NULL,
   sort        INTEGER NOT NULL DEFAULT 0,
@@ -874,6 +875,41 @@ export function ensurePlansInvariants(db: DatabaseSync): void {
   }
 }
 
+/**
+ * 存量库 widgets 表 kind CHECK 不含 plan（SQLite 改 CHECK 只能重建表）：
+ * 读 sqlite_master 建表 SQL，缺 'plan' 即事务内重建（改名旧表 → 按新 DDL 建 →
+ * INSERT ... SELECT 原样搬行 → DROP 旧表）；只搬行不重算，幂等，新库直接跳过。
+ * 导出供迁移测试（test/app-widgets.test.ts），调用方只有 openDb。
+ */
+export function ensureWidgetPlanKind(db: DatabaseSync): void {
+  const row = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'widgets'").get() as
+    { sql: string } | undefined;
+  if (!row || row.sql.includes("'plan'")) return;
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    db.exec(`
+    CREATE TABLE widgets_rebuild (
+      id          TEXT PRIMARY KEY,
+      uid         TEXT NOT NULL,
+      kind        TEXT NOT NULL CHECK (kind IN ('note','progress','plan')),
+      title       TEXT NOT NULL,
+      payload_json TEXT NOT NULL,
+      sort        INTEGER NOT NULL DEFAULT 0,
+      created_ts  INTEGER NOT NULL
+    );
+    INSERT INTO widgets_rebuild (id, uid, kind, title, payload_json, sort, created_ts)
+    SELECT id, uid, kind, title, payload_json, sort, created_ts FROM widgets;
+    DROP TABLE widgets;
+    ALTER TABLE widgets_rebuild RENAME TO widgets;
+    CREATE INDEX IF NOT EXISTS idx_widgets_uid ON widgets(uid, sort);
+    `);
+    db.exec("COMMIT");
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
+  }
+}
+
 /** 打开（或创建）数据库：DDL 幂等；":memory:" 供测试 */
 export function openDb(dbPath: string): DatabaseSync {
   if (dbPath !== ":memory:") mkdirSync(dirname(dbPath), { recursive: true });
@@ -918,6 +954,7 @@ export function openDb(dbPath: string): DatabaseSync {
   ensureInterestKind(db); // 存量库 kind CHECK 补 interest（重建表，幂等）
   ensureGoalKind(db); // 存量库 kind CHECK 补 goal + goal 列（重建表，幂等，2026-09-28 B1）
   ensureStatusKind(db); // 存量库 kind CHECK 补 status 状态迁移事件（重建表，幂等）
+  ensureWidgetPlanKind(db); // 存量库 widgets kind CHECK 补 plan 引用卡（重建表，幂等，2026-12-12 issue #6）
   // 任务模型 v2 第 3 片：plans 投影重复列必须在 ensurePlansInvariants 重建之前补——
   // 重建的 INSERT SELECT 要把这些列原样搬走；先补列，旧表才有源可搬。
   ensureColumn(db, "plans", "recur_every", "INTEGER");

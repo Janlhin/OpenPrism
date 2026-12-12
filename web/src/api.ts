@@ -551,7 +551,7 @@ export const api2 = {
     request<ConversationEntry>(`/api/conversations/${cid}/scene`, { method: "PUT", body: JSON.stringify({ scene }) }),
 };
 
-// ── 今天页自定义卡片（2026-10-12 工作台化一期：note 便签 | progress 进度） ──
+// ── 今天页自定义卡片（2026-10-12 工作台化一期：note 便签 | progress 进度 | plan 引用） ──
 export interface NotePayloadLoose {
   text: string;
 }
@@ -560,11 +560,23 @@ export interface ProgressPayloadLoose {
   target: number;
   unit?: string;
 }
+export interface PlanPayloadLoose {
+  planId: string;
+}
+/** plan 卡读时实时解析的引用面（后端派生，前端只读；计划不存在为 null） */
+export interface WidgetRefLoose {
+  planId: string;
+  title: string;
+  status: PlanStatusLoose;
+  dropped: boolean;
+  dueDate?: string;
+}
 export interface WidgetLoose {
   id: string;
-  kind: "note" | "progress";
+  kind: "note" | "progress" | "plan";
   title: string;
-  payload: NotePayloadLoose | ProgressPayloadLoose;
+  payload: NotePayloadLoose | ProgressPayloadLoose | PlanPayloadLoose;
+  ref?: WidgetRefLoose | null;
   sort: number;
   createdTs: number;
 }

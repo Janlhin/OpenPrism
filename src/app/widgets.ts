@@ -1,13 +1,16 @@
 // 今天页自定义卡片（2026-10-12，工作台化一期，SDD 2026-10-11_23-42）：
 // 「让 Agent 造面板」的最小形态——Agent/用户创建的配置驱动小卡，挂「今天」页驾驶舱。
-// kind 固定枚举（note 便签 | progress 进度），payload 服务端校验，前端按 kind 分发渲染，
+// kind 固定枚举（note 便签 | progress 进度 | plan 引用），payload 服务端校验，前端按 kind 分发渲染，
 // 不做任意 HTML/代码渲染（安全边界）；排序按创建序（sort 追加递增），拖拽后置。
 // 需求闸门（借 dsh workbench-standard）：create_widget 描述要求先确认用途/数据来源/更新方式再创建。
+// 引用纪律（issue #6）：plan 卡只存 planId 引用，取值读时实时从 plans 投影解析；
+// 卡片 payload 一律不许存计划快照字段（标题/状态/截止日等），改状态走账本既有 status 事件接口。
 
 import type { DatabaseSync } from "node:sqlite";
 import type { AppTool } from "./tools";
+import type { PlanStatus } from "./plan-deps";
 
-export type WidgetKind = "note" | "progress";
+export type WidgetKind = "note" | "progress" | "plan";
 
 export interface NotePayload {
   text: string;
@@ -19,13 +22,28 @@ export interface ProgressPayload {
   unit?: string;
 }
 
-export type WidgetPayload = NotePayload | ProgressPayload;
+export interface PlanPayload {
+  planId: string;
+}
+
+export type WidgetPayload = NotePayload | ProgressPayload | PlanPayload;
+
+/** plan 卡读时实时解析出的引用面（只读派生，不落库；计划真相以 plans 投影为准） */
+export interface WidgetPlanRef {
+  planId: string;
+  title: string;
+  status: PlanStatus;
+  dropped: boolean;
+  dueDate?: string;
+}
 
 export interface Widget {
   id: string;
   kind: WidgetKind;
   title: string;
   payload: WidgetPayload;
+  /** 仅 plan 卡：读时实时解析的引用面；计划不存在或已被删除为 null */
+  ref: WidgetPlanRef | null;
   sort: number;
   createdTs: number;
 }
@@ -33,7 +51,8 @@ export interface Widget {
 const TITLE_MAX = 200;
 const TEXT_MAX = 2000;
 const UNIT_MAX = 20;
-const WIDGET_KINDS: readonly WidgetKind[] = ["note", "progress"];
+const PLAN_ID_MAX = 200;
+const WIDGET_KINDS: readonly WidgetKind[] = ["note", "progress", "plan"];
 
 interface WidgetRow {
   id: string;
@@ -60,6 +79,18 @@ function validatePayload(kind: WidgetKind, payload: unknown): WidgetPayload {
     if (text.length > TEXT_MAX) throw new Error(`note 卡正文过长（≤${TEXT_MAX} 字）`);
     return { text };
   }
+  if (kind === "plan") {
+    const planId = typeof input.planId === "string" ? input.planId.trim() : "";
+    if (planId === "") throw new Error("plan 卡的 payload 需要计划标识 planId");
+    if (planId.length > PLAN_ID_MAX) throw new Error(`plan 卡 planId 过长（≤${PLAN_ID_MAX} 字）`);
+    // 守护：只准存引用 planId，计划快照字段（标题/状态/截止日/…）一律不落卡片，
+    // 从根上杜绝视图开始保存自己的状态、之后拿到会过期的假数据（issue #6 调研结论）
+    const extra = Object.keys(input).filter((k) => k !== "planId");
+    if (extra.length > 0) {
+      throw new Error(`plan 卡 payload 只允许 planId，禁止存计划快照字段（${extra.join("、")}）`);
+    }
+    return { planId };
+  }
   // progress：value ≥ 0（允许超额，进度条前端封顶显示）；target > 0
   const value = Number(input.value);
   const target = Number(input.target);
@@ -72,18 +103,29 @@ function validatePayload(kind: WidgetKind, payload: unknown): WidgetPayload {
   return { value, target, ...(unit !== undefined && unit !== "" ? { unit } : {}) };
 }
 
-function rowToWidget(row: WidgetRow): Widget {
-  let payload: WidgetPayload;
+interface PlanRefRow {
+  plan_id: string;
+  title: string;
+  status: PlanStatus;
+  dropped: number;
+  due_date: string | null;
+}
+
+function parsePayload(row: WidgetRow): WidgetPayload {
   try {
-    payload = JSON.parse(row.payload_json) as WidgetPayload;
+    return JSON.parse(row.payload_json) as WidgetPayload;
   } catch {
-    payload = row.kind === "note" ? { text: "" } : { value: 0, target: 1 };
+    return row.kind === "note" ? { text: "" } : row.kind === "plan" ? { planId: "" } : { value: 0, target: 1 };
   }
+}
+
+function rowToWidget(row: WidgetRow, ref: WidgetPlanRef | null, payload: WidgetPayload): Widget {
   return {
     id: row.id,
     kind: row.kind as WidgetKind,
     title: row.title,
     payload,
+    ref,
     sort: row.sort,
     createdTs: row.created_ts,
   };
@@ -97,11 +139,30 @@ export class WidgetStore {
     private deps: WidgetStoreDeps,
   ) {}
 
+  /** plan 卡读时实时解析：按 planId 回 plans 投影取当前标题/状态/截止日；查不到为 null（不落快照） */
+  private resolveRef(uid: string, planId: string): WidgetPlanRef | null {
+    const row = this.db
+      .prepare("SELECT plan_id, title, status, dropped, due_date FROM plans WHERE uid = ? AND plan_id = ?")
+      .get(uid, planId) as PlanRefRow | undefined;
+    if (row === undefined) return null;
+    return {
+      planId: row.plan_id,
+      title: row.title,
+      status: row.status,
+      dropped: row.dropped === 1,
+      ...(row.due_date !== null ? { dueDate: row.due_date } : {}),
+    };
+  }
+
   list(uid: string): Widget[] {
     const rows = this.db
       .prepare(`SELECT ${SELECT_COLUMNS} FROM widgets WHERE uid = ? ORDER BY sort, created_ts, id`)
       .all(uid) as unknown as WidgetRow[];
-    return rows.map(rowToWidget);
+    return rows.map((row) => {
+      const payload = parsePayload(row);
+      const ref = row.kind === "plan" ? this.resolveRef(uid, (payload as PlanPayload).planId) : null;
+      return rowToWidget(row, ref, payload);
+    });
   }
 
   create(uid: string, input: { kind: string; title: string; payload: unknown }): Widget {
@@ -119,6 +180,7 @@ export class WidgetStore {
       kind,
       title,
       payload,
+      ref: kind === "plan" ? this.resolveRef(uid, (payload as PlanPayload).planId) : null,
       sort: maxSort + 1,
       createdTs: this.deps.now(),
     };
@@ -130,13 +192,13 @@ export class WidgetStore {
     return widget;
   }
 
-  /** 部分更新：title 与 payload 字段级合并（progress 可只改 value），合并结果整体校验 */
+  /** 部分更新：title 与 payload 字段级合并（progress 可只改 value；plan 只换引用 planId），合并结果整体校验 */
   update(uid: string, id: string, patch: { title?: string; payload?: unknown }): Widget {
     const row = this.db
       .prepare(`SELECT ${SELECT_COLUMNS} FROM widgets WHERE id = ? AND uid = ?`)
       .get(id, uid) as unknown as WidgetRow | undefined;
     if (!row) throw new Error(`卡片 "${id}" 不存在`);
-    const current = rowToWidget(row);
+    const current = rowToWidget(row, null, parsePayload(row));
     let title = current.title;
     if (patch.title !== undefined) {
       if (typeof patch.title !== "string") throw new Error("title 需为字符串");
@@ -149,15 +211,20 @@ export class WidgetStore {
       // 非对象（字符串/数字/null）先拒：展开合并会绕过 payload 校验静默 no-op（评审 2026-10-12）
       if (typeof patch.payload !== "object" || patch.payload === null) throw new Error("payload 必须是对象");
       const raw = patch.payload as Record<string, unknown>;
-      payload = validatePayload(
-        current.kind,
-        current.kind === "note" ? { ...current.payload, ...raw } : { ...(current.payload as ProgressPayload), ...raw },
-      );
+      payload = validatePayload(current.kind, {
+        ...(current.payload as unknown as Record<string, unknown>),
+        ...raw,
+      });
     }
     this.db
       .prepare("UPDATE widgets SET title = ?, payload_json = ? WHERE id = ? AND uid = ?")
       .run(title, JSON.stringify(payload), id, uid);
-    return { ...current, title, payload };
+    return {
+      ...current,
+      title,
+      payload,
+      ref: current.kind === "plan" ? this.resolveRef(uid, (payload as PlanPayload).planId) : null,
+    };
   }
 
   remove(uid: string, id: string): void {
@@ -178,17 +245,17 @@ export function createWidgetTools(deps: WidgetToolsDeps): AppTool[] {
     name: "create_widget",
     domain: "widget",
     description:
-      "在用户的「今天」页驾驶舱创建一张自定义卡片（note 便签 = 标题+正文；progress 进度 = 标题+当前值/目标值）。创建前必须先向用户确认三件事：这张卡的用途、数据从哪来、以后怎么更新——说不清就先问，不要自行编造目标值或进度。卡片是驾驶舱不是便签墙，用户明确要才建。",
+      "在用户的「今天」页驾驶舱创建一张自定义卡片（note 便签 = 标题+正文；progress 进度 = 标题+当前值/目标值；plan 引用 = 只存 planId，标题/状态/截止日读时实时取，不存任务副本）。创建前必须先向用户确认三件事：这张卡的用途、数据从哪来、以后怎么更新——说不清就先问，不要自行编造目标值或进度。卡片是驾驶舱不是便签墙，用户明确要才建。",
     parameters: {
       type: "object",
       required: ["kind", "title", "payload"],
       properties: {
-        kind: { type: "string", description: "note | progress" },
+        kind: { type: "string", description: "note | progress | plan" },
         title: { type: "string", description: "卡片标题（如「《三体》阅读进度」）" },
         payload: {
           type: "object",
           description:
-            "note: {text}；progress: {value, target, unit?}（value=当前值，target=目标值，unit=单位如 页/章）",
+            "note: {text}；progress: {value, target, unit?}（value=当前值，target=目标值，unit=单位如 页/章）；plan: {planId}（只存引用，禁止带标题/状态/截止日等快照字段）",
         },
       },
     },
@@ -200,9 +267,8 @@ export function createWidgetTools(deps: WidgetToolsDeps): AppTool[] {
       },
       render: (_args, value) => {
         const v = value as { kind: string; title: string };
-        return [
-          { type: "text", text: `已在「今天」页创建${v.kind === "progress" ? "进度卡" : "便签卡"}「${v.title}」` },
-        ];
+        const label = v.kind === "progress" ? "进度卡" : v.kind === "plan" ? "引用卡" : "便签卡";
+        return [{ type: "text", text: `已在「今天」页创建${label}「${v.title}」` }];
       },
     },
     async execute(args) {
@@ -221,14 +287,17 @@ export function createWidgetTools(deps: WidgetToolsDeps): AppTool[] {
     name: "update_widget",
     domain: "widget",
     description:
-      "更新「今天」页的自定义卡片：progress 卡推进度（payload 只传要改的字段，如 {value: 150}）、note 卡改正文，也可改标题。id 在创建回执或 list_widgets 里。",
+      "更新「今天」页的自定义卡片：progress 卡推进度（payload 只传要改的字段，如 {value: 150}）、note 卡改正文、plan 卡换引用 planId，也可改标题。plan 卡的状态/标题不在这里改——走计划本身的状态接口。id 在创建回执或 list_widgets 里。",
     parameters: {
       type: "object",
       required: ["id"],
       properties: {
         id: { type: "string" },
         title: { type: "string" },
-        payload: { type: "object", description: "部分更新：progress 传 {value?, target?, unit?}，note 传 {text}" },
+        payload: {
+          type: "object",
+          description: "部分更新：progress 传 {value?, target?, unit?}，note 传 {text}，plan 传 {planId}",
+        },
       },
     },
     output: {
