@@ -19,6 +19,7 @@ $root = Split-Path -Parent $PSScriptRoot
 $steps = @(
   @{ name = 'check:baseline'; args = @('exec', 'pwsh', '-NoLogo', '-NoProfile', '-File', 'scripts/check-script-baseline.ps1') },
   @{ name = 'check:root'; args = @('exec', 'pwsh', '-NoLogo', '-NoProfile', '-File', 'scripts/check-root-layout.ps1') },
+  @{ name = 'check:governance'; args = @('exec', 'pwsh', '-NoLogo', '-NoProfile', '-File', 'scripts/check-governance.ps1') },
   @{ name = 'format:check'; args = @('exec', 'prettier', '--check', '**/*.{ts,tsx,json,yml,yaml,mjs}') },
   @{ name = 'lint'; args = @('exec', 'eslint', '.', '--max-warnings=0') },
   @{ name = 'stylelint'; args = @('exec', 'stylelint', 'web/src/**/*.{scss,css}') },

@@ -49,7 +49,8 @@
 - **提出时间**：2026-12-08
 - **问题**：新流水线只跑 verify，`tools/check-governance.py` 不再被任何环节调用，成为孤立脚本。
 - **打算怎么做**：拍板把它原本断言的几条（治理文件齐全、工作流只用官方 action）并入 PowerShell 侧检查，或者直接删除该脚本。
-- **解决时间**：未解决
+- **解决时间**：2026-12-12（已解决）
+- **怎么解决的**：断言并入 `scripts/check-governance.ps1` 并挂进验收入口（第三步），Python 脚本删除。顺带修掉两条走不通的旧断言：`pnpm/action-setup` 这类工具链自带安装器放行；不再禁止 dependabot 写 npm 等生态（与 T-03 冲突）。理由见 [./DECISIONS.md](./DECISIONS.md) D-12。
 - **完成判据**：决定落地后同步更新 [./DECISIONS.md](./DECISIONS.md)，`pnpm run verify` 退出码 0。
 
 ### T-07 同步模块尚未接线到服务端
