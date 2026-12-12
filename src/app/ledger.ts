@@ -19,6 +19,10 @@ interface LedgerEventBase {
   ts: number;
   source: LedgerSource;
   actor?: LedgerActor;
+  /** 来源设备（同步日志出处；本机直接落账为空） */
+  sourceDev?: string;
+  /** 来源序号（同步日志出处；本机直接落账为空） */
+  sourceSeq?: number;
 }
 
 /** 流水：记"发生了什么"（花钱、运动、心情……分类自由） */
@@ -141,7 +145,7 @@ export function insertLedgerRecord(db: DatabaseSync, uid: string, record: Ledger
   switch (record.kind) {
     case "event":
       db.prepare(
-        "INSERT INTO ledger_entries (uid, seq, kind, ts, source, actor_conv, actor_agent, time, category, note, value, unit, attrs_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO ledger_entries (uid, seq, kind, ts, source, actor_conv, actor_agent, source_dev, source_seq, time, category, note, value, unit, attrs_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
       ).run(
         uid,
         record.seq,
@@ -150,6 +154,8 @@ export function insertLedgerRecord(db: DatabaseSync, uid: string, record: Ledger
         record.source,
         actorConv,
         actorAgent,
+        record.sourceDev ?? null,
+        record.sourceSeq ?? null,
         record.time,
         record.category,
         record.note ?? null,
@@ -160,7 +166,7 @@ export function insertLedgerRecord(db: DatabaseSync, uid: string, record: Ledger
       break;
     case "plan":
       db.prepare(
-        "INSERT INTO ledger_entries (uid, seq, kind, ts, source, actor_conv, actor_agent, plan_id, title, scope, due, ndays, times_per_period, plan_goal_id, details, parent_id, recur_every, recur_unit, recur_mode, recur_base, recur_days, recur_monthdays, recur_lunar, recur_legal, recur_until, plan_status, dropped, drop_reason, start_date, start_time, scheduled_date, scheduled_time, wait_date, wait_time, due_date, due_time, priority, sort_key, tz) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO ledger_entries (uid, seq, kind, ts, source, actor_conv, actor_agent, source_dev, source_seq, plan_id, title, scope, due, ndays, times_per_period, plan_goal_id, details, parent_id, recur_every, recur_unit, recur_mode, recur_base, recur_days, recur_monthdays, recur_lunar, recur_legal, recur_until, plan_status, dropped, drop_reason, start_date, start_time, scheduled_date, scheduled_time, wait_date, wait_time, due_date, due_time, priority, sort_key, tz) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
       ).run(
         uid,
         record.seq,
@@ -169,6 +175,8 @@ export function insertLedgerRecord(db: DatabaseSync, uid: string, record: Ledger
         record.source,
         actorConv,
         actorAgent,
+        record.sourceDev ?? null,
+        record.sourceSeq ?? null,
         record.planId,
         record.title,
         record.scope,
@@ -205,7 +213,7 @@ export function insertLedgerRecord(db: DatabaseSync, uid: string, record: Ledger
       break;
     case "checkin":
       db.prepare(
-        "INSERT INTO ledger_entries (uid, seq, kind, ts, source, actor_conv, actor_agent, checkin_plan_id, at, done) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO ledger_entries (uid, seq, kind, ts, source, actor_conv, actor_agent, source_dev, source_seq, checkin_plan_id, at, done) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
       ).run(
         uid,
         record.seq,
@@ -214,6 +222,8 @@ export function insertLedgerRecord(db: DatabaseSync, uid: string, record: Ledger
         record.source,
         actorConv,
         actorAgent,
+        record.sourceDev ?? null,
+        record.sourceSeq ?? null,
         record.planId,
         record.at,
         record.done ? 1 : 0,
@@ -221,7 +231,7 @@ export function insertLedgerRecord(db: DatabaseSync, uid: string, record: Ledger
       break;
     case "void":
       db.prepare(
-        "INSERT INTO ledger_entries (uid, seq, kind, ts, source, actor_conv, actor_agent, target_seq, reason) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO ledger_entries (uid, seq, kind, ts, source, actor_conv, actor_agent, source_dev, source_seq, target_seq, reason) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
       ).run(
         uid,
         record.seq,
@@ -230,13 +240,15 @@ export function insertLedgerRecord(db: DatabaseSync, uid: string, record: Ledger
         record.source,
         actorConv,
         actorAgent,
+        record.sourceDev ?? null,
+        record.sourceSeq ?? null,
         record.targetSeq,
         record.reason ?? null,
       );
       break;
     case "goal":
       db.prepare(
-        "INSERT INTO ledger_entries (uid, seq, kind, ts, source, actor_conv, actor_agent, goal_id, title, level, parent_id, due, g_why, g_outcome, g_metric, g_next_step, g_status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO ledger_entries (uid, seq, kind, ts, source, actor_conv, actor_agent, source_dev, source_seq, goal_id, title, level, parent_id, due, g_why, g_outcome, g_metric, g_next_step, g_status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
       ).run(
         uid,
         record.seq,
@@ -245,6 +257,8 @@ export function insertLedgerRecord(db: DatabaseSync, uid: string, record: Ledger
         record.source,
         actorConv,
         actorAgent,
+        record.sourceDev ?? null,
+        record.sourceSeq ?? null,
         record.goalId,
         record.title,
         record.level,
@@ -259,7 +273,7 @@ export function insertLedgerRecord(db: DatabaseSync, uid: string, record: Ledger
       break;
     case "status":
       db.prepare(
-        "INSERT INTO ledger_entries (uid, seq, kind, ts, source, actor_conv, actor_agent, plan_id, from_status, plan_status, reason, dropped, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO ledger_entries (uid, seq, kind, ts, source, actor_conv, actor_agent, source_dev, source_seq, plan_id, from_status, plan_status, reason, dropped, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
       ).run(
         uid,
         record.seq,
@@ -268,6 +282,8 @@ export function insertLedgerRecord(db: DatabaseSync, uid: string, record: Ledger
         record.source,
         actorConv,
         actorAgent,
+        record.sourceDev ?? null,
+        record.sourceSeq ?? null,
         record.planId,
         record.fromStatus,
         record.toStatus,
@@ -286,6 +302,8 @@ export type LedgerRow = {
   source: string;
   actor_conv: string | null;
   actor_agent: string | null;
+  source_dev: string | null;
+  source_seq: number | null;
   time: number | null;
   category: string | null;
   note: string | null;
@@ -345,6 +363,8 @@ function rowToRecord(row: LedgerRow): LedgerRecord | null {
     seq: row.seq,
     ts: row.ts,
     source: row.source as LedgerSource,
+    ...(row.source_dev !== null ? { sourceDev: row.source_dev } : {}),
+    ...(row.source_seq !== null ? { sourceSeq: row.source_seq } : {}),
     ...(row.actor_conv !== null || row.actor_agent !== null
       ? {
           actor: {

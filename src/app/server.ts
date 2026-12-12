@@ -25,6 +25,7 @@ import {
   type ModelConfig,
 } from "./secretbox";
 import type { Ledger } from "./ledger";
+import type { SyncEntry } from "./sync-log";
 import { categoryView, listCategories, progressView, todayView } from "./fold";
 import { mergePlanUpdate, parseAt, PLAN_DETAILS_MAX_CHARS } from "./plans";
 import type { PlanRecord } from "./ledger";
@@ -118,6 +119,8 @@ export interface ServerDeps {
   skillUninstall?: { docker: DockerClient; filesRoot: string };
   /** Git 同步（2026-12-08）：仓库配置/远端/提交/推送/拉取/回灌；缺省 = 未装配（/api/sync/* 404） */
   sync?: import("./gitsync").GitSync;
+  /** 设备日志同步（2026-12-12）：远端事件落设备日志 + 归并重放账本投影；缺省 = 未装配（/api/device-sync/* 404） */
+  deviceSync?: import("./sync-device").DeviceSync;
   /** RTC 内核（2026-12-09）：只读总览/预演；缺省 = 未装配（/api/rtc/* 404） */
   rtc?: import("./rtc/engine").RtcEngine;
   /** 定时任务执行器存储（2026-12-09）：任务列表/确认产出；缺省 = 未装配（/api/jobs/* 404） */
@@ -2123,6 +2126,24 @@ async function handle(
           const message = String((error as Error).message);
           return sendError(res, message.includes("不存在") ? 404 : 400, message);
         }
+      }
+    }
+  }
+
+  // ── 设备日志同步（2026-12-12）：全部登录、按 uid 隔离；与 Git 同步（/api/sync/*）分路径 ──
+  if (path.startsWith("/api/device-sync/")) {
+    if (!deps.deviceSync) return sendError(res, 404, "设备同步未装配");
+
+    if (method === "POST" && path === "/api/device-sync/ingest") {
+      const body = (await readBody(req)) as { dev?: string; entries?: SyncEntry[] };
+      const dev = typeof body.dev === "string" ? body.dev : "";
+      if (dev.trim() === "") return sendError(res, 400, "设备标识不能为空");
+      const entries = Array.isArray(body.entries) ? body.entries : [];
+      try {
+        const outcome = await deps.deviceSync.ingest(uid, dev, entries);
+        return sendJson(res, 200, outcome);
+      } catch (error) {
+        return sendError(res, 400, String((error as Error).message));
       }
     }
   }
