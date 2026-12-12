@@ -7,6 +7,7 @@ import { VersionWatch } from "./version-watch";
 import { Login } from "./pages/Login";
 import { Chat } from "./pages/Chat";
 import { Today } from "./pages/Today";
+import { Widgets } from "./pages/Widgets";
 
 import { Calendar } from "./pages/Calendar";
 import { Settings } from "./pages/Settings";
@@ -45,6 +46,7 @@ import {
 export type View =
   | "chat"
   | "today"
+  | "widgets"
   | "calendar"
   | "category"
   | "progress"
@@ -75,6 +77,8 @@ function viewTitleKey(view: View): MsgKey {
       return "nav.chat";
     case "today":
       return "nav.today";
+    case "widgets":
+      return "nav.widgets";
 
     case "calendar":
       return "nav.calendar";
@@ -690,7 +694,9 @@ function Shell({
           )}
           {view !== "chat" && (
             <div className="h-full overflow-y-auto">
-              {view === "today" && <Today />}
+              {view === "today" && <Today onOpenWidgets={() => go("widgets")} />}
+
+              {view === "widgets" && <Widgets onBack={() => go("today")} />}
 
               {view === "calendar" && <Calendar />}
               {view === "category" && <Panels />}
