@@ -5,6 +5,7 @@
 import { existsSync, mkdirSync, readdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
+import type { PlanAttachmentRef } from "./ledger";
 import { renderAdocTree, STATUS_DIRS, type AdocPlan, type PlanStatus } from "./plan-adoc";
 import { parseSortKey } from "./plan-sort";
 
@@ -31,6 +32,7 @@ interface PlanRow {
   habit_times: number | null;
   parent_id: string | null;
   container_id: string | null;
+  attachments_json: string | null;
   ledger_seq: number | null;
   created_ts: number | null;
   updated_ts: number | null;
@@ -60,6 +62,7 @@ function toAdocPlan(row: PlanRow, dependsOn: string[], containerName?: string): 
     ...(sortKey !== null ? { sortKey } : {}),
     ...(row.parent_id ? { parentId: row.parent_id } : {}),
     ...(containerName !== undefined ? { containerName } : {}),
+    ...(row.attachments_json !== null ? { attachments: JSON.parse(row.attachments_json) as PlanAttachmentRef[] } : {}),
     ...(row.details ? { details: row.details } : {}),
     dependsOn,
     // 重复列由第 3 片落库；本片接口预留，投影读出前恒为 null。
@@ -80,6 +83,7 @@ function readPlans(db: DatabaseSync): AdocPlan[] {
               p.start_date, p.start_time, p.scheduled_date, p.scheduled_time, p.wait_date, p.wait_time,
               p.due_date, p.due_time, p.tz, p.priority, p.sort_key, p.habit_times, p.parent_id,
               p.container_id,
+              p.attachments_json,
               c.name AS container_name,
               p.ledger_seq, p.created_ts, p.updated_ts
          FROM plans p

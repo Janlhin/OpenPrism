@@ -76,6 +76,15 @@ export interface PlanRecord extends LedgerEventBase {
   tz?: string;
   /** 归属清单（issue #11）：缺省 = 未分组。清单只承载名字与排序，不是第二个状态维度，分组只影响显示 */
   containerId?: string;
+  /** 附件引用位（issue #10）：缺省/空 = 无附件；只存 id/name 引用，不存二进制 */
+  attachments?: PlanAttachmentRef[];
+}
+
+/** 附件引用（issue #10）：只存标识 id/name，不存二进制；文件本体将来放数据目录外。
+ *  日志与导出里只出现引用，整块二进制不进同步日志（改一次换一个 blob，仓库历史会爆）。 */
+export interface PlanAttachmentRef {
+  id: string;
+  name: string;
 }
 
 /** 打卡：认证"计划做了没"（引用 planId，不与流水混同） */
@@ -162,7 +171,7 @@ export function insertLedgerRecord(db: DatabaseSync, uid: string, record: Ledger
       break;
     case "plan":
       db.prepare(
-        "INSERT INTO ledger_entries (uid, seq, kind, ts, source, actor_conv, actor_agent, plan_id, title, scope, due, ndays, times_per_period, plan_goal_id, details, parent_id, recur_every, recur_unit, recur_mode, recur_base, recur_days, recur_monthdays, recur_lunar, recur_legal, recur_until, plan_status, dropped, drop_reason, start_date, start_time, scheduled_date, scheduled_time, wait_date, wait_time, due_date, due_time, priority, sort_key, tz, container_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO ledger_entries (uid, seq, kind, ts, source, actor_conv, actor_agent, plan_id, title, scope, due, ndays, times_per_period, plan_goal_id, details, parent_id, recur_every, recur_unit, recur_mode, recur_base, recur_days, recur_monthdays, recur_lunar, recur_legal, recur_until, plan_status, dropped, drop_reason, start_date, start_time, scheduled_date, scheduled_time, wait_date, wait_time, due_date, due_time, priority, sort_key, tz, container_id, attachments_json) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
       ).run(
         uid,
         record.seq,
@@ -204,6 +213,7 @@ export function insertLedgerRecord(db: DatabaseSync, uid: string, record: Ledger
         record.sortKey ?? null,
         record.tz ?? null,
         record.containerId ?? null,
+        record.attachments !== undefined && record.attachments.length > 0 ? JSON.stringify(record.attachments) : null,
       );
       break;
     case "checkin":
@@ -341,6 +351,7 @@ export type LedgerRow = {
   sort_key: string | null;
   tz: string | null;
   container_id: string | null;
+  attachments_json: string | null;
 };
 
 /** 行 → 记录：与旧 JSON 透传同构（缺省键不出现，fold 层零感知） */
@@ -407,6 +418,9 @@ function rowToRecord(row: LedgerRow): LedgerRecord | null {
         ...(row.sort_key !== null ? { sortKey: row.sort_key } : {}),
         ...(row.tz !== null ? { tz: row.tz } : {}),
         ...(row.container_id !== null ? { containerId: row.container_id } : {}),
+        ...(row.attachments_json !== null
+          ? { attachments: JSON.parse(row.attachments_json) as PlanAttachmentRef[] }
+          : {}),
       };
     case "goal":
       return {

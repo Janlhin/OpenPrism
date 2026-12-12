@@ -26,8 +26,8 @@ import {
 } from "./secretbox";
 import type { Ledger } from "./ledger";
 import { categoryView, listCategories, progressView, todayView } from "./fold";
-import { mergePlanUpdate, parseAt, PLAN_DETAILS_MAX_CHARS } from "./plans";
-import type { PlanRecord } from "./ledger";
+import { mergePlanUpdate, parseAt, PLAN_DETAILS_MAX_CHARS, validateAttachments } from "./plans";
+import type { PlanAttachmentRef, PlanRecord } from "./ledger";
 import { plansSource } from "./plan-source";
 import { listProjectionPlans } from "./plan-read";
 import { setPlanStatus, setPlanContainer, updatePlanTimes } from "./plan-write";
@@ -1663,6 +1663,7 @@ async function handle(
       goalId?: string;
       details?: string;
       containerId?: string | null;
+      attachments?: unknown;
     };
     if (body.goalId !== undefined)
       return sendError(res, 400, "目标层级（方向/阶段/项目）已下线，计划都是独立待办，不收 goalId");
@@ -1701,6 +1702,13 @@ async function handle(
         return sendError(res, 400, "清单不存在或不属于当前用户");
       }
     }
+    // 附件引用位（issue #10）：只存 id/name，不存二进制；校验拒收多出的键与大块内容
+    let attachments: PlanAttachmentRef[] | undefined;
+    try {
+      attachments = validateAttachments(body.attachments);
+    } catch (error) {
+      return sendError(res, 400, String((error as Error).message));
+    }
     const ledger = await deps.ledgerFor(uid);
     const record = await ledger.append({
       kind: "plan",
@@ -1713,6 +1721,7 @@ async function handle(
       ...(body.timesPerPeriod !== undefined ? { timesPerPeriod: body.timesPerPeriod } : {}),
       ...(details !== undefined && details !== "" ? { details } : {}),
       ...(body.containerId !== undefined && body.containerId !== null ? { containerId: String(body.containerId) } : {}),
+      ...(attachments !== undefined ? { attachments } : {}),
     });
     return sendJson(res, 200, { planId: (record as { planId: string }).planId, ts: record.ts });
   }
@@ -1731,6 +1740,7 @@ async function handle(
       goalId?: string;
       details?: string;
       containerId?: string | null;
+      attachments?: unknown;
     };
     if (body.goalId !== undefined)
       return sendError(res, 400, "目标层级（方向/阶段/项目）已下线，计划都是独立待办，不收 goalId");
@@ -1739,12 +1749,18 @@ async function handle(
         return sendError(res, 400, "清单不存在或不属于当前用户");
       }
     }
+    let attachments: PlanAttachmentRef[] | undefined;
+    try {
+      attachments = validateAttachments(body.attachments);
+    } catch (error) {
+      return sendError(res, 400, String((error as Error).message));
+    }
     const ledger = await deps.ledgerFor(uid);
     const hit = ledger.activeRecords().find((r) => r.kind === "plan" && (r as { planId: string }).planId === planId);
     if (!hit) return sendError(res, 404, `planId "${planId}" 不存在`);
     try {
       // details 三态（2026-10-17）：不传=保持、空白串=清除、非空=设置——mergePlanUpdate 内同源校验（含 8000 字上限）
-      const merged = mergePlanUpdate(hit as PlanRecord, body);
+      const merged = mergePlanUpdate(hit as PlanRecord, { ...body, attachments });
       await ledger.append({ ...merged, kind: "plan", source: "ui" });
       await ledger.append({ kind: "void", source: "ui", targetSeq: hit.seq, reason: "更新计划" });
       return sendJson(res, 200, { ok: true, planId, title: merged.title });

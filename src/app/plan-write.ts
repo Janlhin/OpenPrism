@@ -5,7 +5,7 @@
 // 校验：四态状态机守卫、放弃必须带原因；三时间先过 resolvePlanTimes（tz 取用户档案默认），失败整笔回滚。
 
 import type { DatabaseSync } from "node:sqlite";
-import type { Ledger, PlanRecord } from "./ledger";
+import type { Ledger, PlanAttachmentRef, PlanRecord } from "./ledger";
 import type { PlanStatus } from "./plan-deps";
 import { resolvePlanTimes, type PlanTimeContext, type PlanTimeInput, type PlanTimePair } from "./plan-time";
 import type { PlanTimeFields } from "./plan-store";
@@ -40,6 +40,7 @@ interface PlanDbRow {
   sort_key: string | null;
   parent_id: string | null;
   container_id: string | null;
+  attachments_json: string | null;
   recur_every: number | null;
   recur_unit: string | null;
   recur_mode: string | null;
@@ -82,6 +83,7 @@ function snapshotFromRow(
     ...(row.details !== null ? { details: row.details } : {}),
     ...(row.parent_id !== null ? { parentId: row.parent_id } : {}),
     ...(row.container_id !== null ? { containerId: row.container_id } : {}),
+    ...(row.attachments_json !== null ? { attachments: JSON.parse(row.attachments_json) as PlanAttachmentRef[] } : {}),
     ...(row.recur_every !== null ? { recurEvery: row.recur_every } : {}),
     ...(row.recur_unit !== null ? { recurUnit: row.recur_unit as PlanRecord["recurUnit"] } : {}),
     ...(row.recur_mode !== null ? { recurMode: row.recur_mode as PlanRecord["recurMode"] } : {}),

@@ -83,6 +83,8 @@ export interface TodayPlanView {
   containerId?: string;
   /** 清单名（按 containerId 关联带出；未分组省略） */
   containerName?: string;
+  /** 附件引用（issue #10）：只存 id/name，不存二进制、不做上传；文件本体将来放数据目录外 */
+  attachments?: { id: string; name: string }[];
   /** 被 hard 前置拦截：不进「现在做」，但留在列表里 */
   blocked?: boolean;
   blockers?: string[];

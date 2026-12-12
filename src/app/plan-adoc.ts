@@ -36,6 +36,8 @@ export interface AdocPlan {
   parentId?: string;
   /** 清单名（issue #11）：只带出分组标签，不进状态四态；未分组整段省略 */
   containerName?: string;
+  /** 附件引用位（issue #10）：只存 id/name；导出只显示名字与数量，绝不带二进制内容 */
+  attachments?: { id: string; name: string }[];
   details?: string;
   /**
    * 前置依赖 planId 列表。口径（设计 §6）：只收 hard 依赖——hard 未完成时后续不进「可做」；
@@ -126,6 +128,10 @@ export function renderPlanAdoc(plan: AdocPlan): string {
   }
   if (plan.parentId) lines.push(`:parent: ${plan.parentId}`);
   if (plan.containerName) lines.push(`:container: ${plan.containerName}`);
+  if (plan.attachments && plan.attachments.length > 0) {
+    lines.push(`:attachments: ${plan.attachments.length}`);
+    lines.push(`:attachment-names: ${plan.attachments.map((a) => a.name).join(", ")}`);
+  }
 
   const details = plan.details?.trim();
   if (details) {

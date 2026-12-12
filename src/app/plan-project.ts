@@ -2,7 +2,7 @@
 // 纪律：本文件纯函数——不读库、不读时钟、不改入参；IO 层在 plan-store.ts。
 // 口径：账本是真相，本表只是它的当前态快照；同一 planId 取 seq 最大的存活版本，被 void 指向的版本整条剔除。
 
-import type { LedgerRecord, PlanRecord, StatusRecord } from "./ledger";
+import type { LedgerRecord, PlanAttachmentRef, PlanRecord, StatusRecord } from "./ledger";
 
 /** 习惯周期（可续期）：配额只在这几个 scope 下有意义（与 fold.ts isHabitPlan 同口径） */
 const HABIT_SCOPES = new Set(["day", "week", "month", "year"]);
@@ -34,6 +34,8 @@ export interface PlanRow {
   parentId?: string;
   /** 清单归属（issue #11）：缺省 = 未分组；分组只影响显示，不进状态四态 */
   containerId?: string;
+  /** 附件引用位（issue #10）：缺省/空 = 无附件；只存 id/name 引用，不存二进制 */
+  attachments?: PlanAttachmentRef[];
   // ── 第 3 片：重复三字段组（随账本折叠上来，重建前后逐行相等） ──
   recurEvery?: number;
   recurUnit?: "day" | "week" | "month";
@@ -132,6 +134,7 @@ export function projectPlans(records: LedgerRecord[]): PlanRow[] {
       ...(habit && winner.timesPerPeriod !== undefined ? { habitTimes: winner.timesPerPeriod } : {}),
       ...(winner.parentId !== undefined ? { parentId: winner.parentId } : {}),
       ...(winner.containerId !== undefined ? { containerId: winner.containerId } : {}),
+      ...(winner.attachments !== undefined ? { attachments: winner.attachments } : {}),
       ...(winner.recurEvery !== undefined ? { recurEvery: winner.recurEvery } : {}),
       ...(winner.recurUnit !== undefined ? { recurUnit: winner.recurUnit } : {}),
       ...(winner.recurMode !== undefined ? { recurMode: winner.recurMode } : {}),

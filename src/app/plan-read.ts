@@ -5,6 +5,7 @@
 
 import type { DatabaseSync } from "node:sqlite";
 import type { PlanStatus } from "./plan-deps";
+import type { PlanAttachmentRef } from "./ledger";
 import { runnableToday } from "./plan-deps-store";
 import { listContainers } from "./plan-containers-store";
 import { comparePlans, parseSortKey } from "./plan-sort";
@@ -32,6 +33,7 @@ interface PlanDbRow {
   habit_times: number | null;
   parent_id: string | null;
   container_id: string | null;
+  attachments_json: string | null;
   recur_every: number | null;
   recur_unit: string | null;
   recur_mode: string | null;
@@ -68,6 +70,8 @@ export interface ProjectionPlanView {
   containerId?: string;
   /** 清单名（按 containerId 关联 plan_containers 带出；清单被删后此段省略） */
   containerName?: string;
+  /** 附件引用位（issue #10）：缺省/空 = 无附件；只存 id/name 引用，不存二进制 */
+  attachments?: PlanAttachmentRef[];
   recurEvery?: number;
   recurUnit?: "day" | "week" | "month";
   recurMode?: "fixed" | "catchup" | "after_done";
@@ -123,6 +127,7 @@ function toView(row: PlanDbRow, containerName?: string): ProjectionPlanView {
     ...(row.container_id !== null
       ? { containerId: row.container_id, ...(containerName !== undefined ? { containerName } : {}) }
       : {}),
+    ...(row.attachments_json !== null ? { attachments: JSON.parse(row.attachments_json) as PlanAttachmentRef[] } : {}),
     ...(row.recur_every !== null ? { recurEvery: row.recur_every } : {}),
     ...(row.recur_unit !== null ? { recurUnit: row.recur_unit as ProjectionPlanView["recurUnit"] } : {}),
     ...(row.recur_mode !== null ? { recurMode: row.recur_mode as ProjectionPlanView["recurMode"] } : {}),
