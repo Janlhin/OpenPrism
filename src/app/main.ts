@@ -25,7 +25,8 @@ import { MemoryExtractor, migrateLegacyMemory, nightlyDue } from "./memory-extra
 import { createMemoryVector } from "./memory-vector";
 import { Scheduler, TaskStore, taskTriggerMessage, type TaskDef, type TaskRunTrigger } from "./tasks";
 import { NotificationStore } from "./notify";
-import { WechatBridge, withContextNudge } from "./wechat-bridge";
+import { inAppNotifyChannel, imNotifyChannel, NotifyChannelRegistry, sendSafely } from "./notify-channels";
+import { WechatBridge } from "./wechat-bridge";
 import { QQChannel } from "./im/qq";
 import { TelegramChannel } from "./im/telegram";
 import { DiscordChannel } from "./im/discord";
@@ -287,47 +288,51 @@ async function main(): Promise<void> {
   void discord.start().catch((error) => process.stdout.write(`[openprism] Discord 通道启动失败：${String(error)}\n`));
   void whatsapp.start().catch((error) => process.stdout.write(`[openprism] WhatsApp 通道启动失败：${String(error)}\n`));
 
-  // 通道注册表：任务通知与 /api/im/* 按 id 派发；五个通道走同一契约
+  // IM 通道注册表：/api/im/* 统一面按 id 派发；五个通道走同一契约
   const im = createImRegistry({ wechat, qq, extras: [telegram, discord, whatsapp] });
+
+  // 通知渠道注册表（issue #8）：站内兜底 + 五个 IM 适配器薄适配；任务推送按 id 派发，业务路径不认协议细节
+  const notify = new NotifyChannelRegistry();
+  notify.register(inAppNotifyChannel(notifications));
+  for (const id of im.ids()) {
+    const adapter = im.get(id);
+    if (adapter) notify.register(imNotifyChannel(adapter, { now: () => Date.now() }));
+  }
 
   // 任务执行体（调度/手动共用）：跑进该伙伴的固定提醒会话（不存在即创建、置顶显示），
   // 助手回复直接落在会话里；同时落一条站内通知兜底（提醒页徽标）。
   // 投给模型的是触发上下文（自动触发说明 + 任务内容 + 重复规则 + 计划/触发时刻），不是光秃秃一句指令——
   // 否则模型把到点指令当成用户刚说的话，回头反问"每天还是今天一次、几点提醒"。
-  // 任务级通知渠道（2026-09-27）：选微信机器人 = 站内记录之上加推；未绑定静默退站内，任务不失败。
+  // 任务级通知渠道（2026-09-27）：选外接渠道 = 站内记录之上加推；未绑定静默退站内，任务不失败。
   // 失败可见化（2026-10-06）：绑定过但推送失败 → 12h 去重的站内提醒（进程内 Map，重启丢一次可接受），
-  // 文案按原因给可操作指引；推送文本自身在上下文临近过期（≥11h 无用户消息）时内嵌一句回复引导。
-  // 任务外推（2026-12-06）：通道由注册表派发，装配层只负责「失败可见化」与文案，协议差异在适配层内。
+  // 文案按失败分类给可操作指引；渠道边界隔离：单个渠道抛错归为 other，不拖垮其他渠道。
   const channelPushWarnedAt = new Map<string, number>(); // key = uid:channel；12h 去重防同因刷屏
   const pushToChannel = async (uidRun: string, task: TaskDef, text: string): Promise<void> => {
-    const channel = task.notifyChannel;
-    if (channel === undefined || channel === "inapp") return;
-    const adapter = im.get(channel);
-    if (!adapter) return; // 通道不在注册表（代码下线但库里仍留着该渠道）：静默退站内，任务不算失败
-    const status = adapter.status(uidRun);
-    // 微信要求「用户近期说过话」才允许主动推送，正文内嵌保活引导；QQ 无此约束，完整标题+正文直发
-    const body =
-      channel === "wechat"
-        ? withContextNudge(`【${task.title}】${text}`, status.lastMsgTs, Date.now())
-        : `【${task.title}】${text}`;
-    const outcome = await adapter.push(uidRun, body);
-    if (outcome.delivered || outcome.reason === "unbound") return; // 未绑定 = 用户本无期待，静默
-    const key = `${uidRun}:${channel}`;
+    const channelId = task.notifyChannel;
+    if (channelId === undefined || channelId === "inapp") return;
+    const channel = notify.get(channelId);
+    if (!channel) return; // 通道不在注册表（代码下线但库里仍留着该渠道）：静默退站内，任务不算失败
+    const outcome = await sendSafely(channel, uidRun, {
+      kind: `${channelId}_push_failed`,
+      taskId: task.id,
+      text: `【${task.title}】${text}`,
+    });
+    // 未绑定/目标不存在 = 用户本无期待，静默；其余失败走 12h 去重的站内提醒
+    if (outcome.status === "delivered" || outcome.status === "not-found") return;
+    const key = `${uidRun}:${channelId}`;
     const now = Date.now();
     if (now - (channelPushWarnedAt.get(key) ?? 0) < 12 * 3600_000) return;
-    const label = adapter.label;
+    const label = channel.label;
     const hint =
-      outcome.reason === "stale-context"
-        ? `⚠️ ${label}推送失败（对话窗口过期）：「${task.title}」只落了站内。在${label}里给机器人随便回一句话，之后的推送就会恢复。`
-        : outcome.reason === "rebind"
-          ? `⚠️ ${label}推送失败：绑定已过期——到「IM 通道」页重新绑定即可恢复。`
-          : outcome.reason === "blocked"
-            ? `⚠️ ${label}推送失败：平台侧当前不接受主动消息（用户关闭了接收，或额度/网关限制）——这条提醒已落站内。`
-            : outcome.reason === "unconfigured"
-              ? `⚠️ ${label}推送失败：通道凭证未配置——到「IM 通道」页填写后重试。`
-              : `⚠️ ${label}推送失败（${outcome.message ?? "未知原因"}）——这条提醒已落站内。`;
+      outcome.status === "auth-failed"
+        ? `⚠️ ${label}推送失败：身份或凭证失效——到「IM 通道」页重新绑定或填写凭证后即可恢复。`
+        : outcome.status === "rate-limited"
+          ? `⚠️ ${label}推送失败：平台侧限流或暂不接受主动消息——这条提醒已落站内，稍后随下次尝试恢复。`
+          : outcome.status === "unreachable"
+            ? `⚠️ ${label}推送失败：暂时连不上通道${outcome.message ? `（${outcome.message}）` : ""}——这条提醒已落站内，网络恢复后随下次尝试恢复。`
+            : `⚠️ ${label}推送失败（${outcome.message ?? "未知原因"}）——这条提醒已落站内。`;
     try {
-      await notifications.push(uidRun, { kind: `${channel}_push_failed`, text: hint });
+      await notifications.push(uidRun, { kind: `${channelId}_push_failed`, text: hint });
       channelPushWarnedAt.set(key, now); // 落站内成功才占名额——失败不禁声下一次
     } catch {
       // 站内提醒尽力而为

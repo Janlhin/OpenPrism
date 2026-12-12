@@ -1,5 +1,5 @@
 // 通知（D9 首版 = 站内兜底通道，ADR 0008 领域表）：notifications 表，(uid, seq) 主键；
-// markRead = UPDATE（不再整文件重写）。通道缝 = NotifyChannel 数组（微信桥等后续接入，D9.2 双向网关架构位）。
+// markRead = UPDATE（不再整文件重写）。渠道抽象与各渠道实现在 notify-channels.ts。
 
 import type { DatabaseSync } from "node:sqlite";
 
@@ -17,8 +17,6 @@ export interface NotifyPayload {
   taskId?: string;
   text: string;
 }
-
-export type NotifyChannel = (uid: string, payload: NotifyPayload) => Promise<void>;
 
 export class NotificationStore {
   constructor(private deps: { db: DatabaseSync; now(): number }) {}
@@ -93,11 +91,4 @@ export class NotificationStore {
       .prepare("UPDATE notifications SET read_ts = ? WHERE uid = ? AND seq = ? AND read_ts IS NULL")
       .run(this.deps.now(), uid, which);
   }
-}
-
-/** 站内通道（永远在线的兜底） */
-export function inAppChannel(store: NotificationStore): NotifyChannel {
-  return async (uid, payload) => {
-    await store.push(uid, payload);
-  };
 }

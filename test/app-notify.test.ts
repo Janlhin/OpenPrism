@@ -1,7 +1,8 @@
 // 批次3·notify：站内通知（永远在线的兜底通道）——落库/未读/已读（notifications 表）。
 
 import { describe, expect, it } from "vitest";
-import { inAppChannel, NotificationStore } from "../src/app/notify";
+import { NotificationStore } from "../src/app/notify";
+import { inAppNotifyChannel } from "../src/app/notify-channels";
 import { testDb } from "./helpers-db";
 
 describe("NotificationStore", () => {
@@ -21,11 +22,12 @@ describe("NotificationStore", () => {
     expect(await store.unreadCount("u1")).toBe(0);
   });
 
-  it("通道缝：inAppChannel 委托 push；用户隔离", async () => {
+  it("站内渠道：send 委托 push 并回 delivered；用户隔离", async () => {
     const store = new NotificationStore({ db: testDb(), now: () => 1 });
-    const channel = inAppChannel(store);
-    await channel("u2", { kind: "task_message", text: "hi" });
-    await channel("u3", { kind: "task_message", text: "别的用户" });
+    const channel = inAppNotifyChannel(store);
+    const a = await channel.send("u2", { kind: "task_message", text: "hi" });
+    await channel.send("u3", { kind: "task_message", text: "别的用户" });
+    expect(a.status).toBe("delivered");
     expect((await store.list("u2"))[0]!.text).toBe("hi");
     expect((await store.list("u3"))[0]!.seq).toBe(0); // seq 按用户独立
   });
