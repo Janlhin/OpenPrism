@@ -9,6 +9,7 @@ export const zh = {
   // 导航与页面名
   "nav.chat": "对话",
   "nav.today": "今天",
+  "nav.widgets": "我的卡片",
   "nav.flow": "任务流",
   "nav.calendar": "日历",
   "nav.group.time": "待办与日程",
@@ -127,6 +128,7 @@ export type MsgKey = keyof typeof zh;
 export const en: Record<MsgKey, string> = {
   "nav.chat": "Chat",
   "nav.today": "Today",
+  "nav.widgets": "Cards",
   "nav.flow": "Task flow",
   "nav.calendar": "Calendar",
   "nav.group.time": "To-dos & schedule",
