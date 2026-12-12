@@ -30,7 +30,9 @@ import { mergePlanUpdate, parseAt, PLAN_DETAILS_MAX_CHARS } from "./plans";
 import type { PlanRecord } from "./ledger";
 import { plansSource } from "./plan-source";
 import { listProjectionPlans } from "./plan-read";
-import { setPlanStatus, updatePlanTimes } from "./plan-write";
+import { readContext, setPlanStatus, updatePlanTimes } from "./plan-write";
+import { parseQuickTime, quickTimeFields } from "./quick-time";
+import type { PlanTimeContext } from "./plan-time";
 import { buildExportJson, buildExportMarkdown, type ExportConversation } from "./export";
 import { ModelNotConfiguredError, ModelNotMultimodalError, type ConversationStore } from "./conversations";
 import { parseAttachments } from "./attachments";
@@ -1687,6 +1689,14 @@ async function handle(
     if (details !== undefined && details.length > PLAN_DETAILS_MAX_CHARS) {
       return sendError(res, 400, `details 过长（≤${PLAN_DETAILS_MAX_CHARS} 字）`);
     }
+    // 快速添加自然语言时间（issue #9）：标题认得出中文时间表达就落到对应三时间字段；
+    // 认不出或校验不过 → 当纯文本，一个时间字段都不动，沿用既有 legacy due 口径。
+    const timeCtx: PlanTimeContext = readContext(deps.db, uid);
+    const quick = parseQuickTime(title, deps.env.now(), timeCtx);
+    const quickFields = quick !== null ? quickTimeFields(quick, timeCtx) : null;
+    // 命中并通过校验：legacy due 只取解析出的截止日；解析失败才退回请求自带的 legacy due
+    const legacyDue =
+      quickFields === null ? (body.due !== undefined && body.due !== "" ? body.due : undefined) : quickFields.legacyDue;
     const ledger = await deps.ledgerFor(uid);
     const record = await ledger.append({
       kind: "plan",
@@ -1694,7 +1704,8 @@ async function handle(
       planId: `plan-${randomUUID().slice(0, 8)}`,
       title,
       scope,
-      ...(body.due !== undefined && body.due !== "" ? { due: body.due } : {}),
+      ...(legacyDue !== undefined ? { due: legacyDue } : {}),
+      ...(quickFields !== null ? quickFields.fields : {}),
       ...(body.ndays !== undefined ? { ndays: body.ndays } : {}),
       ...(body.timesPerPeriod !== undefined ? { timesPerPeriod: body.timesPerPeriod } : {}),
       ...(details !== undefined && details !== "" ? { details } : {}),

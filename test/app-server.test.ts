@@ -417,6 +417,47 @@ describe("HTTP API", () => {
     ).toBe(200);
   });
 
+  it("快速添加自然语言时间（issue #9）：命中中文表达落到对应三时间字段，纯文本不动时间", async () => {
+    const uid = users.get("lathan")!.uid;
+    db.prepare("UPDATE users SET timezone = ? WHERE uid = ?").run("Asia/Shanghai", uid);
+    const post = async (body: Record<string, unknown>) =>
+      (
+        await (
+          await fetch(`${baseUrl}/api/plans`, {
+            ...json(body),
+            headers: { "Content-Type": "application/json", cookie },
+          })
+        ).json()
+      ).planId as string;
+    const ledger = await ledgers.get(uid)!;
+    const recordOf = (title: string) =>
+      ledger.activeRecords().find((r) => r.kind === "plan" && (r as { title: string }).title === title) as
+        { scheduledDate?: string; scheduledTime?: string; due?: string; dueDate?: string } | undefined;
+
+    // 计划做：明天下午三点 → scheduled 字段，不塞 due
+    await post({ title: "明天下午三点开会", scope: "deadline", due: isoAfter(0) });
+    const scheduled = recordOf("明天下午三点开会")!;
+    expect(scheduled.scheduledDate).toBe(isoAfter(1));
+    expect(scheduled.scheduledTime).toBe("15:00");
+    expect(scheduled.due).toBeUndefined();
+    expect(scheduled.dueDate).toBeUndefined();
+
+    // 截止：3 天后截止 → due 字段，折叠层 legacy due 同步
+    await post({ title: "3 天后截止交报告", scope: "deadline", due: isoAfter(0) });
+    const deadline = recordOf("3 天后截止交报告")!;
+    expect(deadline.dueDate).toBe(isoAfter(3));
+    expect(deadline.due).toBe(isoAfter(3));
+
+    // 纯文本：认不出时间，沿用既有 legacy due 口径，三时间列不动
+    await post({ title: "背单词", scope: "deadline", due: isoAfter(2) });
+    const plain = recordOf("背单词")!;
+    expect(plain.due).toBe(isoAfter(2));
+    expect(plain.scheduledDate).toBeUndefined();
+    expect(plain.dueDate).toBeUndefined();
+
+    db.prepare("UPDATE users SET timezone = NULL WHERE uid = ?").run(uid);
+  });
+
   it("计划执行内容（2026-10-17）：POST 落库 → /api/today HTTP 面带全文与标记；PUT 三态（设置/保持/清除）；两侧 8000 字上限 400；null 不落字面量", async () => {
     const post = async (body: Record<string, unknown>) =>
       (await (
