@@ -46,11 +46,13 @@ export function inAppNotifyChannel(store: NotificationStore): NotifyChannel {
 
 type ImFailureReason = Extract<ImPushOutcome, { delivered: false }>["reason"];
 
-/** IM 适配器 reason → 通知分类的归并表：协议细节在适配层收掉，业务路径只看通知分类。 */
+/** IM 适配器 reason → 通知分类的归并表：协议细节在适配层收掉，业务路径只看通知分类。
+ *  stale-context 特意归 other 而不是 not-found：not-found 在装配层被当作「用户本无期待」静默处理，
+ *  而对话窗口过期是已知、能自己救回来的情形——静默会让用户永远不知道这条提醒为什么没到。 */
 const IM_REASON_STATUS: Record<ImFailureReason, NotifyStatus> = {
   unbound: "not-found",
   rebind: "auth-failed",
-  "stale-context": "not-found",
+  "stale-context": "other",
   blocked: "rate-limited",
   unconfigured: "auth-failed",
   error: "unreachable",
@@ -68,9 +70,14 @@ export function imNotifyChannel(adapter: ImChannelAdapter, deps: { now(): number
         adapter.id === "wechat" ? withContextNudge(payload.text, status.lastMsgTs, deps.now()) : payload.text;
       const outcome = await adapter.push(uid, text);
       if (outcome.delivered) return { status: "delivered" };
+      // 窗口过期：把自救办法带进消息，装配层原样拼进站内提示，用户照着做就能恢复
+      const message =
+        outcome.reason === "stale-context"
+          ? `对话窗口过期：在${adapter.label}里给机器人随便回一句话即可恢复`
+          : outcome.message;
       return {
         status: IM_REASON_STATUS[outcome.reason],
-        ...(outcome.message !== undefined ? { message: outcome.message } : {}),
+        ...(message !== undefined ? { message } : {}),
       };
     },
   };

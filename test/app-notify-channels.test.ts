@@ -82,7 +82,7 @@ describe("IM 适配器结局归类", () => {
   const CASES: Array<[FailureReason, NotifyStatus]> = [
     ["unbound", "not-found"],
     ["rebind", "auth-failed"],
-    ["stale-context", "not-found"],
+    ["stale-context", "other"],
     ["blocked", "rate-limited"],
     ["unconfigured", "auth-failed"],
     ["error", "unreachable"],
@@ -98,7 +98,10 @@ describe("IM 适配器结局归类", () => {
       const channel = imNotifyChannel(adapter, { now: () => 0 });
       const outcome = await channel.send("u1", { kind: "task_message", text: "hi" });
       expect(outcome.status).toBe(status);
-      expect(outcome.message).toBe("细节");
+      // 窗口过期要把自救办法带进消息，其余失败原样透传适配器给的细节
+      expect(outcome.message).toBe(
+        reason === "stale-context" ? "对话窗口过期：在qq里给机器人随便回一句话即可恢复" : "细节",
+      );
     });
   }
 

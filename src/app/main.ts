@@ -313,7 +313,7 @@ async function main(): Promise<void> {
     const channel = notify.get(channelId);
     if (!channel) return; // 通道不在注册表（代码下线但库里仍留着该渠道）：静默退站内，任务不算失败
     const outcome = await sendSafely(channel, uidRun, {
-      kind: `${channelId}_push_failed`,
+      kind: "task_reminder",
       taskId: task.id,
       text: `【${task.title}】${text}`,
     });
