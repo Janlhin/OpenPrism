@@ -1,5 +1,13 @@
 import { useCallback, useEffect, useState } from "react";
-import { api, apiW, type NotePayloadLoose, type ProgressPayloadLoose, type TodayView, type WidgetLoose } from "../api";
+import {
+  api,
+  apiW,
+  type NotePayloadLoose,
+  type PlanStatusLoose,
+  type ProgressPayloadLoose,
+  type TodayView,
+  type WidgetLoose,
+} from "../api";
 import { catColor } from "../catcolor";
 import { FlowBoard } from "./Flow";
 
@@ -8,8 +16,17 @@ function hhmm(ts: number): string {
   return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 }
 
-/** 我的卡片（2026-10-12 工作台化一期）：Agent/对话里建的配置驱动小卡——note 便签 | progress 进度。
- *  就地编辑/删除（Agent 工具之外的另一更新通道，手机 web 上不必开对话就能推进度）。 */
+// 计划四态标签（与 PlanRow.tsx 同口径）；plan 卡只读展示，状态切换走计划本身的状态接口
+const PLAN_STATUS_LABELS: Record<PlanStatusLoose, string> = {
+  todo: "待办",
+  in_progress: "进行中",
+  testing: "测试中",
+  done: "完成",
+};
+
+/** 我的卡片（2026-10-12 工作台化一期）：Agent/对话里建的配置驱动小卡——note 便签 | progress 进度 | plan 引用。
+ *  note/progress 就地编辑/删除（Agent 工具之外的另一更新通道，手机 web 上不必开对话就能推进度）；
+ *  plan 只展示实时引用面，状态切换走计划本身的状态接口。 */
 function WidgetCard({ widget, onChanged }: { widget: WidgetLoose; onChanged: () => void }) {
   const [editing, setEditing] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -28,9 +45,11 @@ function WidgetCard({ widget, onChanged }: { widget: WidgetLoose; onChanged: () 
 
   const actions = (
     <div className="flex shrink-0 items-center gap-2 text-xs text-ink3">
-      <button className="transition hover:text-accent" onClick={() => setEditing(!editing)}>
-        {editing ? "收起" : "编辑"}
-      </button>
+      {widget.kind !== "plan" && (
+        <button className="transition hover:text-accent" onClick={() => setEditing(!editing)}>
+          {editing ? "收起" : "编辑"}
+        </button>
+      )}
       <button
         className="transition hover:text-warm"
         onClick={() => {
@@ -41,6 +60,31 @@ function WidgetCard({ widget, onChanged }: { widget: WidgetLoose; onChanged: () 
       </button>
     </div>
   );
+
+  if (widget.kind === "plan") {
+    // 引用型卡片：只显示卡片标题与实时解析出的计划标题/状态/截止日；不就地改状态、不存任务副本
+    const ref = widget.ref ?? null;
+    return (
+      <div className="rounded-xl border border-line bg-surface px-4 py-3">
+        <div className="flex items-center justify-between gap-2">
+          <div className="min-w-0 truncate text-sm font-medium text-ink">{widget.title}</div>
+          {actions}
+        </div>
+        {ref ? (
+          <div className="mt-1.5">
+            <div className="truncate text-[15px] text-ink2">{ref.title}</div>
+            <div className="text-xs text-ink3">
+              {PLAN_STATUS_LABELS[ref.status]}
+              {ref.dropped ? " · 已放弃" : ""}
+              {ref.dueDate ? ` · 截止 ${ref.dueDate}` : ""}
+            </div>
+          </div>
+        ) : (
+          <p className="mt-1.5 text-sm text-ink3">引用的计划不存在或已被删除</p>
+        )}
+      </div>
+    );
+  }
 
   if (widget.kind === "note") {
     const payload = widget.payload as NotePayloadLoose;

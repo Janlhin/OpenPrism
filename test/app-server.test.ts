@@ -1983,6 +1983,33 @@ describe("HTTP API 工作台化一期（2026-10-12：场景标签 + 自定义卡
     expect(mine).toHaveLength(1);
     expect(mine[0]!.id).toBe(progressCard.id);
   });
+
+  it("plan 引用卡：POST 只存 planId，list 带出实时 ref；夹带快照字段 400（issue #6）", async () => {
+    const uid = users.get("lathan")!.uid;
+    db.prepare(
+      `INSERT INTO plans (plan_id, uid, title, status, dropped, due_date, tz, ledger_seq, created_ts, updated_ts)
+       VALUES (?, ?, ?, 'todo', 0, ?, 'Asia/Shanghai', 1, ?, ?)`,
+    ).run("plan-w-1", uid, "写周报", "2026-12-15", 1000, 1000);
+
+    const ok = await fetch(`${baseUrl}/api/widgets`, {
+      ...json({ kind: "plan", title: "跟进周报", payload: { planId: "plan-w-1" } }),
+      headers: { "Content-Type": "application/json", cookie },
+    });
+    expect(ok.status).toBe(200);
+    const created = (await ok.json()) as {
+      payload: { planId: string };
+      ref: { title: string; status: string; dueDate?: string } | null;
+    };
+    expect(created.payload).toEqual({ planId: "plan-w-1" });
+    expect(created.ref?.title).toBe("写周报");
+    expect(created.ref?.dueDate).toBe("2026-12-15");
+
+    const snapshot = await fetch(`${baseUrl}/api/widgets`, {
+      ...json({ kind: "plan", title: "x", payload: { planId: "plan-w-1", title: "快照标题" } }),
+      headers: { "Content-Type": "application/json", cookie },
+    });
+    expect(snapshot.status).toBe(400);
+  });
 });
 
 describe("手动压缩路由（2026-10-19 手动压缩入口）", () => {
