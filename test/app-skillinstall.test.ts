@@ -1,7 +1,7 @@
 // 安装流水线（spec 2026-10-21_11-23 §4.3 步骤 9）：临时容器 + 安装智能体 + 验证门 + commit。
 // docker 与模型适配器全部注入 fake（铁律 5，零网络零 docker）；文件根用仓库内 .cache（gitignored）。
 
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
@@ -106,7 +106,10 @@ function makeInstaller(overrides?: { docker?: DockerClient; env?: PlatformEnv; a
   store: SkillStore;
   filesRoot: string;
 } {
-  const filesRoot = mkdtempSync(join(process.cwd(), ".cache", "skillfiles-"));
+  // 全新检出（CI）里 .cache 并不存在，先自建再 mkdtemp。
+  const cache = join(process.cwd(), ".cache");
+  mkdirSync(cache, { recursive: true });
+  const filesRoot = mkdtempSync(join(cache, "skillfiles-"));
   const db = testDb();
   const store = new SkillStore({ db, now: () => 1, randomUUID: () => `sid-${Math.random().toString(36).slice(2, 8)}` });
   const { adapter } = createMockLlmAdapter([

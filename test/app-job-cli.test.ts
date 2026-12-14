@@ -2,7 +2,6 @@
 // 走与服务端同一套 JobRunner/JobStore；未配置 BYOK 的归因由执行器层用例覆盖。
 // 退出码口径：run 终态 failed 归非零，ok / partial 归 0；任务不存在 / 缺参数仍非零。
 
-import { spawnSync } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -11,6 +10,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { openDb } from "../src/app/db";
 import { JobStore } from "../src/app/job-store";
 import { exitCodeForStatus } from "../src/app/cli";
+import { runPnpmCli } from "./helpers-pnpm";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -50,12 +50,9 @@ describe("CLI：openprism job run", () => {
   });
 
   const runCli = (args: string[]) =>
-    spawnSync("pnpm", ["exec", "tsx", "src/app/cli.ts", ...args], {
+    runPnpmCli(["exec", "tsx", "src/app/cli.ts", ...args], {
       cwd: REPO_ROOT,
       env: { ...process.env, OP_DB: dbFile, OP_DATA: cliDir },
-      stdio: "pipe",
-      encoding: "utf8",
-      windowsHide: true,
     });
 
   it("无订阅源：零条目归 no_items，终态 failed → 非零退出码，落一条当日 run 行", () => {

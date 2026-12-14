@@ -36,7 +36,11 @@ jobs:
           cache: pnpm
 
       - name: Install dependencies
-        run: pnpm install --frozen-lockfile
+        run: |
+          pnpm install --frozen-lockfile
+          # web/ 是独立 pnpm 包（pnpm-workspace.yaml 没有 packages 字段，根安装不带它），
+          # 少这一步 typecheck:web / build:web 会找不到 react 与 vite 的类型。
+          pnpm --dir web install --frozen-lockfile
 
       - name: Verify
         run: pnpm run verify
