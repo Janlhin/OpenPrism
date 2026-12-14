@@ -2,7 +2,6 @@
 // 本片不碰 db.ts/ledger.ts/plan-store.ts/plan-project.ts；plans 投影表由第 1 片落库，
 // 这里若 DDL 里还没有，测试自建同构最小表（列名与冻结清单一致），不算改产品 schema。
 
-import { spawnSync } from "node:child_process";
 import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve, sep } from "node:path";
@@ -11,6 +10,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { DatabaseSync } from "node:sqlite";
 import { openDb } from "../src/app/db";
 import { testDb } from "./helpers-db";
+import { runPnpmCli } from "./helpers-pnpm";
 import { exportAdoc } from "../src/app/plan-export";
 import { adocFileName, type PlanStatus } from "../src/app/plan-adoc";
 
@@ -305,12 +305,9 @@ describe("A7-6 CLI 冒烟", () => {
   });
 
   const runCli = (args: string[]) =>
-    spawnSync("pnpm", ["exec", "tsx", "src/app/cli.ts", ...args], {
+    runPnpmCli(["exec", "tsx", "src/app/cli.ts", ...args], {
       cwd: REPO_ROOT,
       env: { ...process.env, OP_DB: join(cliDbDir, "openprism.db") },
-      stdio: "pipe",
-      encoding: "utf8",
-      windowsHide: true,
     });
 
   it("`export adoc --out <dir>` 退出码 0，文件数与库内计划数 + index 一致", () => {
