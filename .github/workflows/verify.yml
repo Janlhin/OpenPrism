@@ -26,6 +26,10 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      # 黄金样本单一真相源在 Rules_Todo_Cron 仓（#220）；只读浅克隆供时间核测试逐字节比对。
+      - name: Checkout Rules_Todo_Cron (golden fixtures, read-only)
+        run: git clone --depth 1 https://github.com/Janlhin/Rules_Todo_Cron.git ../Rules_Todo_Cron
+
       - name: Setup pnpm
         uses: pnpm/action-setup@v4
 
@@ -36,9 +40,15 @@ jobs:
           cache: pnpm
 
       - name: Install dependencies
-        run: pnpm install --frozen-lockfile
+        run: |
+          pnpm install --frozen-lockfile
+          # web/ 是独立 pnpm 包（根 workspace 无 packages 字段，根安装不带它），
+          # 少这一步 typecheck:web / build:web 会找不到 react 与 vite 的类型。
+          pnpm --dir web install --frozen-lockfile
 
       - name: Verify
+        env:
+          RTC_GOLDEN_FIXTURES: ../Rules_Todo_Cron/contract/golden/fixtures.jsonl
         run: pnpm run verify
 
       - name: Upload web build

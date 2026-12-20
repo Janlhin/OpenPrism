@@ -77,7 +77,10 @@ function blobsRecorder(): {
 
 /** 仓库内运行目录根（.cache 已 gitignored；每个用例独立子目录） */
 function runsRoot(): string {
-  return mkdtempSync(join(process.cwd(), ".cache", "skillruns-"));
+  // 全新检出（CI）里 .cache 并不存在，先自建再 mkdtemp，别把「手工建目录」当成前提。
+  const cache = join(process.cwd(), ".cache");
+  mkdirSync(cache, { recursive: true });
+  return mkdtempSync(join(cache, "skillruns-"));
 }
 
 async function readySkill(runs: string, withImage = true): Promise<{ store: SkillStore; sid: string }> {
