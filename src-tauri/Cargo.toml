@@ -1,0 +1,21 @@
+[package]
+name = "openprism-desktop"
+version = "0.2.0"
+description = "OpenPrism Tauri 3 desktop shell"
+authors = ["Janlhin"]
+license = "MIT"
+repository = "https://github.com/Janlhin/OpenPrism"
+edition = "2024"
+rust-version = "1.95"
+
+[lib]
+name = "openprism_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "3.0.0-alpha.4" }
+
+[dependencies]
+tauri = { version = "3.0.0-alpha.6" }
+tauri-runtime-wry = { version = "3.0.0-alpha.6" }
+url = "2"

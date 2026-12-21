@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>OpenPrism 启动失败</title>
+    <style>
+      :root { color-scheme: light; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }
+      body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #f7f8fb; color: #1f2430; }
+      .box { max-width: 560px; padding: 32px; }
+      h1 { font-size: 20px; margin: 0 0 12px; }
+      p { font-size: 14px; line-height: 1.8; color: #5b6475; margin: 0 0 12px; }
+      code { background: #eef1f6; padding: 2px 6px; border-radius: 4px; font-size: 13px; }
+      button { margin-top: 12px; padding: 9px 16px; border: 0; border-radius: 8px; background: #3b82f6; color: white; font-size: 14px; cursor: pointer; }
+    </style>
+  </head>
+  <body>
+    <main class="box">
+      <h1>OpenPrism 启动失败</h1>
+      <p id="message">本地服务未能启动。</p>
+      <p>详细日志位于应用数据目录下的 <code>desktop-server.log</code>。</p>
+      <button onclick="location.reload()">重试</button>
+    </main>
+    <script>
+      const reasons = {
+        'missing-app': '未找到 OpenPrism 源码。请设置 OPENPRISM_DIR 指向仓库根目录，或将仓库放到可执行文件同级的 resources/openprism。',
+        'dependencies-not-installed': '仓库依赖未安装。请在 OpenPrism 仓库根目录先运行 pnpm install。',
+        'node-spawn-failed': '无法启动 Node。请确认系统已安装 Node.js 22+，或用 OPENPRISM_NODE 指定 node 可执行文件。',
+        'server-timeout': '本地服务启动超时。请查看日志确认是否有端口占用或数据库初始化错误。',
+        'no-port': '无法分配本地端口。',
+        'bad-port': 'OPENPRISM_PORT 不是有效端口。',
+        'bad-remote-url': 'OPENPRISM_REMOTE_URL 不是有效地址。',
+        'bad-local-url': '本地服务地址无效。',
+        'data-dir-failed': '无法创建应用数据目录。',
+        'log-clone-failed': '日志句柄创建失败。',
+      };
+      const reason = new URLSearchParams(location.search).get('reason') || '';
+      document.getElementById('message').textContent = reasons[reason] || '本地服务未能启动，原因代码：' + reason;
+    </script>
+  </body>
+</html>
