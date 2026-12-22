@@ -114,6 +114,7 @@ function viewTitleKey(view: View): MsgKey {
 
 /** 「更多」标签高亮条件：抽屉开着，或当前页是抽屉专属页 */
 const MORE_VIEWS: View[] = [
+  "projects",
   "calendar",
   "category",
   "agents",
