@@ -1,7 +1,7 @@
 # 云端同步分层模型（日志是真相、库是投影、快照只给人看）
 
-> 状态：待实现（本文是设计口径，代码在后续 PR 分片落地）
-> 适用范围：多设备之间的 OpenPrism 数据同步（`sync/` 目录、本地库、导出快照）
+> 状态：已实现（2026-12-12 随 #4 接线落地；决策见 `DECISIONS.md` D-17 / D-18）
+> 适用范围：多设备之间的 OpenPrism 数据同步（`<dataRoot>/sync/ledger/`、本地库、导出快照）
 > 不涉及：实时网关（仅在最后一步被触发时才设计）、RTC 响铃内核、多人协作权限模型
 
 ## 0. 一句话
@@ -42,7 +42,7 @@ SQLite 文件是按页组织的二进制块。两台设备各写各的，git 看
 
 | 层 | 位置 | 身份 | 能改吗 | 谁读 |
 |---|---|---|---|---|
-| 设备日志 | `sync/ledger/<device>.jsonl` | 真相，只追加 | 只追加新行，不改旧行 | 归并、回放、审计 |
+| 设备日志 | `<dataRoot>/sync/ledger/<device>.jsonl` | 真相，只追加 | 只追加新行，不改旧行 | 归并、回放、审计 |
 | 本地 SQLite | 本机库文件 | 日志的当前态投影 | 可整库删掉，由日志重放重建 | 查询、列表、排序、运行时读写 |
 | 现有导出 | `sync/` 下 `conversations` / `tasks` / `memory` / `settings` | 给人看的快照 | 每次重算，软件不读回 | 人、git 历史 |
 
@@ -57,7 +57,7 @@ SQLite 文件是按页组织的二进制块。两台设备各写各的，git 看
 ## 3. 日志布局
 
 ```
-sync/ledger/
+<dataRoot>/sync/ledger/
 ├── desktop-a1b2.jsonl
 ├── phone.jsonl
 └── vm.jsonl
@@ -74,7 +74,7 @@ sync/ledger/
 |---|---|
 | `dev` | 设备标识，与文件名一致，如 `desktop-a1b2` / `phone` / `vm` |
 | `seq` | 本设备内单调递增的序号，从 1 起，不重复、不回退 |
-| `ts` | 事件发生时间，墙钟 + IANA 时区名，如 `2026-12-09T10:20:00[Asia/Shanghai]` |
+| `ts` | 事件发生时间，epoch 毫秒（与账本 `ts` 同源） |
 | `op` | 操作类型：`append` / `void` / `patch`（最少集合） |
 | `plan_id` | 关联的条目 id（任务、记忆、会话等统一实体 id） |
 | `patch` | 负载对象，结构随 `op` 变化 |
@@ -88,9 +88,9 @@ sync/ledger/
 ### 3.3 行示例
 
 ```jsonl
-{"dev":"desktop-a1b2","seq":1,"ts":"2026-12-09T10:20:00[Asia/Shanghai]","op":"append","plan_id":"01JG8KX7QZ","patch":{"title":"把 Flow 页挪到手机上看一眼","due":"2026-12-10T18:00[Asia/Shanghai]"}}
-{"dev":"phone","seq":7,"ts":"2026-12-09T10:21:05[Asia/Shanghai]","op":"void","plan_id":"01JG8KX7QZ","patch":{"target_dev":"desktop-a1b2","target_seq":1}}
-{"dev":"desktop-a1b2","seq":2,"ts":"2026-12-09T10:25:00[Asia/Shanghai]","op":"patch","plan_id":"01JG8KX7QZ","patch":{"status":"done"}}
+{"dev":"desktop-a1b2","seq":1,"ts":1796782800000,"op":"append","plan_id":"01JG8KX7QZ","patch":{"title":"把 Flow 页挪到手机上看一眼","scope":"day","due":"2026-12-10"}}
+{"dev":"phone","seq":7,"ts":1796782865000,"op":"void","plan_id":"01JG8KX7QZ","patch":{"target_dev":"desktop-a1b2","target_seq":1}}
+{"dev":"desktop-a1b2","seq":2,"ts":1796783100000,"op":"patch","plan_id":"01JG8KX7QZ","patch":{"status":"done"}}
 ```
 
 ### 3.4 写入约束
@@ -126,7 +126,7 @@ sync/ledger/
 ## 6. 落地顺序（三步）
 
 1. **快照备份（现状）**：保持现有 Git 导出，只做备份与留底，不承诺合并。
-2. **加日志、库降为投影**：引入 `ledger/<device>.jsonl`，本地 SQLite 明确为可重建投影；先单机跑通「写日志 → 更新投影 → 删库重建」。
+2. **加日志、库降为投影**：引入 `<dataRoot>/sync/ledger/<device>.jsonl`，本地 SQLite 明确为可重建投影；先单机跑通「写日志 → 更新投影 → 删库重建」。
 3. **确实需要实时才上网关**：只有当「秒级可见」成为硬需求时再设计网关，网关只做在场状态与实时通道，不背历史。
 
 ## 7. 验收标准（可机器判定）
@@ -144,7 +144,9 @@ sync/ledger/
 - 不做自动冲突消解文案（不生成「这边赢了那边」之类的解释）。
 - 不把二进制内容放日志里（图片、音频、附件一律只存引用 id）。
 
-## 9. 后续分片（代码在后续 PR 落地）
+## 9. 落地记录（已合入 main）
+
+以下分片已随 #4 接线（`a6c8332`）落地，实现见 `src/app/sync-log.ts` / `sync-merge.ts` / `sync-replay.ts` / `sync-device.ts`，测试见 `test/app-sync-log.test.ts` / `app-sync-merge.test.ts` / `app-sync-replay.test.ts` / `app-device-sync.test.ts`。
 
 1. **投影重建**：本地库由日志全量回放生成，重建前后逐行相等。
 2. **日志追加**：写入路径只追加 JSONL 行，`seq` 单调递增，本地投影同事务更新。
