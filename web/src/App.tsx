@@ -18,6 +18,7 @@ import { Tasks } from "./pages/Tasks";
 import { Jobs } from "./pages/Jobs";
 import { Panels } from "./pages/Panels";
 import { Progress } from "./pages/Progress";
+import { Projects } from "./pages/Projects";
 import { IM } from "./pages/IM";
 import { BottomTabs, Drawer } from "./components/MobileNav";
 import { RepoLinkBar } from "./components/RepoLink";
@@ -35,6 +36,7 @@ import {
   MoonIcon,
   Prism,
   ProgressIcon,
+  ProjectsIcon,
   SkillsIcon,
   SunIcon,
   TaskIcon,
@@ -46,6 +48,7 @@ import {
 export type View =
   | "chat"
   | "today"
+  | "projects"
   | "widgets"
   | "calendar"
   | "category"
@@ -77,6 +80,8 @@ function viewTitleKey(view: View): MsgKey {
       return "nav.chat";
     case "today":
       return "nav.today";
+    case "projects":
+      return "nav.projects";
     case "widgets":
       return "nav.widgets";
 
@@ -109,6 +114,7 @@ function viewTitleKey(view: View): MsgKey {
 
 /** 「更多」标签高亮条件：抽屉开着，或当前页是抽屉专属页 */
 const MORE_VIEWS: View[] = [
+  "projects",
   "calendar",
   "category",
   "agents",
@@ -289,6 +295,7 @@ function SidebarContent({
         {navItem("chat", t("nav.chat"), ChatIcon)}
         <div className="px-2 pb-1 pt-3 text-[10px] uppercase tracking-wide text-ink3">{t("nav.group.time")}</div>
         {navItem("today", t("nav.today"), TodayIcon)}
+        {navItem("projects", t("nav.projects"), ProjectsIcon)}
 
         {navItem("calendar", t("nav.calendar"), CalendarIcon)}
         {navItem("task", t("nav.tasks"), TaskIcon, unread)}
@@ -695,6 +702,7 @@ function Shell({
           {view !== "chat" && (
             <div className="h-full overflow-y-auto">
               {view === "today" && <Today onOpenWidgets={() => go("widgets")} />}
+              {view === "projects" && <Projects />}
 
               {view === "widgets" && <Widgets onBack={() => go("today")} />}
 

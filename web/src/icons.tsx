@@ -41,6 +41,13 @@ export const CategoryIcon = (p: P) => (
     <path d="M22 12A10 10 0 0 0 12 2v10z" />
   </svg>
 );
+/** 项目总览（清单卡片墙）：两层叠起来 = 项目里装着计划 */
+export const ProjectsIcon = (p: P) => (
+  <svg {...base(p.className)}>
+    <path d="M12 3l9 5-9 5-9-5z" />
+    <path d="M3 12l9 5 9-5M3 16l9 5 9-5" />
+  </svg>
+);
 export const ProgressIcon = (p: P) => (
   <svg {...base(p.className)}>
     <path d="M22 7l-8.5 8.5-5-5L2 17" />
