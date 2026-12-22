@@ -21,7 +21,10 @@
     "dev:server": "tsx watch src/app/main.ts",
     "dev:web": "pnpm --dir web dev",
     "start": "tsx src/app/main.ts",
-    "openprism": "tsx src/app/cli.ts"
+    "openprism": "tsx src/app/cli.ts",
+    "desktop:dev": "cargo tauri dev",
+    "desktop:build": "cargo tauri build",
+    "desktop:check": "cargo check --manifest-path src-tauri/Cargo.toml"
   },
   "lint-staged": {
     "*.{ts,tsx}": [

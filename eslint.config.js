@@ -20,6 +20,8 @@ export default tseslint.config(
       "node_modules/**",
       "web/node_modules/**",
       "web/dist/**",
+      "src-tauri/target/**",
+      "src-tauri/gen/**",
       "coverage/**",
       "deploy/**",
       "prototype/**",
