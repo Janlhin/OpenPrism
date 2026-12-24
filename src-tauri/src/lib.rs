@@ -7,19 +7,20 @@ use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use tauri::WebviewUrl;
+use tauri::{Manager, RunEvent, WebviewUrl};
 use url::Url;
 
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(60);
 const IDENTIFIER: &str = "com.janlhin.openprism.desktop";
 
-/// 服务进程句柄：应用退出时由 Drop 终止 Node 子进程。
+/// 服务进程句柄：正常退出由 RunEvent::Exit 调用 stop（tao 随后直接 process::exit，不会执行 Drop）；
+/// Drop 只覆盖窗口创建失败等展开路径。
 struct ServerGuard {
   child: Mutex<Option<Child>>,
 }
 
-impl Drop for ServerGuard {
-  fn drop(&mut self) {
+impl ServerGuard {
+  fn stop(&self) {
     if let Ok(mut holder) = self.child.lock() {
       if let Some(child) = holder.as_mut() {
         let _ = child.kill();
@@ -27,6 +28,12 @@ impl Drop for ServerGuard {
       }
       *holder = None;
     }
+  }
+}
+
+impl Drop for ServerGuard {
+  fn drop(&mut self) {
+    self.stop();
   }
 }
 
@@ -233,6 +240,13 @@ pub fn run() {
   }
 
   builder
-    .run(context)
-    .expect("error while building OpenPrism desktop shell");
+    .build(context)
+    .expect("error while building OpenPrism desktop shell")
+    .run(|app, event| {
+      if let RunEvent::Exit = event {
+        if let Some(guard) = app.try_state::<ServerGuard>() {
+          guard.stop();
+        }
+      }
+    });
 }
