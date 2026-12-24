@@ -3,9 +3,9 @@
 
 import { describe, expect, it } from "vitest";
 import type { DatabaseSync } from "node:sqlite";
-import { insertLedgerRecord, type LedgerAppend, type LedgerRecord } from "../src/app/ledger";
+import { insertLedgerRecord, Ledger, type LedgerAppend, type LedgerRecord } from "../src/app/ledger";
 import type { PlanRow } from "../src/app/plan-project";
-import { migrateLedgerToPlans } from "../src/app/plan-store";
+import { migrateLedgerToPlans, rebuildPlans } from "../src/app/plan-store";
 import { testDb } from "./helpers-db";
 
 // 固定锚点：2026-09-28 04:00 UTC = 上海（+480）12:00 周一（与 app-fold-plan.test.ts 同锚）
@@ -167,5 +167,81 @@ describe("A2 存量迁移幂等", () => {
 
     expect(after).toBe(before);
     expect(after).toBe(3);
+  });
+
+  it("A2-4 用户填的三时间与时区：重跑迁移（每次启动）后原样保留", async () => {
+    const db = testDb();
+    const uid = "u1";
+    const ledger = await Ledger.open(db, uid);
+    await ledger.append(
+      {
+        kind: "plan",
+        source: "ui",
+        planId: "p1",
+        title: "三时间都填了",
+        scope: "deadline",
+        due: "2026-10-01",
+        tz: "America/Los_Angeles",
+        startDate: "2026-10-02",
+        startTime: "08:00",
+        scheduledDate: "2026-10-03",
+        scheduledTime: "15:00",
+        waitDate: "2026-10-01",
+        dueDate: "2026-10-05",
+        dueTime: "18:00",
+      },
+      NOW,
+    );
+    await ledger.append(
+      {
+        kind: "plan",
+        source: "ui",
+        planId: "p2",
+        title: "日计划改了截止",
+        scope: "day",
+        tz: "UTC",
+        dueDate: "2026-11-01",
+      },
+      NOW + 1,
+    );
+    const read = () => db.prepare("SELECT * FROM plans WHERE uid = ? ORDER BY plan_id").all(uid);
+    const before = read();
+
+    migrateLedgerToPlans(db);
+    expect(read()).toEqual(before);
+
+    // 全量重建同样不改时区（docs §8 不变量 9：重建前后逐行相等）
+    rebuildPlans(db, uid);
+    expect(read()).toEqual(before);
+  });
+  it("A2-5 作废按用户隔离：甲作废的序号不影响乙同序号的计划与打卡", () => {
+    const db = testDb();
+    for (const uid of ["a", "b"]) {
+      db.prepare("INSERT INTO users (uid, username, salt, pwd_hash, created_ts) VALUES (?, ?, 's', 'h', 1)").run(
+        uid,
+        uid,
+      );
+      seedLedger(db, uid, [
+        { kind: "plan", ts: NOW, source: "ui", planId: `${uid}-1`, title: "一", scope: "deadline" },
+        { kind: "checkin", ts: NOW, source: "ui", planId: `${uid}-1`, at: NOW, done: true },
+        { kind: "plan", ts: NOW, source: "ui", planId: `${uid}-2`, title: "二", scope: "deadline" },
+        // 只有甲撤了打卡、取消了第二条
+        ...(uid === "a"
+          ? ([
+              { kind: "void", ts: NOW, source: "ui", targetSeq: 1 },
+              { kind: "void", ts: NOW, source: "ui", targetSeq: 2 },
+            ] as const)
+          : []),
+      ]);
+    }
+
+    migrateLedgerToPlans(db);
+
+    const of = (uid: string) => readPlans(db, uid).map((p) => [p.planId, p.status]);
+    expect(of("a")).toEqual([["a-1", "todo"]]);
+    expect(of("b")).toEqual([
+      ["b-1", "done"],
+      ["b-2", "todo"],
+    ]);
   });
 });

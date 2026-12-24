@@ -144,7 +144,6 @@ export function projectPlans(records: LedgerRecord[]): PlanRow[] {
       ...(winner.recurLunar !== undefined ? { recurLunar: winner.recurLunar } : {}),
       ...(winner.recurLegal !== undefined ? { recurLegal: winner.recurLegal } : {}),
       ...(winner.recurUntil !== undefined ? { recurUntil: winner.recurUntil } : {}),
-      tz: "Asia/Shanghai",
       // 水位取胜出版本与最后一条 status 事件的较大者（增量与重建逐行一致）
       ledgerSeq: Math.max(winner.seq, lastStatusSeq ?? 0),
       createdTs: createdTs.get(planId) ?? winner.ts,
