@@ -482,6 +482,23 @@ function mapScope(winner: PlanRecord, offset: number): { scheduledDate?: string;
   }
 }
 
+/** 版本自带的三时间（与增量写入 rowFromRecord 同口径：显式 dueDate 优先于旧 due）；一个都没有返回 null */
+function explicitTimes(winner: PlanRecord): PlanTimeFields | null {
+  const { startDate, scheduledDate, waitDate, dueDate } = winner;
+  if ([startDate, scheduledDate, waitDate, dueDate].every((date) => date === undefined)) return null;
+  const { startTime, scheduledTime, waitTime, dueTime } = winner;
+  return {
+    startDate,
+    startTime,
+    scheduledDate,
+    scheduledTime,
+    waitDate,
+    waitTime,
+    dueDate: dueDate ?? winner.due,
+    dueTime,
+  };
+}
+
 /**
  * 存量账本 → plans 投影迁移（幂等：plan_id 主键 + ON CONFLICT DO UPDATE，同库连跑两次行数不变）。
  * 只取未被 void 的最新 kind='plan' 版本；账本一行不删。
@@ -547,7 +564,9 @@ export function migrateLedgerToPlans(db: DatabaseSync): { upserted: number; skip
     const winner = entry.versions.reduce((a, b) => (b.seq > a.seq ? b : a));
     const createdTs = Math.min(...entry.versions.map((v) => v.ts));
     const offset = tzByUid.get(entry.uid)?.tz_offset_minutes ?? null;
-    const scopeMapping = mapScope(winner, offset ?? 0);
+    // 版本自带三时间（第 6 片起的新形态）就是用户填的值，照搬；只有旧 scope 版本才需要映射。
+    // 每次启动都会走到这里，一律按 scope 映射会把用户填的日期时间清掉。
+    const times = explicitTimes(winner) ?? mapScope(winner, offset ?? 0);
     // 状态口径与 projectPlans 一致：显式 status 事件优先回放；其次胜出版本自带状态；
     // 旧账本无状态字段时回退「存活 done 打卡即 done，否则 todo」。
     const events = statusEvents.get(key);
@@ -573,7 +592,7 @@ export function migrateLedgerToPlans(db: DatabaseSync): { upserted: number; skip
       status,
       dropped,
       ...(dropReason !== undefined ? { dropReason } : {}),
-      ...scopeMapping,
+      ...times,
       ...(HABIT_SCOPES.has(winner.scope) && winner.timesPerPeriod !== undefined
         ? { habitTimes: winner.timesPerPeriod }
         : {}),
@@ -589,7 +608,7 @@ export function migrateLedgerToPlans(db: DatabaseSync): { upserted: number; skip
       ...(winner.recurLunar !== undefined ? { recurLunar: winner.recurLunar } : {}),
       ...(winner.recurLegal !== undefined ? { recurLegal: winner.recurLegal } : {}),
       ...(winner.recurUntil !== undefined ? { recurUntil: winner.recurUntil } : {}),
-      tz: tzLabelFor(tzByUid.get(entry.uid) ?? { timezone: null, tz_offset_minutes: null }),
+      tz: winner.tz ?? tzLabelFor(tzByUid.get(entry.uid) ?? { timezone: null, tz_offset_minutes: null }),
       // 水位取胜出版本与最后一条 status 事件的较大者（增量与重建逐行一致）
       ledgerSeq: Math.max(winner.seq, lastStatusSeq ?? 0),
       createdTs,
