@@ -132,7 +132,7 @@ function hasLiveDoneCheckin(db: DatabaseSync, uid: string, planId: string): bool
     .prepare(
       `SELECT 1 FROM ledger_entries r
        WHERE r.uid = ? AND r.kind = 'checkin' AND r.checkin_plan_id = ? AND r.done = 1
-         AND NOT EXISTS (SELECT 1 FROM ledger_entries v WHERE v.kind = 'void' AND v.target_seq = r.seq)
+         AND NOT EXISTS (SELECT 1 FROM ledger_entries v WHERE v.uid = r.uid AND v.kind = 'void' AND v.target_seq = r.seq)
        LIMIT 1`,
     )
     .get(uid, planId);
@@ -514,9 +514,10 @@ export function migrateLedgerToPlans(db: DatabaseSync): { upserted: number; skip
     if (record !== null) sealed.push({ uid: row.uid, record });
   }
 
-  const voided = new Set<number>();
-  for (const { record } of sealed) {
-    if (record.kind === "void") voided.add(record.targetSeq);
+  // seq 是用户内编号：全库一起读时必须带上 uid，否则甲的作废会命中乙的同号记录
+  const voided = new Set<string>();
+  for (const { uid, record } of sealed) {
+    if (record.kind === "void") voided.add(`${uid}::${record.targetSeq}`);
   }
 
   // 用户档案时区：uid → { IANA 名, 偏移分钟 }（缺省 null，边界计算按 0）
@@ -536,11 +537,11 @@ export function migrateLedgerToPlans(db: DatabaseSync): { upserted: number; skip
   let skipped = 0;
   for (const { uid, record } of sealed) {
     if (record.kind === "checkin") {
-      if (record.done && !voided.has(record.seq)) donePlans.add(`${uid}::${record.planId}`);
+      if (record.done && !voided.has(`${uid}::${record.seq}`)) donePlans.add(`${uid}::${record.planId}`);
       continue;
     }
     if (record.kind === "status") {
-      if (voided.has(record.seq)) continue;
+      if (voided.has(`${uid}::${record.seq}`)) continue;
       const key = `${uid}::${record.planId}`;
       const list = statusEvents.get(key) ?? [];
       list.push(record);
@@ -548,7 +549,7 @@ export function migrateLedgerToPlans(db: DatabaseSync): { upserted: number; skip
       continue;
     }
     if (record.kind !== "plan") continue;
-    if (voided.has(record.seq)) {
+    if (voided.has(`${uid}::${record.seq}`)) {
       skipped += 1;
       continue;
     }

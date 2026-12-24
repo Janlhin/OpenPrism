@@ -214,4 +214,34 @@ describe("A2 存量迁移幂等", () => {
     rebuildPlans(db, uid);
     expect(read()).toEqual(before);
   });
+  it("A2-5 作废按用户隔离：甲作废的序号不影响乙同序号的计划与打卡", () => {
+    const db = testDb();
+    for (const uid of ["a", "b"]) {
+      db.prepare("INSERT INTO users (uid, username, salt, pwd_hash, created_ts) VALUES (?, ?, 's', 'h', 1)").run(
+        uid,
+        uid,
+      );
+      seedLedger(db, uid, [
+        { kind: "plan", ts: NOW, source: "ui", planId: `${uid}-1`, title: "一", scope: "deadline" },
+        { kind: "checkin", ts: NOW, source: "ui", planId: `${uid}-1`, at: NOW, done: true },
+        { kind: "plan", ts: NOW, source: "ui", planId: `${uid}-2`, title: "二", scope: "deadline" },
+        // 只有甲撤了打卡、取消了第二条
+        ...(uid === "a"
+          ? ([
+              { kind: "void", ts: NOW, source: "ui", targetSeq: 1 },
+              { kind: "void", ts: NOW, source: "ui", targetSeq: 2 },
+            ] as const)
+          : []),
+      ]);
+    }
+
+    migrateLedgerToPlans(db);
+
+    const of = (uid: string) => readPlans(db, uid).map((p) => [p.planId, p.status]);
+    expect(of("a")).toEqual([["a-1", "todo"]]);
+    expect(of("b")).toEqual([
+      ["b-1", "done"],
+      ["b-2", "todo"],
+    ]);
+  });
 });
