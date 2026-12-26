@@ -82,6 +82,12 @@ export const CalendarIcon = (p: P) => (
     <path d="M3 9h18M8 2v4M16 2v4" />
   </svg>
 );
+/** 甘特图：三条错开的时间条 */
+export const GanttIcon = (p: P) => (
+  <svg {...base(p.className)}>
+    <path d="M3 5h9M7 12h12M5 19h8" />
+  </svg>
+);
 /** 计划页（B3 目标层级）：靶心——方向 → 阶段 → 项目的对齐 */
 export const SkillsIcon = (p: P) => (
   <svg {...base(p.className)}>

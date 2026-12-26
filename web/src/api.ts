@@ -128,6 +128,63 @@ export interface TopItemLoose {
   hasDetails?: boolean;
 }
 
+// ── 甘特图（2026-12-27）：服务端按 tz 算好窗口与日偏移，前端只按 left/width 百分比渲染 ──
+export interface GanttColumn {
+  date: string;
+  year: number;
+  month: number;
+  day: number;
+  /** 一 二 三 四 五 六 日 */
+  weekday: string;
+  isWeekend: boolean;
+  isToday: boolean;
+  isMonthStart: boolean;
+}
+export interface GanttBar {
+  planId: string;
+  title: string;
+  status: PlanStatusLoose;
+  done: boolean;
+  overdue: boolean;
+  blocked: boolean;
+  /** bar = 起止双端；milestone = 只有单日（只有截止/开始/计划日之一） */
+  kind: "bar" | "milestone";
+  startDate: string;
+  endDate: string;
+  /** 窗口内 0 基日偏移与宽度（天，含首尾，已按窗口裁剪） */
+  left: number;
+  width: number;
+  containerId?: string;
+  containerName?: string;
+}
+export interface GanttGroup {
+  id: string;
+  name: string;
+  rows: GanttBar[];
+}
+export interface GanttUnscheduled {
+  planId: string;
+  title: string;
+  status: PlanStatusLoose;
+  done: boolean;
+  containerName?: string;
+}
+export interface GanttView {
+  today: string;
+  from: string;
+  to: string;
+  days: number;
+  weeks: number;
+  offsetDays: number;
+  columns: GanttColumn[];
+  /** 今天在窗口内的 0 基列号；不在窗口为 null */
+  todayIndex: number | null;
+  groups: GanttGroup[];
+  unscheduled: GanttUnscheduled[];
+  /** 有日期但整段落在窗口外的计划数 */
+  outsideCount: number;
+}
+
 /** 会话日志事件（harness 九事件）的宽松视图 */
 /** 内容块宽松视图：文本 / 图片（内联 base64 或 blobRef 引用）/ 文本附件 / 工具调用。
  * 图片双形态（2026-10-17 媒体膨胀治理）：老事件内联 data；新事件只留 blobRef，
@@ -323,6 +380,9 @@ export const api = {
   //  2026-12-08 补回一层薄入口：任务流的快速添加（标题 + 回车），与对话同一账本、同一个 POST /api/plans ──
   createPlan: (input: { title: string; scope: string; due?: string; timesPerPeriod?: number }) =>
     request<{ planId: string; ts: number }>("/api/plans", { method: "POST", body: JSON.stringify(input) }),
+  /** 甘特图读口（2026-12-27）：offset 为相对本周一的偏移天数，weeks 为窗口周数（1–8） */
+  planGantt: (offset: number, weeks: number) =>
+    request<GanttView>(`/api/plans/gantt?tz=${-new Date().getTimezoneOffset()}&offset=${offset}&weeks=${weeks}`),
 
   // ── 计划（2026-09-30 目标层级下线）：UI 建计划入口随 Plans 页移除，创建走对话（agent 工具，同一账本） ──
   /** UI 修订计划（2026-09-29）：与 update_plan 工具同源（mergePlanUpdate）——追加新版本+void 旧记录，planId 稳定。
