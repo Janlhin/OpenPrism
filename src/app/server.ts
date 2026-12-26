@@ -31,6 +31,7 @@ import { mergePlanUpdate, parseAt, PLAN_DETAILS_MAX_CHARS, validateAttachments }
 import type { PlanAttachmentRef, PlanRecord } from "./ledger";
 import { plansSource } from "./plan-source";
 import { listProjectionPlans } from "./plan-read";
+import { buildGanttView } from "./plan-gantt";
 import { readContext, setPlanContainer, setPlanStatus, updatePlanTimes } from "./plan-write";
 import { parseQuickTime, quickTimeFields } from "./quick-time";
 import type { PlanTimeContext } from "./plan-time";
@@ -1591,6 +1592,19 @@ async function handle(
       ) as unknown as typeof view.plans;
     }
     return sendJson(res, 200, { ...view, plansSource: source });
+  }
+
+  // 甘特图读口（2026-12-27）：plans 投影摊到日历日轴；日期算术全在服务端，前端只按 left/width 百分比渲染。
+  if (method === "GET" && path === "/api/plans/gantt") {
+    const tz = Number(url.searchParams.get("tz") ?? "0") || 0;
+    const today = todayView([], deps.env.now(), tz).date;
+    const weeksRaw = url.searchParams.get("weeks");
+    const offsetRaw = url.searchParams.get("offset");
+    const plans = listProjectionPlans({ db: deps.db, now: deps.env.now, today }, uid);
+    const options: { today: string; weeks?: number; offsetDays?: number } = { today };
+    if (weeksRaw !== null) options.weeks = Number(weeksRaw);
+    if (offsetRaw !== null) options.offsetDays = Number(offsetRaw);
+    return sendJson(res, 200, buildGanttView(plans, options));
   }
 
   if (method === "POST" && path === "/api/flows") {
