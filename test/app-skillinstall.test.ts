@@ -160,7 +160,7 @@ describe("SkillInstaller 安装流水线", () => {
       expect(execLog.join("\n")).toContain("pip install requests");
       expect(execLog.join("\n")).toContain("install-report.json");
       expect(execLog.join("\n")).toContain("command -v ffmpeg");
-      expect(execLog.join("\n")).toContain("py_compile");
+      expect(execLog).toContain("cd /home/skill && /home/skill/.venv/bin/python -m py_compile 'scripts/compress.py'");
       expect(execLog.join("\n")).toContain("importlib.metadata");
     } finally {
       rmSync(filesRoot, { recursive: true, force: true });

@@ -157,9 +157,9 @@ export class NodeDockerClient implements DockerClient {
 
   async removeContainer(container: string): Promise<void> {
     try {
-      await this.runner("docker", ["rm", "-f", container]);
+      await this.runner("docker", ["rm", "-f", container], { timeoutMs: 5000 });
     } catch {
-      // 容器已被守护进程回收属正常清理路径
+      // 容器可能已自动回收；清理超时也不能覆盖调用方的原始错误。
     }
   }
 
@@ -167,11 +167,14 @@ export class NodeDockerClient implements DockerClient {
     const envArgs = Object.entries({ SKILL_OUTPUT_DIR: "/home/skill/run/output", ...(opts.env ?? {}) }).flatMap(
       ([key, value]) => ["-e", `${key}=${value}`],
     );
+    const name = `openprism-skill-run-${randomUUID()}`;
     const result = await this.runner(
       "docker",
       [
         "run",
         "--rm",
+        "--name",
+        name,
         "-v",
         `${opts.runDir}:/home/skill/run`,
         ...envArgs,
@@ -183,7 +186,11 @@ export class NodeDockerClient implements DockerClient {
         opts.command,
       ],
       { timeoutMs: opts.timeoutMs },
-    );
+    ).catch(async (error: unknown) => {
+      // 杀掉 CLI 不会停止容器，先回收再让调用方清理挂载目录。
+      await this.removeContainer(name);
+      throw error;
+    });
     return { exitCode: result.code, stdout: result.stdout.toString(), stderr: result.stderr.toString() };
   }
 
