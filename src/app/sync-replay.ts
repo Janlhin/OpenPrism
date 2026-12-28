@@ -130,8 +130,13 @@ export interface ReplayOutcome {
  * 落账的行，出处不在本批 entries 里，只靠本批映射会判成孤儿、target_seq=-1。
  * 出处已落账的行跳过不重复追加；投影由后续重建通道派生，不直接改投影表。
  */
-export async function replayToLedger(db: DatabaseSync, uid: string, entries: SyncEntry[]): Promise<ReplayOutcome> {
-  const ledger = await Ledger.open(db, uid);
+export async function replayToLedger(
+  db: DatabaseSync,
+  uid: string,
+  entries: SyncEntry[],
+  active?: Ledger,
+): Promise<ReplayOutcome> {
+  const ledger = active ?? (await Ledger.open(db, uid));
   const realSeq = new Map<string, number>();
   const seedVersions = new Map<string, PlanRecord[]>();
 
@@ -199,8 +204,9 @@ export async function replayAndRebuild(
   db: DatabaseSync,
   uid: string,
   entries: SyncEntry[],
+  active?: Ledger,
 ): Promise<{ deleted: number; upserted: number; orphanVoids: OrphanVoid[] }> {
-  const { orphanVoids } = await replayToLedger(db, uid, entries);
+  const { orphanVoids } = await replayToLedger(db, uid, entries, active);
   const rebuilt = rebuildPlans(db, uid);
   return { ...rebuilt, orphanVoids };
 }

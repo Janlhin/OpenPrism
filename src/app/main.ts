@@ -125,8 +125,8 @@ async function main(): Promise<void> {
     randomUUID: () => nodeEnv.randomUUID(),
     dataRoot,
   });
-  // 设备日志同步（2026-12-12）：远端事件落 <dataRoot>/sync/ledger，归并重放账本与投影
-  const deviceSync = new DeviceSync({ db, dataRoot });
+  // 设备同步与界面共用用户账本，保证同一写队列和序号。
+  const deviceSync = new DeviceSync({ db, dataRoot, ledgerFor });
   // 站内通知库（RTC 投递面经 notify 回调注入本实例；先装配，供下方 RTC 内核复用）
   const notifications = new NotificationStore({ db, now: () => Date.now() });
   // 定时任务执行器（2026-12-09，spec §1）：rtc 到点喊一声之后由它串行干活；门闩在 job-trigger，

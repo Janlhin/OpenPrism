@@ -17,6 +17,69 @@ import {
 const BASE_TS = 1_700_000_000_000;
 
 describe("SyncLedger 只追加写入", () => {
+  it("隔离结构损坏行，同一设备序号的不同内容不能静默覆盖", async () => {
+    const root = await mkdtemp(join(tmpdir(), "op-corrupt-"));
+    try {
+      const file = ledgerFilePath(root, "phone");
+      await appendFile(file, "null\n{}\n[]\n");
+      const log = SyncLedger.open(root, "phone");
+      expect(log.skipped).toBe(3);
+      const entry = await log.append("p1", { title: "上午", scope: "day" }, BASE_TS);
+      expect(entry.seq).toBe(0);
+      await appendFile(file, JSON.stringify({ ...entry, plan_id: "p2" }) + "\n");
+      expect(() => SyncLedger.open(root, "phone")).toThrow("序号冲突");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it.each(["", '\n{"dev":'])("末行未换行时本地写和重试都保留旧字节并另起新行 %j", async (tail) => {
+    const root = await mkdtemp(join(tmpdir(), "op-tail-"));
+    try {
+      const file = ledgerFilePath(root, "phone");
+      const first: SyncEntry = {
+        dev: "phone",
+        seq: 0,
+        ts: BASE_TS,
+        op: "append",
+        plan_id: "p1",
+        patch: { title: "上午", scope: "day" },
+      };
+      const prefix = JSON.stringify(first) + tail;
+      await appendFile(file, prefix);
+      const ledger = SyncLedger.open(root, "phone");
+      const next = { ...first, seq: 1, plan_id: "p2" };
+      await ledger.appendRawBatch([first, next]);
+      expect(readFileSync(file, "utf8")).toBe(prefix + "\n" + JSON.stringify(next) + "\n");
+      expect(ledger.readAll()).toEqual([first, next]);
+      await appendFile(file, '{"dev":');
+      const local = SyncLedger.open(root, "phone");
+      const third = await local.append("p3", { title: "夜读", scope: "day" }, BASE_TS + 1);
+      expect(third.seq).toBe(2);
+      expect(local.readAll()).toEqual([first, next, third]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("整批重复只写一次，序号冲突或设备文件名冲突时不写半批", async () => {
+    const root = await mkdtemp(join(tmpdir(), "op-sync-log-"));
+    try {
+      const ledger = SyncLedger.open(root, "phone");
+      const first = await ledger.append("p1", { title: "晨跑", scope: "day" }, BASE_TS);
+      const next = { ...first, seq: first.seq + 1, plan_id: "p2" };
+      await ledger.appendRawBatch([first, first]);
+      await expect(ledger.appendRawBatch([next, { ...first, plan_id: "p3" }])).rejects.toThrow("序号冲突");
+      expect(ledger.readAll()).toEqual([first]);
+      // 模拟大小写不敏感文件系统上两台设备的文件名相同。
+      await appendFile(ledgerFilePath(root, "phone"), JSON.stringify({ ...next, dev: "Phone" }) + "\n");
+      await expect(ledger.appendRaw(next)).rejects.toThrow("文件名冲突");
+      expect(ledger.readAll()).toHaveLength(2);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it("seq 从既有文件续排，追加新行不改变旧行、不重写文件", async () => {
     const root = await mkdtemp(join(tmpdir(), "op-sync-log-"));
     try {

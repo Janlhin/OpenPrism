@@ -80,10 +80,43 @@ function seedLedger(db: DatabaseSync, uid: string, items: Array<LedgerAppend & {
 function seedUser(db: DatabaseSync, uid: string): void {
   db.prepare(
     "INSERT INTO users (uid, username, salt, pwd_hash, created_ts, tz_offset_minutes) VALUES (?, ?, ?, ?, ?, ?)",
-  ).run(uid, "tester", "salt", "hash", 1000, 480);
+  ).run(uid, "tester-" + uid, "salt", "hash", 1000, 480);
 }
 
 describe("A2 存量迁移幂等", () => {
+  it("作废落账后中断：只移除本用户的失效投影，保留同序号的另一用户计划", () => {
+    const db = testDb();
+    for (const uid of ["alice", "bob"]) {
+      seedUser(db, uid);
+      seedLedger(db, uid, [{ kind: "plan", ts: NOW, source: "ui", planId: uid, title: uid, scope: "day" }]);
+    }
+    migrateLedgerToPlans(db);
+    insertLedgerRecord(db, "alice", { kind: "void", source: "ui", seq: 1, targetSeq: 0, ts: NOW + 1 });
+    for (let i = 0; i < 2; i++) {
+      expect(migrateLedgerToPlans(db)).toEqual({ upserted: 1, skipped: 1 });
+      expect(db.prepare("SELECT uid, plan_id FROM plans").all()).toEqual([{ uid: "bob", plan_id: "bob" }]);
+    }
+    expect(db.prepare("SELECT COUNT(*) n FROM ledger_entries").get()).toEqual({ n: 3 });
+    db.close();
+  });
+
+  it("旧账本多个用户声称同一计划时，重启不按用户排序改写归属", () => {
+    const db = testDb();
+    for (const uid of ["alice", "bob"]) {
+      seedUser(db, uid);
+      seedLedger(db, uid, [{ kind: "plan", ts: NOW, source: "ui", planId: "shared", title: uid, scope: "day" }]);
+      migrateLedgerToPlans(db);
+    }
+    expect(db.prepare("SELECT uid,title FROM plans WHERE plan_id='shared'").get()).toEqual({
+      uid: "alice",
+      title: "alice",
+    });
+    db.prepare("DELETE FROM plans WHERE plan_id='shared'").run();
+    expect(migrateLedgerToPlans(db)).toEqual({ upserted: 0, skipped: 2 });
+    expect(db.prepare("SELECT COUNT(*) n FROM plans").get()).toEqual({ n: 0 });
+    db.close();
+  });
+
   it("A2-1 三种 scope + 一条被 void 的旧版本：连跑两次行数相同、逐行相同", () => {
     const db = testDb();
     const uid = "u1";

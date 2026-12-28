@@ -485,7 +485,7 @@ function mapScope(winner: PlanRecord, offset: number): { scheduledDate?: string;
 /**
  * 存量账本 → plans 投影迁移（幂等：plan_id 主键 + ON CONFLICT DO UPDATE，同库连跑两次行数不变）。
  * 只取未被 void 的最新 kind='plan' 版本；账本一行不删。
- * 返回 upserted = 写入/刷新的投影行数；skipped = 被作废的 plan 版本数。
+ * 返回 upserted = 写入/刷新的投影行数；skipped = 已作废或归属冲突的 plan 版本数。
  */
 export function migrateLedgerToPlans(db: DatabaseSync): { upserted: number; skipped: number } {
   const rows = db.prepare("SELECT * FROM ledger_entries ORDER BY uid, seq").all() as unknown as Array<
@@ -497,10 +497,18 @@ export function migrateLedgerToPlans(db: DatabaseSync): { upserted: number; skip
     if (record !== null) sealed.push({ uid: row.uid, record });
   }
 
-  const voided = new Set<number>();
-  for (const { record } of sealed) {
-    if (record.kind === "void") voided.add(record.targetSeq);
+  const voided = new Set<string>();
+  const owners = new Map<string, string>();
+  const disputed = new Set<string>();
+  for (const { uid, record } of sealed) {
+    if (record.kind === "void") voided.add(`${uid}::${record.targetSeq}`);
+    if (record.kind === "plan") {
+      const owner = owners.get(record.planId);
+      if (owner !== undefined && owner !== uid) disputed.add(record.planId);
+      owners.set(record.planId, uid);
+    }
   }
+  if (disputed.size) console.warn(`[migration] ${disputed.size} 个计划涉及多个用户，保留原投影，需离线核对归属`);
 
   // 用户档案时区：uid → { IANA 名, 偏移分钟 }（缺省 null，边界计算按 0）
   const tzByUid = new Map<string, { timezone: string | null; tz_offset_minutes: number | null }>();
@@ -519,11 +527,11 @@ export function migrateLedgerToPlans(db: DatabaseSync): { upserted: number; skip
   let skipped = 0;
   for (const { uid, record } of sealed) {
     if (record.kind === "checkin") {
-      if (record.done && !voided.has(record.seq)) donePlans.add(`${uid}::${record.planId}`);
+      if (record.done && !voided.has(`${uid}::${record.seq}`)) donePlans.add(`${uid}::${record.planId}`);
       continue;
     }
     if (record.kind === "status") {
-      if (voided.has(record.seq)) continue;
+      if (voided.has(`${uid}::${record.seq}`)) continue;
       const key = `${uid}::${record.planId}`;
       const list = statusEvents.get(key) ?? [];
       list.push(record);
@@ -531,7 +539,7 @@ export function migrateLedgerToPlans(db: DatabaseSync): { upserted: number; skip
       continue;
     }
     if (record.kind !== "plan") continue;
-    if (voided.has(record.seq)) {
+    if (disputed.has(record.planId) || voided.has(`${uid}::${record.seq}`)) {
       skipped += 1;
       continue;
     }
@@ -597,6 +605,11 @@ export function migrateLedgerToPlans(db: DatabaseSync): { upserted: number; skip
     };
     upsert.run(...rowParams(entry.uid, row));
     upserted += 1;
+  }
+  // 作废已落账但投影重建前中断：仅清除本用户明确没有存活版本的计划。
+  const remove = db.prepare("DELETE FROM plans WHERE plan_id = ? AND uid = ?");
+  for (const [id, uid] of owners) {
+    if (!disputed.has(id) && !byPlan.has(`${uid}::${id}`)) remove.run(id, uid);
   }
   return { upserted, skipped };
 }

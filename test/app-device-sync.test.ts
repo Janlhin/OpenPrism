@@ -1,17 +1,18 @@
 // 设备日志同步 HTTP 接线：真 node:http + /api/auth/register 拿 cookie。
 // 覆盖：两轮增量 ingest（第一批落账、第二批跨批次作废命中正确目标）、坏行跳过计数外露、
-// 缺设备标识 400；设备日志落在 <dataRoot>/sync/ledger 既有数据目录下。
+// 缺设备标识 400；设备日志按用户隔离，重试不重复追加。
 
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { Server } from "node:http";
-import { appendFile, mkdtemp, rm } from "node:fs/promises";
+import { appendFile, mkdir, mkdtemp, rm, rename } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { nodeEnv } from "../src/app/env";
 import { SessionStore } from "../src/app/auth";
+import { Ledger } from "../src/app/ledger";
 import { createAppServer, type ServerDeps } from "../src/app/server";
 import { DeviceSync } from "../src/app/sync-device";
-import { ledgerFilePath, type SyncEntry } from "../src/app/sync-log";
+import { ledgerFilePath, readLedgerEntries, type SyncEntry } from "../src/app/sync-log";
 import { testDb } from "./helpers-db";
 
 const db = testDb();
@@ -43,7 +44,12 @@ describe("POST /api/device-sync/ingest", () => {
   beforeAll(async () => {
     root = await mkdtemp(join(tmpdir(), "op-device-sync-"));
     const sessions = new SessionStore(db, () => now);
-    const deviceSync = new DeviceSync({ db, dataRoot: root });
+    const ledgers = new Map<string, Promise<Ledger>>();
+    const ledgerFor = (id: string) => {
+      if (!ledgers.has(id)) ledgers.set(id, Ledger.open(db, id));
+      return ledgers.get(id)!;
+    };
+    const deviceSync = new DeviceSync({ db, dataRoot: root, ledgerFor });
     const deps = {
       env: nodeEnv,
       db,
@@ -51,7 +57,7 @@ describe("POST /api/device-sync/ingest", () => {
       users: new Map(),
       usersByUid: new Map(),
       sessions,
-      ledgerFor: async () => undefined,
+      ledgerFor,
       deviceSync,
     } as unknown as ServerDeps;
     server = createAppServer(deps);
@@ -129,7 +135,7 @@ describe("POST /api/device-sync/ingest", () => {
   });
 
   it("设备日志里的坏行被隔离跳过，跳过计数在响应里外露", async () => {
-    const file = ledgerFilePath(join(root, "sync", "ledger"), "desktop-a1b2");
+    const file = ledgerFilePath(join(root, "sync", "ledger", uid), "desktop-a1b2");
     await appendFile(file, "{这不是合法JSON\n", "utf8");
 
     const res = await fetch(`${base}/api/device-sync/ingest`, {
@@ -141,6 +147,57 @@ describe("POST /api/device-sync/ingest", () => {
     const outcome = (await res.json()) as { skipped: number; orphanVoids: unknown[] };
     expect(outcome.skipped).toBe(1);
     expect(outcome.orphanVoids).toEqual([]);
+  });
+
+  it("同名设备分用户重试不串账，拒绝跨用户计划标识，随后仍能从界面写入", async () => {
+    const post = (path: string, body: unknown, session = "") =>
+      fetch(base + "/api/" + path, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", cookie: session },
+        body: JSON.stringify(body),
+      });
+    const dir = join(root, "sync", "ledger");
+    await mkdir(dir, { recursive: true });
+    const entry = (id: string, seq = 1) => appendEntry("laptop", seq, id, { title: id, scope: "day" }, now + seq);
+    await appendFile(ledgerFilePath(dir, "laptop"), JSON.stringify(entry("legacy", 5)) + "\n");
+    const users = await Promise.all(
+      ["alice", "bob"].map(async (username) => {
+        const res = await post("auth/register", { username, password: "test-only" });
+        expect(res.status).toBe(200);
+        const id = (await res.json()).uid as string;
+        const session = res.headers.get("set-cookie")!.split(";")[0]!;
+        const sync = (entries: SyncEntry[]) => post("device-sync/ingest", { dev: "laptop", entries }, session);
+        return { username, id, session, sync };
+      }),
+    );
+    await Promise.all(
+      users.map(async ({ username, id, sync }) => {
+        const results = await Promise.all([sync([entry(username)]), sync([entry(username)])]);
+        expect(results.map((r) => r.status)).toEqual([200, 200]);
+        expect(readLedgerEntries(ledgerFilePath(join(dir, id), "laptop"))).toEqual([entry(username)]);
+        expect(db.prepare("SELECT plan_id FROM ledger_entries WHERE uid=? AND kind='plan'").all(id)).toEqual([
+          { plan_id: username },
+        ]);
+      }),
+    );
+    const bob = users[1]!;
+    // 模拟旧布局：已有入库记录，分用户文件尚未建立。
+    await rename(ledgerFilePath(join(dir, bob.id), "laptop"), join(dir, bob.id, "previous.bak"));
+    expect((await bob.sync([entry("different", 1)])).status).toBe(400);
+    expect((await bob.sync([entry("bob", 1)])).status).toBe(200);
+    expect((await bob.sync([entry("alice", 2)])).status).toBe(400);
+    expect((await bob.sync([entry("more", 2)])).status).toBe(200);
+    expect((await post("plans", { title: "manual", scope: "day" }, bob.session)).status).toBe(200);
+    expect(db.prepare("SELECT title FROM plans WHERE uid=? ORDER BY title").all(bob.id)).toEqual([
+      { title: "bob" },
+      { title: "manual" },
+      { title: "more" },
+    ]);
+    expect(db.prepare("SELECT uid FROM plans WHERE plan_id='alice'").get()).toEqual({ uid: users[0]!.id });
+    // 模拟设备日志已写完、数据库尚未落账就重启。空批次也要检查归属。
+    await appendFile(ledgerFilePath(join(dir, bob.id), "laptop"), JSON.stringify(entry("alice", 3)) + "\n");
+    expect((await bob.sync([])).status).toBe(400);
+    expect(db.prepare("SELECT uid FROM plans WHERE plan_id='alice'").get()).toEqual({ uid: users[0]!.id });
   });
 
   it("缺设备标识回 400", async () => {

@@ -7,6 +7,7 @@
 import { readFileSync } from "node:fs";
 import { appendFile, mkdir } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import type { PlanRecord } from "./ledger";
 
 /** 操作类型：append 新建 / patch 改字段 / void 作废 */
@@ -51,14 +52,23 @@ export interface LedgerParseResult {
 /** 解析 JSONL 文本：空行跳过；坏行隔离跳过并计数，不抛错拖垮整份日志 */
 export function parseLedgerLines(text: string): LedgerParseResult {
   const entries: SyncEntry[] = [];
+  const seen = new Map<string, SyncEntry>();
   let skipped = 0;
   for (const line of text.split("\n")) {
     if (line.trim() === "") continue;
+    let entry: SyncEntry;
     try {
-      entries.push(JSON.parse(line) as SyncEntry);
+      entry = JSON.parse(line) as SyncEntry;
+      assertEntry(entry);
     } catch {
       skipped += 1;
+      continue;
     }
+    const key = `${entry.dev}::${entry.seq}`;
+    const previous = seen.get(key);
+    if (previous && !isDeepStrictEqual(previous, entry)) throw new Error("旧日志设备序号冲突，需核对原始记录");
+    seen.set(key, entry);
+    entries.push(entry);
   }
   return { entries, skipped };
 }
@@ -70,22 +80,39 @@ export function readLedgerEntries(filePath: string): SyncEntry[] {
 
 /** 读取一份日志并带回跳过计数：文件不存在按空日志处理 */
 export function readLedgerEntriesWithResult(filePath: string): LedgerParseResult {
-  let text: string;
+  return parseLedgerLines(readLog(filePath));
+}
+
+function readLog(filePath: string): string {
   try {
-    text = readFileSync(filePath, "utf8");
+    return readFileSync(filePath, "utf8");
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return { entries: [], skipped: 0 };
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return "";
     throw error;
   }
-  return parseLedgerLines(text);
 }
 
 function assertDevice(dev: string): void {
   if (dev.trim() === "") throw new Error("设备标识不能为空");
+  if (/[/\\:]/.test(dev)) throw new Error("设备标识必须是单个文件名");
 }
 
 function assertPlanId(planId: string): void {
   if (planId.trim() === "") throw new Error("计划标识不能为空");
+}
+
+function assertEntry(entry: SyncEntry): void {
+  assertDevice(entry.dev);
+  assertPlanId(entry.plan_id);
+  if (!Number.isSafeInteger(entry.seq) || entry.seq < 0) throw new Error("设备序号需为非负整数");
+  if (!Number.isFinite(entry.ts) || !["append", "patch", "void"].includes(entry.op)) throw new Error("无效的设备事件");
+  const patch = entry.patch;
+  if (!patch || typeof patch !== "object" || Array.isArray(patch)) throw new Error("无效的设备补丁");
+  if (isVoidPatch(patch)) {
+    assertDevice(patch.target_dev);
+    if (entry.op !== "void" || !Number.isSafeInteger(patch.target_seq) || patch.target_seq < 0)
+      throw new Error("无效的作废目标");
+  } else if (entry.op === "void") throw new Error("缺少作废目标");
 }
 
 /**
@@ -102,6 +129,7 @@ export class SyncLedger {
     public readonly dev: string,
     entries: SyncEntry[],
     skipped: number,
+    private needsSeparator: boolean,
   ) {
     this.nextSeq = entries.reduce((max, entry) => Math.max(max, entry.seq + 1), 0);
     this.skipped = skipped;
@@ -111,11 +139,12 @@ export class SyncLedger {
   static open(ledgerDir: string, dev: string): SyncLedger {
     assertDevice(dev);
     const filePath = ledgerFilePath(ledgerDir, dev);
-    const result = readLedgerEntriesWithResult(filePath);
+    const text = readLog(filePath);
+    const result = parseLedgerLines(text);
     if (result.skipped > 0) {
       console.warn(`[device-sync] 设备日志 ${dev} 跳过 ${result.skipped} 行坏数据`);
     }
-    return new SyncLedger(filePath, dev, result.entries, result.skipped);
+    return new SyncLedger(filePath, dev, result.entries, result.skipped, text.length > 0 && !text.endsWith("\n"));
   }
 
   /** 既有全部行（按文件内顺序） */
@@ -128,24 +157,52 @@ export class SyncLedger {
     return readLedgerEntriesWithResult(this.filePath);
   }
 
+  private async writeLines(lines: string): Promise<void> {
+    // 崩溃后末行可能完整但缺换行，也可能只写了一半。保留原字节，新记录另起一行。
+    await mkdir(dirname(this.filePath), { recursive: true });
+    await appendFile(this.filePath, (this.needsSeparator ? "\n" : "") + lines + "\n", "utf8");
+    this.needsSeparator = false;
+  }
+
   private async appendEntry(op: SyncOp, planId: string, patch: SyncEntry["patch"], ts: number): Promise<SyncEntry> {
     assertPlanId(planId);
     const entry: SyncEntry = { dev: this.dev, seq: this.nextSeq, ts, op, plan_id: planId, patch };
-    await mkdir(dirname(this.filePath), { recursive: true });
-    await appendFile(this.filePath, `${JSON.stringify(entry)}\n`, "utf8");
+    await this.writeLines(JSON.stringify(entry));
     this.nextSeq += 1;
     return entry;
   }
 
   /** 追加一行远端设备带来的既有事件：原样落盘，seq 以行内为准续排，不改写旧行 */
   async appendRaw(entry: SyncEntry): Promise<SyncEntry> {
-    if (entry.dev !== this.dev) throw new Error("日志行设备标识与文件名不一致");
-    assertPlanId(entry.plan_id);
-    if (!Number.isInteger(entry.seq) || entry.seq < 0) throw new Error("设备序号需为非负整数");
-    await mkdir(dirname(this.filePath), { recursive: true });
-    await appendFile(this.filePath, `${JSON.stringify(entry)}\n`, "utf8");
-    this.nextSeq = Math.max(this.nextSeq, entry.seq + 1);
+    await this.appendRawBatch([entry]);
     return entry;
+  }
+
+  /** 整批校验后一次追加，重试同一设备序号时不扩大日志。 */
+  async appendRawBatch(entries: SyncEntry[]): Promise<void> {
+    if (!entries.length) return;
+    const seen = new Map<number, SyncEntry>();
+    for (const row of this.readAll()) {
+      if (row.dev !== this.dev) throw new Error("设备日志文件名冲突");
+      seen.set(row.seq, row);
+    }
+    const lines: string[] = [];
+    let next = this.nextSeq;
+    for (const entry of entries) {
+      if (entry.dev !== this.dev) throw new Error("日志行设备标识与文件名不一致");
+      assertEntry(entry);
+      const previous = seen.get(entry.seq);
+      if (previous) {
+        if (!isDeepStrictEqual(previous, entry)) throw new Error("设备序号冲突");
+        continue;
+      }
+      seen.set(entry.seq, entry);
+      lines.push(JSON.stringify(entry));
+      next = Math.max(next, entry.seq + 1);
+    }
+    if (!lines.length) return;
+    await this.writeLines(lines.join("\n"));
+    this.nextSeq = next;
   }
 
   /** 新建一条：patch 放新建条目的字段 */
