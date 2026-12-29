@@ -89,7 +89,12 @@ export function Jobs() {
             >
               {busyId === job.jobId ? "执行中…" : "手动跑一次"}
             </button>
-            <Toggle checked={job.enabled} title={job.enabled ? "停用" : "启用"} onChange={() => void toggle(job)} />
+            <Toggle
+              checked={job.enabled}
+              label={`启用「${job.title}」`}
+              title={job.enabled ? "停用" : "启用"}
+              onChange={() => void toggle(job)}
+            />
           </div>
         ))}
       </div>

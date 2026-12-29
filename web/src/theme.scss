@@ -11,8 +11,8 @@
   --surface-2: #eceae2;
   --line: #e4e1d7;
   --ink: #2b2a26;
-  --ink-2: #6f6b60;
-  --ink-3: #a49e90;
+  --ink-2: #57534a;
+  --ink-3: #6a6559;
   --accent: #2f6b4f;
   --accent-2: #24523c;
   --accent-3: #e4efe9;
@@ -29,7 +29,7 @@
   --line: #2a332c;
   --ink: #e7ebe5;
   --ink-2: #a4ada2;
-  --ink-3: #6d7569;
+  --ink-3: #8f988b;
   --accent: #7fb08f;
   --accent-2: #3d6b52;
   --accent-3: #1c2a20;
@@ -72,6 +72,19 @@ body {
 }
 .num {
   font-variant-numeric: tabular-nums;
+}
+
+/* 键盘焦点环（2026-12-29）：写在 utilities 之后，同权重下盖过各页的 outline-none */
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+/* 输入框鼠标点入也算 focus-visible：贴着边框画，不叠成双线 */
+:is(input, select, textarea):focus-visible {
+  outline-offset: -1px;
+}
+[data-lightbox] :focus-visible {
+  outline-color: #fff;
 }
 .page {
   display: none;

@@ -216,6 +216,10 @@ function SceneEditor({
   );
 }
 
+/** 会话行内操作（2026-12-29）：桌面端悬停或键盘聚焦才露出；不用 display:none，否则 Tab 移不进来 */
+const CONV_ACTION =
+  "shrink-0 rounded p-0.5 text-ink3 transition md:sr-only md:group-hover:not-sr-only md:group-hover:p-0.5 md:focus-visible:not-sr-only md:focus-visible:p-0.5";
+
 /**
  * 侧栏内容（2026-09-23 抽出成件）：桌面 = 固定左栏的内身，窄屏 = 抽屉内身，两处装同一份。
  * 头像下拉的开合状态自持——两处不会同时可见，各自持有互不串线。
@@ -337,7 +341,7 @@ function SidebarContent({
         />
         {/* 场景 chip 行（2026-10-12 工作台化一期）：全部/未打标/从会话动态长出的场景；横滑不换行（盘面同款） */}
         {scenes.length > 0 && (
-          <div className="mb-1.5 flex gap-1 overflow-x-auto pb-0.5">
+          <div className="-mx-1 -mt-1 mb-1 flex gap-1 overflow-x-auto p-1">
             {(["all", "untagged", ...scenes] as const).map((scene) => {
               const active = sceneFilter === scene;
               return (
@@ -365,17 +369,20 @@ function SidebarContent({
                 <div
                   key={conv.id}
                   onClick={() => onOpenConversation(conv.id)}
-                  className={`group w-full cursor-pointer rounded-lg px-3 py-2.5 text-left transition hover:bg-surface ${active ? "bg-accent3" : ""}`}
+                  className={`group relative w-full cursor-pointer rounded-lg px-3 py-2.5 text-left transition hover:bg-surface ${active ? "bg-accent3" : ""}`}
                 >
                   <div className="flex items-center gap-2">
                     <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-accent3 text-[10px] font-semibold text-accent">
                       {conv.title.slice(0, 1)}
                     </span>
-                    <span
-                      className={`min-w-0 flex-1 truncate text-[14px] ${active ? "font-medium text-ink" : "text-ink"}`}
+                    {/* 标题是键盘入口：点击冒泡到整行打开会话 */}
+                    <button
+                      type="button"
+                      aria-current={active ? "true" : undefined}
+                      className={`min-w-0 flex-1 truncate text-left text-[14px] ${active ? "font-medium text-ink" : "text-ink"}`}
                     >
                       {conv.title}
-                    </span>
+                    </button>
                     {conv.pinned && (
                       <span className="shrink-0 rounded bg-accent3 px-1 py-0.5 text-[10px] text-accent">
                         {t("sidebar.pinned")}
@@ -392,7 +399,7 @@ function SidebarContent({
                         setTagEditingId(tagEditingId === conv.id ? null : conv.id);
                       }}
                       title={t("sidebar.sceneTitle")}
-                      className="shrink-0 rounded p-0.5 text-ink3 transition hover:text-accent md:hidden md:group-hover:block"
+                      className={`${CONV_ACTION} hover:text-accent`}
                     >
                       <svg
                         className="h-3.5 w-3.5"
@@ -412,7 +419,7 @@ function SidebarContent({
                         onRemoveConversation(conv.id);
                       }}
                       title={t("sidebar.deleteConvTitle")}
-                      className="shrink-0 rounded p-0.5 text-ink3 transition hover:text-warm md:hidden md:group-hover:block"
+                      className={`${CONV_ACTION} hover:text-warm`}
                     >
                       <svg
                         className="h-3.5 w-3.5"

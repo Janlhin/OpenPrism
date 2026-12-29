@@ -472,9 +472,17 @@ export function PlanRow({
           done ? (undoable ? "点击撤销打卡（作废该打卡记录，历史留痕）" : "已完成") : "点击打卡（逾期项 = 现在补做）"
         }
       >
-        <span className={`nt-check shrink-0 ${done ? "is-done" : ""}`}>
+        {/* 圆勾是键盘入口：点击冒泡到整行，打卡 / 撤销只有一处逻辑 */}
+        <button
+          type="button"
+          role="checkbox"
+          aria-checked={done}
+          aria-label={plan.title}
+          disabled={plan.done && !undoable}
+          className={`nt-check shrink-0 ${done ? "is-done" : ""}`}
+        >
           {done && <CheckSolidIcon className="h-3.5 w-3.5" />}
-        </span>
+        </button>
         <div className="min-w-0 flex-1">
           <div className={`truncate text-[15px] ${done ? "text-ink3 line-through" : "text-ink"}`}>{plan.title}</div>
           {/* 第二行：左边只放"什么时候"或"做了几次"，右边才是行内操作 */}

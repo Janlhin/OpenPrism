@@ -788,14 +788,16 @@ export function Tasks({ unread, onUnreadChange }: { unread: number; onUnreadChan
               </span>
             )}
           </div>
-          <div
-            className={`${expandedId === task.id ? "whitespace-pre-wrap break-words" : "truncate"} cursor-pointer text-xs text-ink3`}
+          <button
+            type="button"
+            aria-expanded={expandedId === task.id}
+            className={`${expandedId === task.id ? "whitespace-pre-wrap break-words" : "truncate"} block w-full text-left text-xs text-ink3`}
             title={expandedId === task.id ? "点击收起" : "点击展开完整指令"}
             onClick={() => setExpandedId(expandedId === task.id ? null : task.id)}
           >
             {task.instruction}
             {task.lastRunTs ? ` · 上次 ${new Date(task.lastRunTs).toLocaleString()}` : " · 未跑过"}
-          </div>
+          </button>
           {history[task.id] && (
             <div className="mt-1 text-xs text-ink3">
               {history[task.id]!.length === 0 && "（无运行记录）"}
@@ -862,6 +864,7 @@ export function Tasks({ unread, onUnreadChange }: { unread: number; onUnreadChan
           </button>
           <Toggle
             checked={task.enabled}
+            label={`启用「${task.title}」`}
             title={task.enabled ? "停用" : "启用"}
             onChange={async () => {
               await api3.updateTask(task.id, { enabled: !task.enabled });
