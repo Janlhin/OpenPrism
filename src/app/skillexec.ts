@@ -208,7 +208,8 @@ export function createSkillExecTool(deps: {
       const runDir = join(deps.runsRoot, runId);
       await globalRunsGate.acquire();
       try {
-        mkdirSync(runDir, { recursive: true });
+        // 挂载运行目录会遮住镜像内预建的 output，宿主机要先建好它。
+        mkdirSync(join(runDir, "output"), { recursive: true });
         const result = await deps.docker.runScript(hit.imageTag, {
           command,
           timeoutMs: timeoutSec * 1000,

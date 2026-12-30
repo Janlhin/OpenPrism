@@ -9,6 +9,7 @@ interface Captured {
   cmd: string;
   args: string[];
   input?: Buffer;
+  timeoutMs?: number;
 }
 
 function capturingRunner(results: Array<{ code?: number; stdout?: string; stderr?: string } | Error>): {
@@ -18,7 +19,7 @@ function capturingRunner(results: Array<{ code?: number; stdout?: string; stderr
   const calls: Captured[] = [];
   let index = 0;
   const runner: DockerRunner = (cmd, args, opts) => {
-    calls.push({ cmd, args, input: opts?.input });
+    calls.push({ cmd, args, input: opts?.input, timeoutMs: opts?.timeoutMs });
     const result = results[Math.min(index, results.length - 1)] ?? {};
     index += 1;
     if (result instanceof Error) return Promise.reject(result);
@@ -134,6 +135,20 @@ describe("NodeDockerClient：CLI 参数拼装", () => {
     const { runner } = capturingRunner([new Error("No such image")]);
     const client = new NodeDockerClient(runner);
     await expect(client.ensureBaseImage()).rejects.toThrow(/skill-base\.Dockerfile|docker build/);
+  });
+
+  it("执行超时后按本次运行的名字回收容器，保留原始错误", async () => {
+    const timeout = new Error("docker run 超时");
+    const { runner, calls } = capturingRunner([timeout, new Error("docker rm 超时")]);
+    const client = new NodeDockerClient(runner);
+    await expect(client.runScript("s:1", { command: "sleep 30", timeoutMs: 500, runDir: "/runs/r1" })).rejects.toBe(
+      timeout,
+    );
+    const args = calls[0]!.args;
+    const name = args[args.indexOf("--name") + 1];
+    expect(name).toMatch(/^openprism-skill-run-/);
+    expect(calls[1]!.args).toEqual(["rm", "-f", name]);
+    expect(calls[1]!.timeoutMs).toBe(5000);
   });
 
   it("非零退出码原样透传（不抛错）", async () => {

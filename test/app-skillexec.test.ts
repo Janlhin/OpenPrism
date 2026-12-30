@@ -1,7 +1,7 @@
 // skill_exec 工具（spec 2026-10-21_11-23 §4.3 步骤 8）：并发闸门、超时、输出截断、
 // exit_code 透传、产物扫描入库。docker 注入 fake（铁律 5）；运行目录用仓库内 .cache（gitignored）。
 
-import { mkdtempSync, rmSync, mkdirSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, mkdirSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
@@ -46,7 +46,7 @@ function fakeDocker(behavior: {
       calls.push({ imageTag, command: opts.command, timeoutMs: opts.timeoutMs, runDir: opts.runDir });
       if (behavior.gate !== undefined) await behavior.gate();
       if (behavior.error !== undefined) throw behavior.error;
-      mkdirSync(join(opts.runDir, "output"), { recursive: true });
+      expect(statSync(join(opts.runDir, "output")).isDirectory()).toBe(true);
       for (const [name, bytes] of Object.entries(behavior.artifacts ?? {})) {
         const target = join(opts.runDir, "output", name);
         mkdirSync(join(target, ".."), { recursive: true });

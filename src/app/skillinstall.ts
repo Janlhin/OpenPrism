@@ -402,10 +402,13 @@ export class SkillInstaller {
     }
 
     // 2. 脚本 parse（.py 用 venv 优先解释器；.js 用 node --check）
-    const venvPython = "[ -x /home/skill/.venv/bin/python ] && /home/skill/.venv/bin/python || python3";
     const pyFiles = [...files.keys()].filter((p) => p.endsWith(".py")).slice(0, 50);
+    const hasVenv =
+      (pyFiles.length > 0 || files.has("requirements.txt")) &&
+      (await run("test -x /home/skill/.venv/bin/python")).code === 0;
+    const python = hasVenv ? "/home/skill/.venv/bin/python" : "python3";
     for (const path of pyFiles) {
-      const check = await run(`cd /home/skill && ${venvPython} -m py_compile ${shQuote(path)}`);
+      const check = await run(`cd /home/skill && ${python} -m py_compile ${shQuote(path)}`);
       if (check.code !== 0)
         failures.push({ kind: "repairable", detail: `Python 脚本 ${path} 无法通过编译（缺依赖或语法错）` });
     }
@@ -420,8 +423,7 @@ export class SkillInstaller {
     if (requirements !== undefined) {
       const deps = parseRequirements(requirements.toString()).slice(0, 50);
       if (deps.length > 0) {
-        const hasVenv = await run("test -x /home/skill/.venv/bin/python");
-        if (hasVenv.code !== 0) {
+        if (!hasVenv) {
           failures.push({ kind: "repairable", detail: "有 requirements.txt 但 /home/skill/.venv 不存在" });
         } else {
           for (const dep of deps) {
