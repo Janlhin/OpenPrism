@@ -10,6 +10,7 @@ import { Today } from "./pages/Today";
 import { Widgets } from "./pages/Widgets";
 
 import { Calendar } from "./pages/Calendar";
+import { Gantt } from "./pages/Gantt";
 import { Settings } from "./pages/Settings";
 import { Agents, AgentEdit } from "./pages/Agents";
 import { Skills } from "./pages/Skills";
@@ -42,6 +43,7 @@ import {
   TaskIcon,
   TodayIcon,
   CalendarIcon,
+  GanttIcon,
   ListIcon,
 } from "./icons";
 
@@ -51,6 +53,7 @@ export type View =
   | "projects"
   | "widgets"
   | "calendar"
+  | "gantt"
   | "category"
   | "progress"
   | "agents"
@@ -87,6 +90,8 @@ function viewTitleKey(view: View): MsgKey {
 
     case "calendar":
       return "nav.calendar";
+    case "gantt":
+      return "nav.gantt";
     case "category":
       return "nav.panels";
     case "progress":
@@ -116,6 +121,7 @@ function viewTitleKey(view: View): MsgKey {
 const MORE_VIEWS: View[] = [
   "projects",
   "calendar",
+  "gantt",
   "category",
   "agents",
   "agent-edit",
@@ -298,6 +304,7 @@ function SidebarContent({
         {navItem("projects", t("nav.projects"), ProjectsIcon)}
 
         {navItem("calendar", t("nav.calendar"), CalendarIcon)}
+        {navItem("gantt", t("nav.gantt"), GanttIcon)}
         {navItem("task", t("nav.tasks"), TaskIcon, unread)}
         {navItem("jobs", t("nav.jobs"), ListIcon)}
         <div className="mx-3 my-2 border-t border-line" />
@@ -707,6 +714,7 @@ function Shell({
               {view === "widgets" && <Widgets onBack={() => go("today")} />}
 
               {view === "calendar" && <Calendar />}
+              {view === "gantt" && <Gantt />}
               {view === "category" && <Panels />}
               {view === "progress" && <Progress />}
               {view === "agents" && (

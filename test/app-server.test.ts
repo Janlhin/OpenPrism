@@ -86,6 +86,12 @@ const isoAfter = (days: number): string => {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 };
 
+/** 档案时区 Asia/Shanghai 的今天 + N 天：自然语言时间期望按用户时区算，不跟 runner 本地时区走 */
+const shanghaiAfter = (days: number): string => {
+  const d = new Date(Date.now() + days * 86400000 + 8 * 3600000);
+  return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}-${String(d.getUTCDate()).padStart(2, "0")}`;
+};
+
 // beforeAll 装配、用例复用（注册上限用例另起 maxUsers 实例共用同一份 deps）
 let serverDeps: Parameters<typeof createAppServer>[0];
 
@@ -437,7 +443,7 @@ describe("HTTP API", () => {
     // 计划做：明天下午三点 → scheduled 字段，不塞 due
     await post({ title: "明天下午三点开会", scope: "deadline", due: isoAfter(0) });
     const scheduled = recordOf("明天下午三点开会")!;
-    expect(scheduled.scheduledDate).toBe(isoAfter(1));
+    expect(scheduled.scheduledDate).toBe(shanghaiAfter(1));
     expect(scheduled.scheduledTime).toBe("15:00");
     expect(scheduled.due).toBeUndefined();
     expect(scheduled.dueDate).toBeUndefined();
@@ -445,8 +451,8 @@ describe("HTTP API", () => {
     // 截止：3 天后截止 → due 字段，折叠层 legacy due 同步
     await post({ title: "3 天后截止交报告", scope: "deadline", due: isoAfter(0) });
     const deadline = recordOf("3 天后截止交报告")!;
-    expect(deadline.dueDate).toBe(isoAfter(3));
-    expect(deadline.due).toBe(isoAfter(3));
+    expect(deadline.dueDate).toBe(shanghaiAfter(3));
+    expect(deadline.due).toBe(shanghaiAfter(3));
 
     // 纯文本：认不出时间，沿用既有 legacy due 口径，三时间列不动
     await post({ title: "背单词", scope: "deadline", due: isoAfter(2) });
