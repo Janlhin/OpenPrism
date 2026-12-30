@@ -1,7 +1,7 @@
 # OpenPrism ↔ RTC 融合契约（2026-12-31 定案）
 
 > 对应提案：[Rules_Todo_Cron#206](https://github.com/Janlhin/Rules_Todo_Cron/issues/206)、总账 [Rules_Todo_Cron#184](https://github.com/Janlhin/Rules_Todo_Cron/issues/184)、排程员愿景 [OpenPrism#26](https://github.com/Janlhin/OpenPrism/issues/26)。
-> 本期范围：OP + RTC 融合；NextTodo 已是现成一层，本期不接、不动，网关预留适配器槽位。
+> 本期范围：OP + RTC 融合。NextTodo 已不再作为独立层，其 todo 界面与任务图职责由 OP 宿主壳界面替代；网关不预留 NextTodo 适配器，只做 OP ↔ RTC 桥接。
 
 ## 1. 三层结构
 
@@ -26,12 +26,12 @@ RTC 提醒核（Python，现成）：<workspace>/state/rtc.db
 |---|---|---|---|
 | RTC 提醒核 | Python，现成 | 唯一提醒判定、到期、ack、漏响、停摆恢复、审计、JSCalendar/ICS；`rtc.db` 为提醒/事件真相 | 不渲染用户文案、不做 OP 账号/记忆/IM |
 | 网关 | **本期新建** | OP uid ↔ RTC workspace 映射、命令翻译、事件回流、按 `code+params` 渲染 i18n 文案、投递三态与幂等、模型受控工具面 | 不存任务/提醒业务状态、不做时间判定、不共享 DB 写权 |
-| OP 宿主壳 | 本仓，已有 | 账号会话、记忆、对话引擎、IM 五通道、技能、定时任务、小组件、清单分组、Web/桌面 UI 与全部 todo 展示/编辑 | 不再有自研提醒定时器与提醒判定 |
+| OP 宿主壳 | 本仓，已有 | 账号会话、记忆、对话引擎、IM 五通道、技能、定时任务、小组件、清单分组、任务图与依赖（前置/解锁/排序/项目/甘特图/日历）、Web/桌面 UI 与全部 todo 展示/编辑 | 不再有自研提醒定时器与提醒判定 |
 
 ## 2. 边界契约（修订 #206 四条）
 
 1. **只有一个提醒引擎**。停用 OP `src/app/rtc/*` 的定时判定与投递、`main.ts` 的 `rtcTimer`；RTC 是唯一判定源。
-2. **任务图与依赖只在 NextTodo**（后续接入时生效）。本期 OP 的清单/项目/前置依赖作为宿主壳编辑域，映射到 RTC JSCalendar `events.relatedTo`；其中 `depends-on` 走 vendor 键还是 IANA 注册值属 #206 待决项。
+2. **任务图与依赖归 OP 宿主壳**（替代原 #206「任务图只在 NextTodo」）。OP 的清单/项目/前置依赖/解锁/排序由 OP 界面与账本负责，是事项结构真相；RTC 只管提醒窗口、到期与确认状态，不承载依赖策略。跨界仅同步「提醒相关字段」（时钟、起止、重复、提醒策略、ack/漏响），通过 `plan_id` ↔ RTC JSCalendar `uid` 映射；若需把依赖带到 RTC 侧展示，走 `relatedTo` 扩展（`depends-on` 键型待决），不把依赖语义复制成第二真相。
 3. **文案只在网关渲染**。RTC 与桥只返回结构化事件 `code + params`，任何一层不得返回成品句子。
 4. **单一共享账本、统一写者协议**（修订原「不共享数据库文件」）：OP 与 RTC 共用 `<workspace>/state/rtc.db`，统一 journal、统一 DDL 所有权与 schema 版本、写者唯一。
 5. **一用户一 RTC workspace**：OP uid ↔ workspace 一一映射，与 RTC 的锁/CAS 域对齐，禁止多用户共库。
@@ -118,6 +118,6 @@ RTC due → 事件 {code, params} → 网关渲染 → 同一 IM 渠道投递
 
 ## 8. 待决项与关联
 
-- #206 四项待决：`relatedTo.depends-on` 键型、adoc 单/多文件、网关身份归属、NextTodo 同步协议兼容期。
+- #206 待决：`relatedTo.depends-on` 键型（仅当依赖需同步到 RTC 展示时）、adoc 单/多文件、网关身份归属；原「NextTodo 同步协议兼容期」因 NextTodo 不再作为独立层而作废。
 - RTC 侧：#251（投递失败补发）、#297（一次性提醒准点方案 A）、#212（剩余 3 项口径）、#184（S4–S15）。
 - OP 侧：#33/#27 的处理随改道一并收口；190 条审查缺陷中 RTC 域 13 条转 RTC 侧，plan 域投影分叉类随代理化关闭，其余继续在宿主壳修。
