@@ -211,7 +211,7 @@ export function Today({ onOpenWidgets }: { onOpenWidgets: () => void }) {
                 </span>
               )}
               <button
-                className="shrink-0 text-xs text-ink3 opacity-0 transition group-hover:opacity-100 hover:text-warm"
+                className="shrink-0 text-xs text-ink3 opacity-0 transition focus-visible:opacity-100 group-hover:opacity-100 hover:text-warm"
                 title="作废这一笔（留痕可审计）"
                 onClick={async () => {
                   await api.voidRecord(flow.seq);

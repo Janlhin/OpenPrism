@@ -144,7 +144,7 @@ export function Panels() {
       </header>
 
       {/* 分类选择器：全部 + 各分类并排，色标区分，点选切换 */}
-      <div className="mb-5 flex gap-2 overflow-x-auto pb-1">
+      <div className="-mx-1 -mt-1 mb-5 flex gap-2 overflow-x-auto p-1">
         <button
           onClick={() => setSelected("全部")}
           className="flex shrink-0 items-center gap-2 rounded-full border px-3.5 py-2 text-sm transition"
