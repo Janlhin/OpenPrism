@@ -65,6 +65,32 @@ RTC Python 核
 | 预览 | `rtc_preview` | `due --dry-run` / `plan` 预演 | 只返回候选窗口 `code+params`，不写账本 |
 | 写入 | `rtc_ack` / `rtc_postpone` / `rtc_cancel` / `rtc_create` | `ack` / `postpone` / `cancel` / `add-window` / `create --when` | 幂等键 + `rev` CAS；一次一动作；失败归一 `isError`；禁止 `--now` 写 |
 
+### 4.1 IM 开 todo 端到端流程与创建入口收口规则
+
+用户在微信 / Telegram / Discord / WhatsApp 说「明天下午三点提醒我交报表」时，完整链路如下（IM 入口与说话方式不变，变的是写入与判定归属）：
+
+```
+IM 入站
+  → OP 宿主壳：IM 绑定解析出 uid → 网关映射到 RTC workspace
+  → 模型（harness）：识别意图，选 rtc_create 工具（不自己算日期、不拼 CLI）
+  → RtcBridge → RTC `create --when "明天下午三点..."`（rtc_nlu 确定性解析）
+  → 写 rtc.db 的 events / tasks + audit_events，回 {code, params, rev}
+  → 网关按 code+params 渲染 i18n 回执 → IM 投递 → delivery_receipts（sent/delivered/undelivered）
+
+到点：
+RTC due → 事件 {code, params} → 网关渲染 → 同一 IM 渠道投递
+用户回「做完了 / 推迟半小时」→ IM 入站 → rtc_ack / rtc_postpone → 写回 rtc.db → audit_events
+```
+
+**创建入口收口规则（F4 硬约束，防止双真相）**：
+
+1. **凡带时间或提醒的 todo，一律走 `rtc_*` 工具写入 RTC**。OP 现有的 `create_plan` / `update_plan` 写 `ledger_entries` + `plans` 投影，若不收口会出现「OP 页面有 todo、RTC 不响」或「RTC 响、OP 页面看不到」。二者须二选一：退役，或仅作为宿主壳展示域并同步 RTC，禁止成为独立写入真相。
+2. **模型只传意图，不传裸 ISO、不拼 CLI、不直写 `rtc.db`**。自然语言时间由 RTC `rtc_nlu` / `add-window --when` 确定性解析；写命令禁带 `--now`（RTC 退出码 3 拒绝伪造时刻）；解析歧义按 RTC 拒绝码由网关渲染为澄清提问。
+3. **「先预览、确认后才写入」只作用于排程建议与冲突协商**（超载、撞车、改期、主动规划），由 `rtc_preview` 返回候选窗口；用户明确说「开个 todo / 提醒我…」属于直接指令，走 `rtc_create` 直接执行并回执，避免 IM 每句话都追问确认。
+4. **文案只在网关渲染**：RTC 返回 `code + params`，IM 回执、到点提醒、错误澄清文案均由网关按渠道 i18n 生成；三态回执落 `delivery_receipts`，是否补发按 #251 决策执行（当前契约 §8 为如实记账不补发）。
+
+**IM 入口可靠性前置债（改道前必须修，否则「IM 开 todo」会丢消息或身份错乱）**：#140 六位绑定码可从任意文本数字子串提取且无频控（绑定劫持）、#121/#145 先推进游标再处理消息（异常丢同批消息）、#127 微信重绑未清 `last_context_token`（换号沿用旧上下文）。
+
 ## 5. RtcBridge 协议（网关 ↔ RTC worker）
 
 - 每 workspace 一个长驻 Python worker（`rtc_bridge.py`），惰性启动、空闲回收；启动参数通过 `RTC_WORKSPACE` 一次性给定（适配 `rtc_core.py:63` 模块级全局）。
