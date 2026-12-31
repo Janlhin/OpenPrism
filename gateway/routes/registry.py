@@ -111,6 +111,9 @@ ROUTES: tuple[Route, ...] = (
     # tz 时区事实与确认（S6/S7/S8，Rules_Todo_Cron#184）
     _route("GET", r"/api/tzinfo", H.get_tzinfo, "tz.info"),
     _route("POST", r"/api/tzinfo/confirm", H.post_tz_confirm, "tz.confirm"),
+
+    # ICS 导出对账（S10，Rules_Todo_Cron#184；缝 B 尚未提供对账命令，端点先透传不可用事实）
+    _route("GET", r"/api/rtc/ics-reconcile", H.get_ics_reconcile, "rtc.icsReconcile"),
 )
 
 
