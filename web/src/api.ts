@@ -830,6 +830,10 @@ export interface JobLoose {
   toolAllowlist: string[];
   outputDir: string;
   requireReview: boolean;
+  /** 网关侧轻量 cron（5 段）；为 null 表示未配置到点调度 */
+  cron?: string | null;
+  /** 下次到点时刻（毫秒）；仅启用且配置了 cron 的任务有值 */
+  nextRunAt?: number | null;
   createdTs: number;
   updatedTs: number;
 }
@@ -855,8 +859,10 @@ export const apiJ = {
       method: "POST",
       body: JSON.stringify({ enabled }),
     }),
-  /** 手动跑一次（后端串行执行，返回收尾后的 run 记录） */
+  /** 手动跑一次（后端串行执行，返回收尾后的 run 记录；同日已在跑时 409 RUN_CONFLICT） */
   runJob: (id: string) => request<JobRunLoose>(`/api/jobs/${encodeURIComponent(id)}/run`, { method: "POST" }),
+  /** 运行记录（job_runs 视图，按时间升序） */
+  jobRuns: (id: string) => request<JobRunLoose[]>(`/api/jobs/${encodeURIComponent(id)}/runs`),
 };
 
 export const api3 = {

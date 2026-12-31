@@ -25,6 +25,7 @@ from .routes.store import RouteStore
 from .config import GatewayConfig
 from .db import GatewayDB, now_ms
 from .rtc_client import RtcClient, RtcCommand, RtcContractError
+from .scheduler import Scheduler
 from .tools import ToolRegistry
 
 BODY_LIMIT = 1024 * 1024
@@ -65,6 +66,11 @@ class GatewayApp:
                     self.im.register_default(name)
                 except KeyError:
                     pass
+        # 定时任务（离线回合）与定时简报由网关调度（#248：不再依赖 OP 的 JobTrigger）；
+        # OP_SCHEDULER_DISABLED=1 时跳过后台线程（测试确定性用，tick 仍可手动驱动）
+        self.scheduler = Scheduler(self.db)
+        if os.environ.get("OP_SCHEDULER_DISABLED") != "1":
+            self.scheduler.start()
 
     def make_server(self) -> ThreadingHTTPServer:
         app = self

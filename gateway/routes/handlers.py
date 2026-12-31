@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import json
 import uuid
 from dataclasses import dataclass
 from typing import Any, Mapping
@@ -916,3 +917,337 @@ def post_tz_confirm(ctx: Context) -> tuple[int, dict[str, Any]]:
         timezone=row["timezone"],
         tzConfirmed=bool(row["tz_confirmed"]),
     )
+
+
+# ── 任务（缝 A 回填：任务与定时任务端点，OpenPrism#246/#248） ──
+NOTIFY_CHANNELS = frozenset({"inapp", "wechat", "qq", "telegram", "discord", "whatsapp"})
+
+# 内置三件套（旧 BUILTIN_TASK_DEFS 单源投影：模板按钮与恢复默认文案的唯一文案来源）
+BUILTIN_TASK_DEFS: tuple[dict[str, Any], ...] = (
+    {
+        "builtin": "daily-brief",
+        "label": "每日简报",
+        "title": "每日晨间简报",
+        "instruction": "汇总昨天的事件流水与今日计划，给用户一份简短晨报。",
+        "trigger": {"kind": "daily", "time": "08:30"},
+    },
+    {
+        "builtin": "daily-report",
+        "label": "晚间回顾",
+        "title": "睡前回顾提醒",
+        "instruction": "提醒用户回顾今天完成的事项，并温和提醒作息。",
+        "trigger": {"kind": "daily", "time": "23:00"},
+    },
+    {
+        "builtin": "weekly-review",
+        "label": "每周复盘",
+        "title": "每周复盘",
+        "instruction": "回顾本周事件流水与打卡，输出下周建议。",
+        "trigger": {"kind": "weekly", "days": [1], "time": "09:00"},
+    },
+)
+
+# 可选自动化配方（2026-12-26 P2）：与内置三件套隔离，网关侧暂未配置
+TASK_RECIPES: tuple[dict[str, Any], ...] = ()
+
+
+def _normalize_trigger_body(body: Mapping[str, Any]) -> dict[str, Any]:
+    from ..schedule import TriggerError, next_due, validate_trigger
+
+    raw = body.get("trigger")
+    if raw is None:
+        raise RouteError(400, "trigger 必填", "INVALID_ARGUMENT")
+    try:
+        trigger = validate_trigger(raw)
+        # #136：创建/修改时按真实 tz 试算一次 nextDue，非法触发器在此拒绝
+        tz = validate_tz_value(body.get("tzOffsetMinutes", 0))
+        next_due(trigger, 0, tz)
+    except TriggerError as exc:
+        raise RouteError(400, str(exc), "INVALID_TRIGGER") from exc
+    return trigger
+
+
+def validate_tz_value(value: Any) -> int:
+    from ..schedule import TriggerError, validate_tz_offset
+
+    try:
+        return validate_tz_offset(value)
+    except TriggerError as exc:
+        raise RouteError(400, str(exc), "INVALID_TZ") from exc
+
+
+def _task_view(uid: str, row: Mapping[str, Any], store: RouteStore) -> dict[str, Any]:
+    view: dict[str, Any] = {
+        "id": row["id"],
+        "title": row["title"],
+        "instruction": row["instruction"],
+        "trigger": json.loads(row["trigger_json"]),
+        "enabled": bool(row["enabled"]),
+        "notifyChannel": row["notify_channel"] or "inapp",
+        "createdTs": row["created_ts"],
+        "updatedTs": row["updated_ts"],
+        "lastRunTs": row["last_run_ts"],
+    }
+    if row.get("agent_id"):
+        view["agentId"] = row["agent_id"]
+    if row.get("builtin"):
+        view["builtin"] = row["builtin"]
+        view["customized"] = bool(row.get("customized"))
+    last = store.last_task_run(uid, row["id"])
+    if last is not None:
+        view["lastRun"] = last
+    return view
+
+
+def get_tasks(ctx: Context) -> tuple[int, dict[str, Any]]:
+    rows = ctx.store.list_tasks_full(ctx.uid)
+    return 200, [_task_view(ctx.uid, r, ctx.store) for r in rows]
+
+
+def post_tasks(ctx: Context) -> tuple[int, dict[str, Any]]:
+    title = _require_str(ctx.body, "title", max_len=256)
+    instruction = _require_str(ctx.body, "instruction", max_len=8192)
+    trigger = _normalize_trigger_body(ctx.body)
+    tz = validate_tz_value(ctx.body.get("tzOffsetMinutes", 0))
+    channel = ctx.body.get("notifyChannel", "inapp")
+    if channel is not None and channel not in NOTIFY_CHANNELS:
+        raise RouteError(400, "notifyChannel 需为 inapp | wechat | qq | telegram | discord | whatsapp", "INVALID_ARGUMENT")
+    agent_id = ctx.body.get("agentId")
+    if agent_id is not None:
+        agent_id = _require_str({"agentId": agent_id}, "agentId", max_len=128, allow_empty=False)
+        if ctx.store.get_agent(ctx.uid, agent_id) is None:
+            raise RouteError(404, "agentId 不存在", "NOT_FOUND")
+    builtin = ctx.body.get("builtin")
+    if builtin is not None:
+        builtin = _require_str({"builtin": builtin}, "builtin", max_len=64)
+    created = ctx.deps.db.insert_task(ctx.uid, title, instruction, trigger)
+    ctx.store.put_task_meta(
+        ctx.uid, created["id"], agent_id=agent_id, tz_offset_minutes=tz, builtin=builtin,
+        customized=False,
+    )
+    row = ctx.store.get_task_full(ctx.uid, created["id"])
+    return 200, _task_view(ctx.uid, row, ctx.store)  # type: ignore[arg-type]
+
+
+def _load_task(ctx: Context) -> dict[str, Any]:
+    task_id = ctx.params["id"]
+    row = ctx.store.get_task_full(ctx.uid, task_id)
+    if row is None:
+        raise RouteError(404, "任务不存在", "NOT_FOUND")
+    return row
+
+
+def put_task(ctx: Context) -> tuple[int, dict[str, Any]]:
+    row = _load_task(ctx)
+    task_id = row["id"]
+    patch: dict[str, Any] = {}
+    if "title" in ctx.body:
+        patch["title"] = _require_str(ctx.body, "title", max_len=256)
+    if "instruction" in ctx.body:
+        patch["instruction"] = _require_str(ctx.body, "instruction", max_len=8192)
+    if "trigger" in ctx.body and ctx.body["trigger"] is not None:
+        patch["trigger"] = _normalize_trigger_body({**ctx.body, "trigger": ctx.body["trigger"]})
+    if "notifyChannel" in ctx.body:
+        channel = ctx.body["notifyChannel"]
+        if channel is not None and channel not in NOTIFY_CHANNELS:
+            raise RouteError(400, "notifyChannel 需为 inapp | wechat | qq | telegram | discord | whatsapp", "INVALID_ARGUMENT")
+        patch["notify_channel"] = channel or "inapp"
+    if "enabled" in ctx.body:
+        if not isinstance(ctx.body["enabled"], bool):  # #136：enabled 必须布尔
+            raise RouteError(400, "enabled 必须是布尔值", "INVALID_ARGUMENT")
+        patch["enabled"] = ctx.body["enabled"]
+    if ctx.body.get("resetInstruction"):
+        builtin = row.get("builtin")
+        definition = next((d for d in BUILTIN_TASK_DEFS if d["builtin"] == builtin), None)
+        if definition is None:
+            raise RouteError(400, "仅内置任务支持恢复默认文案", "INVALID_ARGUMENT")
+        patch["instruction"] = definition["instruction"]
+        ctx.store.put_task_meta(ctx.uid, task_id, builtin=builtin, customized=False)
+    elif "instruction" in patch and row.get("builtin"):
+        ctx.store.put_task_meta(ctx.uid, task_id, builtin=row["builtin"], customized=True)
+    ctx.store.update_task(ctx.uid, task_id, patch)
+    updated = ctx.store.get_task_full(ctx.uid, task_id)
+    return 200, _task_view(ctx.uid, updated, ctx.store)  # type: ignore[arg-type]
+
+
+def delete_task(ctx: Context) -> tuple[int, dict[str, Any]]:
+    row = _load_task(ctx)
+    ctx.store.delete_task(ctx.uid, row["id"])
+    return _ok()
+
+
+def get_task_templates(ctx: Context) -> tuple[int, dict[str, Any]]:
+    return 200, [dict(d) for d in BUILTIN_TASK_DEFS]
+
+
+def get_task_recipes(ctx: Context) -> tuple[int, dict[str, Any]]:
+    return 200, [dict(d) for d in TASK_RECIPES]
+
+
+def post_task_run(ctx: Context) -> tuple[int, dict[str, Any]]:
+    """POST /api/tasks/:id/run：立即执行一次离线回合（同步落运行记录与站内通知）。"""
+    row = _load_task(ctx)
+    if not row["enabled"]:
+        raise RouteError(409, "任务已停用，先启用再运行", "TASK_DISABLED")
+    run_task_round(ctx.store, ctx.uid, row)
+    return _ok()
+
+
+def get_task_runs(ctx: Context) -> tuple[int, dict[str, Any]]:
+    row = _load_task(ctx)
+    return 200, ctx.store.list_task_runs(ctx.uid, row["id"])
+
+
+def run_task_round(store: RouteStore, uid: str, row: Mapping[str, Any], *, ts: int | None = None) -> dict[str, Any]:
+    """执行一次离线回合：落运行记录 + 站内通知，并推进 last_run_ts。
+
+    对话引擎（F4）就位后由其接管真正的模型回合；当前默认回合保证调度数学与
+    运行留痕正确（#248：定时任务离线回合由网关调度，不再依赖 OP 的 JobTrigger）。
+    """
+    detail = "离线回合已投递（指令原文见任务）"
+    run = store.insert_task_run(uid, row["id"], "ran", detail, ts=ts)
+    store.add_notification(uid, "TASK_ROUND", {"taskId": row["id"], "title": row["title"], "text": f"定时任务「{row['title']}」已运行"}, kind="task")
+    store.update_task(uid, row["id"], {"last_run_ts": run["ts"]})
+    return run
+
+
+# ── 定时简报（jobs 自管域） ──────────────────────────────────
+def _fetch_source(url: str, *, timeout: float = 10.0) -> str:
+    """默认抓取器：GET 正文前 4KB 文本。失败抛异常由 runner 记 failureNotes。"""
+    import urllib.request
+
+    req = urllib.request.Request(url, method="GET", headers={"Accept": "text/*, application/json", "User-Agent": "OpenPrismGateway/1.0"})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310 - 源由用户配置
+        return resp.read(4096).decode("utf-8", errors="replace")
+
+
+def run_job(
+    store: RouteStore,
+    uid: str,
+    job: Mapping[str, Any],
+    *,
+    run_date: str,
+    now: int,
+    fetcher: Any = None,
+) -> tuple[str, dict[str, Any] | None]:
+    """执行一次 job：抓取启用源（#113）→ 组稿 → 原子写产出（#109/#97）。
+
+    返回 ("conflict", None) 表示同 (job, runDate) 已有 running 行；否则返回
+    ("ok", run 视图)。产出只写 <outputDir>/<jobId>/ 内相对路径（#97 任务间隔离）。
+    """
+    import os
+    import tempfile
+    from pathlib import Path
+
+    run_id = uuid.uuid4().hex
+    outcome = store.begin_job_run(uid, job["jobId"], run_date, run_id, now)
+    if outcome == "conflict":
+        return "conflict", None
+
+    sources = store.list_job_sources(uid, job["jobId"], enabled_only=True)
+    fetch = fetcher if fetcher is not None else _fetch_source
+    sections: list[str] = []
+    failures: list[str] = []
+    for src in sources:
+        try:
+            text = fetch(src["url"])
+            sections.append(f"## {src['url']}\n\n{text.strip()[:2000]}")
+        except Exception as exc:  # noqa: BLE001 - 单源失败降级 partial，不中断整轮
+            failures.append(f"{src['url']}: {type(exc).__name__}")
+    if not sources:
+        sections.append("（本任务未配置订阅源）")
+
+    prompt = job.get("promptTemplate") or ""
+    body = "\n\n".join([f"# {job['title']} · {run_date}", "", prompt, *sections])
+    if failures:
+        body += "\n\n---\n缺源说明：\n" + "\n".join(f"- {f}" for f in failures)
+
+    output_dir = Path(str(job.get("outputDir") or "")).expanduser()
+    if not str(output_dir):
+        output_dir = Path(tempfile.gettempdir()) / "op-job-output"
+    job_dir = output_dir / str(job["jobId"])  # #97：write 根目录锁在本任务子目录
+    job_dir.mkdir(parents=True, exist_ok=True)
+    target = job_dir / f"{run_date}.md"
+    tmp_path = target.with_suffix(".md.tmp")
+    tmp_path.write_text(body, encoding="utf-8")
+    os.replace(tmp_path, target)  # #109：临时文件 + 原子 rename，防并发截断
+
+    status = "partial" if failures else ("pending_review" if job.get("requireReview") else "ok")
+    error_code = "SOURCES_PARTIAL" if failures else None
+    run = store.finish_job_run(
+        uid, run_id,
+        {
+            "status": status,
+            "errorCode": error_code,
+            "outputPath": str(target),
+            "toolCalls": len(sources),
+            "notes": "\n".join(failures) if failures else None,
+            "finishedTs": now,
+        },
+    )
+    return "ok", run
+
+
+def _local_run_date(db: GatewayDB, uid: str, now: int) -> str:
+    """run_date 按 UTC 日期落（月界一致性优于本地时区近似；旧契约以 UTC 日聚合）。"""
+    row = db.get_user_by_uid(uid)
+    tz = row["tz_offset_minutes"] if row is not None and row["tz_offset_minutes"] is not None else 0
+    from datetime import datetime, timedelta, timezone
+
+    dt = datetime.fromtimestamp(now / 1000, tz=timezone(timedelta(minutes=tz)))
+    return dt.strftime("%Y-%m-%d")
+
+
+def get_jobs(ctx: Context) -> tuple[int, dict[str, Any]]:
+    from ..schedule import next_due
+
+    jobs = ctx.store.list_jobs(ctx.uid)
+    for job in jobs:
+        next_at: int | None = None
+        if job.get("cron") and job["enabled"]:
+            try:
+                trigger = {"kind": "cron", "expr": job["cron"]}
+                anchor = ctx.store.last_job_run_ts(ctx.uid, job["jobId"]) or job["updatedTs"]
+                next_at = next_due(trigger, anchor, 0)
+            except Exception:  # noqa: BLE001 - 非法 cron 不阻断列表
+                next_at = None
+        job["nextRunAt"] = next_at
+    return 200, jobs
+
+
+def post_job_enable(ctx: Context) -> tuple[int, dict[str, Any]]:
+    enabled = ctx.body.get("enabled")
+    if not isinstance(enabled, bool):
+        raise RouteError(400, "enabled 必须是布尔值", "INVALID_ARGUMENT")  # #136 教训同样适用
+    row = ctx.store.get_job(ctx.uid, ctx.params["id"])
+    if row is None:
+        raise RouteError(404, "任务不存在", "NOT_FOUND")
+    ctx.store.update_job(ctx.uid, ctx.params["id"], {"enabled": enabled})
+    return 200, ctx.store.get_job(ctx.uid, ctx.params["id"])
+
+
+def post_job_run(ctx: Context) -> tuple[int, dict[str, Any]]:
+    row = ctx.store.get_job(ctx.uid, ctx.params["id"])
+    if row is None:
+        raise RouteError(404, "任务不存在", "NOT_FOUND")
+    if not row["enabled"]:
+        raise RouteError(409, "任务已停用，先启用再运行", "JOB_DISABLED")
+    now = _now_ms()
+    run_date = _local_run_date(ctx.deps.db, ctx.uid, now)
+    outcome, run = run_job(ctx.store, ctx.uid, row, run_date=run_date, now=now)
+    if outcome == "conflict":
+        raise RouteError(409, "该任务同日已有一次运行进行中，请稍后再试", "RUN_CONFLICT")
+    return 200, run  # type: ignore[return-value]
+
+
+def get_job_runs(ctx: Context) -> tuple[int, dict[str, Any]]:
+    row = ctx.store.get_job(ctx.uid, ctx.params["id"])
+    if row is None:
+        raise RouteError(404, "任务不存在", "NOT_FOUND")
+    return 200, ctx.store.list_job_runs(ctx.uid, ctx.params["id"])
+
+
+def _now_ms() -> int:
+    from ..db import now_ms as _n
+
+    return _n()
