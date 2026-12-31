@@ -10,6 +10,7 @@ import json
 import re
 import sqlite3
 import threading
+import uuid
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator
@@ -943,6 +944,18 @@ class RouteStore:
                 (uid, job_id, limit),
             ).fetchall()
         return [self._job_run_view(dict(r)) for r in rows]
+
+    def insert_skipped_job_run(
+        self, uid: str, job_id: str, run_date: str, now: int, notes: str
+    ) -> None:
+        """补跑窗口外错过的一次触发：只留 skipped 记录，不写产出文件。"""
+        with self.write_transaction() as conn:
+            conn.execute(
+                """INSERT INTO gw_job_runs
+                   (run_id, uid, job_id, run_date, started_ts, finished_ts, status, notes)
+                   VALUES (?, ?, ?, ?, ?, ?, 'skipped', ?)""",
+                (uuid.uuid4().hex, uid, job_id, run_date, now, now, notes),
+            )
 
     def last_job_run_ts(self, uid: str, job_id: str) -> int | None:
         with self.transaction() as conn:

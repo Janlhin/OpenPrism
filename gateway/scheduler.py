@@ -20,6 +20,8 @@ from .routes.store import RouteStore
 from .schedule import CATCHUP_WINDOW_MS, TriggerError, next_due, validate_trigger
 
 TICK_SECONDS = 30.0
+# 单次 tick 内最多为超时触发留痕多少条 skipped（防停机数日 / 分钟级 cron 写爆磁盘）
+_MAX_JOB_CATCHUP_SKIPS = 24
 
 
 class Scheduler:
@@ -93,8 +95,13 @@ class Scheduler:
         return ran, skipped
 
     def _dispatch_jobs(self, store: RouteStore, now: int) -> int:
+        from datetime import datetime, timedelta, timezone
+
+        from .routes.handlers import _local_run_date
+
         ran = 0
         for row in store.list_enabled_jobs():
+            uid, job_id = row["uid"], row["job_id"]
             expr = row.get("cron")
             if not expr:
                 continue
@@ -103,20 +110,45 @@ class Scheduler:
             except (TriggerError, ValueError):
                 continue
             tz = row.get("user_tz") if row.get("user_tz") is not None else 0
-            anchor = store.last_job_run_ts(row["uid"], row["job_id"]) or row["updated_ts"]
             try:
-                due = next_due(trigger, anchor, tz, now=now)
-            except (TriggerError, ValueError, OverflowError):
+                tzinfo = timezone(timedelta(minutes=tz))
+            except (TypeError, ValueError, OverflowError):
+                tz, tzinfo = 0, timezone.utc
+            anchor = store.last_job_run_ts(uid, job_id) or row["updated_ts"]
+            # 与 _dispatch_tasks 共用 24h 补跑窗口：早于窗口的错过触发只记 skipped
+            # 留痕并推进锚点（有上限防补跑风暴），仅对窗口内最近一次 due 补跑一次。
+            cutoff = now - CATCHUP_WINDOW_MS
+            skipped = 0
+            while True:
+                try:
+                    due = next_due(trigger, anchor, tz, now=now)
+                except (TriggerError, ValueError, OverflowError):
+                    due = None
+                    break
+                if due is None or due > now:
+                    due = None
+                    break
+                if now - due > CATCHUP_WINDOW_MS:
+                    if skipped < _MAX_JOB_CATCHUP_SKIPS:
+                        skip_date = datetime.fromtimestamp(due / 1000, tz=tzinfo).strftime("%Y-%m-%d")
+                        store.insert_skipped_job_run(
+                            uid, job_id, skip_date, now, "错过触发窗口（超 24h，跳过留痕）"
+                        )
+                        skipped += 1
+                        anchor = due
+                        continue
+                    # 留痕达上限：直接推进锚点到窗口下沿，不再逐条补记
+                    anchor = cutoff
+                    continue
+                break
+            if due is None:
                 continue
-            if due is None or due > now:
-                continue
-            from datetime import datetime, timedelta, timezone
-
-            run_date = datetime.fromtimestamp(due / 1000, tz=timezone(timedelta(minutes=tz))).strftime("%Y-%m-%d")
-            job = store.get_job(row["uid"], row["job_id"])
+            job = store.get_job(uid, job_id)
             if job is None:
                 continue
-            outcome, _run = run_job(store, row["uid"], job, run_date=run_date, now=now, fetcher=self.fetcher)
+            # run_date 按用户本地当前日期落，不按历史 due 生成历史日期产出文件
+            run_date = _local_run_date(self.db, uid, now)
+            outcome, _run = run_job(store, uid, job, run_date=run_date, now=now, fetcher=self.fetcher)
             if outcome == "ok":
                 ran += 1
         return ran

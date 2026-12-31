@@ -1219,7 +1219,8 @@ def _fetch_source(url: str, *, timeout: float = 10.0) -> str:
 
     PR #272 评审发现（安全 SSRF）：仅允许 http/https 与公网 IP（IP 直写与 DNS 解析后
     均校验所有结果）；禁重定向、禁环境代理，并 pin 已验证 IP 建连（保留 Host/SNI）
-    消除校验与建连间的 DNS rebinding TOCTOU。合并 #274 后收敛到 routes/netguard.py。
+    消除校验与建连间的 DNS rebinding TOCTOU。与 PR #274 的 routes/netguard.py 为等价
+    实现的独立 SSRF 守卫（#274 不改动本文件），后续统一收敛到 routes/netguard.py。
     """
     from urllib.parse import urlsplit
 
@@ -1399,13 +1400,17 @@ def get_jobs(ctx: Context) -> tuple[int, dict[str, Any]]:
     from ..schedule import next_due
 
     jobs = ctx.store.list_jobs(ctx.uid)
+    user = ctx.deps.db.get_user_by_uid(ctx.uid)
+    tz = user["tz_offset_minutes"] if user is not None and user["tz_offset_minutes"] is not None else 0
+    now = _now_ms()
     for job in jobs:
         next_at: int | None = None
         if job.get("cron") and job["enabled"]:
             try:
                 trigger = {"kind": "cron", "expr": job["cron"]}
                 anchor = ctx.store.last_job_run_ts(ctx.uid, job["jobId"]) or job["updatedTs"]
-                next_at = next_due(trigger, anchor, 0)
+                # 与 scheduler._dispatch_jobs 使用同一用户时区与锚点语义
+                next_at = next_due(trigger, anchor, tz, now=now)
             except Exception:  # noqa: BLE001 - 非法 cron 不阻断列表
                 next_at = None
         job["nextRunAt"] = next_at

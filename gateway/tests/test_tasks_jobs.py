@@ -336,6 +336,30 @@ class SeamTasksJobsTest(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(len(runs), 1)
 
+    def test_jobs_next_run_at_uses_user_timezone(self) -> None:
+        # 🟠 272-2：nextRunAt 与 _dispatch_jobs 同用用户 tz_offset_minutes
+        from gateway.schedule import next_due, validate_trigger
+
+        self.seed_job()
+        uid = self.req_uid
+        self.app.db.update_user_profile(uid, {"tz_offset_minutes": 480})  # UTC+8
+        anchor = ts("2026-12-31T00:00:00")
+        with self.app.db.transaction() as conn:
+            conn.execute("UPDATE gw_jobs SET updated_ts = ? WHERE uid = ?", (anchor, uid))
+        status, listing = self.req("GET", "/api/jobs")
+        self.assertEqual(status, 200)
+        # cron "30 8 * * *" 本地 08:30（UTC+8）= UTC 00:30；tz=0 会错算成 UTC 08:30
+        self.assertEqual(listing[0]["nextRunAt"], ts("2026-12-31T00:30:00"))
+        self.assertEqual(
+            listing[0]["nextRunAt"],
+            next_due(validate_trigger({"kind": "cron", "expr": "30 8 * * *"}), anchor, 480),
+        )
+        # UTC-5：本地 08:30 = UTC 13:30
+        self.app.db.update_user_profile(uid, {"tz_offset_minutes": -300})
+        status, listing = self.req("GET", "/api/jobs")
+        self.assertEqual(status, 200)
+        self.assertEqual(listing[0]["nextRunAt"], ts("2026-12-31T13:30:00"))
+
     def test_job_run_skips_disabled_sources(self) -> None:
         # #113：禁用源不抓取、不计入缺源说明
         self.seed_job(
@@ -475,6 +499,56 @@ class SchedulerDispatchTest(unittest.TestCase):
         # 再次 tick：锚点已推进到 run 记录，不重复触发
         summary = self.scheduler.tick(now + 60_000)
         self.assertEqual(summary["jobsRan"], 0)
+
+    def test_job_catchup_window_skips_old_dues_and_runs_today_once(self) -> None:
+        # 🟠 272-1：停机 3 天后只补当日一次，超时日 skipped 留痕并推进锚点
+        from gateway.routes.handlers import _job_output_root
+
+        uid = "u5"
+        output_dir = _job_output_root(self.db.path.parent, uid)
+        self.store.insert_job(uid, "job-catchup", {
+            "title": "停机补跑验证", "outputDir": str(output_dir), "cron": "0 9 * * *",
+        })
+        with self.db.transaction() as conn:
+            conn.execute(
+                "UPDATE gw_jobs SET updated_ts = ? WHERE job_id = 'job-catchup'",
+                (ts("2026-12-29T09:00:00"),),
+            )
+        now = ts("2027-01-01T09:01:00")  # 停机 3 天；当日 09:00 due 落在 24h 窗口内
+        summary = self.scheduler.tick(now)
+        self.assertEqual(summary["jobsRan"], 1)
+        runs = sorted(self.store.list_job_runs(uid, "job-catchup"), key=lambda r: r["runDate"])
+        self.assertEqual([r["status"] for r in runs], ["skipped", "skipped", "ok"])
+        self.assertEqual([r["runDate"] for r in runs], ["2026-12-30", "2026-12-31", "2027-01-01"])
+        produced = list((output_dir / "job-catchup").glob("*.md"))
+        self.assertEqual([p.name for p in produced], ["2027-01-01.md"])
+        # 锚点已推进到 now，下一 tick 不再补跑或重复留痕
+        self.assertEqual(self.scheduler.tick(now + 60_000)["jobsRan"], 0)
+        self.assertEqual(len(self.store.list_job_runs(uid, "job-catchup")), 3)
+
+    def test_job_catchup_skips_are_bounded_for_minutely_cron(self) -> None:
+        # 分钟级 cron + 停机 3 天：skipped 留痕有硬上限，防磁盘堆积
+        from gateway.routes.handlers import _job_output_root
+        from gateway.scheduler import _MAX_JOB_CATCHUP_SKIPS
+
+        uid = "u6"
+        output_dir = _job_output_root(self.db.path.parent, uid)
+        self.store.insert_job(uid, "job-storm", {
+            "title": "风暴验证", "outputDir": str(output_dir), "cron": "* * * * *",
+        })
+        with self.db.transaction() as conn:
+            conn.execute(
+                "UPDATE gw_jobs SET updated_ts = ? WHERE job_id = 'job-storm'",
+                (ts("2026-12-29T09:00:00"),),
+            )
+        now = ts("2027-01-01T09:01:00")
+        summary = self.scheduler.tick(now)
+        self.assertEqual(summary["jobsRan"], 1)
+        runs = self.store.list_job_runs(uid, "job-storm")
+        self.assertEqual(len(runs), _MAX_JOB_CATCHUP_SKIPS + 1)
+        self.assertEqual(sum(1 for r in runs if r["status"] == "skipped"), _MAX_JOB_CATCHUP_SKIPS)
+        produced = list((output_dir / "job-storm").glob("*.md"))
+        self.assertEqual([p.name for p in produced], ["2027-01-01.md"])
 
 
 class JobGuardrailsTest(unittest.TestCase):
