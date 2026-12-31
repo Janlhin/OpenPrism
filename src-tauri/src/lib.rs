@@ -7,7 +7,7 @@ use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use tauri::WebviewUrl;
+use tauri::{Manager, RunEvent, WebviewUrl};
 use url::Url;
 
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(60);
@@ -282,6 +282,13 @@ pub fn run() {
   }
 
   builder
-    .run(context)
-    .expect("error while building OpenPrism desktop shell");
+    .build(context)
+    .expect("error while building OpenPrism desktop shell")
+    .run(|app, event| {
+      if let RunEvent::Exit = event {
+        if let Some(guard) = app.try_state::<ServerGuard>() {
+          guard.stop();
+        }
+      }
+    });
 }
