@@ -9,12 +9,16 @@
 
 from __future__ import annotations
 
+import json
 import uuid
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any, Mapping
 
 from ..auth import AuthError, validate_timezone
-from ..db import GatewayDB
+from ..conversation.log import EventLog, log_path_for
+from ..db import GatewayDB, now_ms
 from ..i18n import render_error
 from ..rtc_client import RtcClient, RtcCommand, RtcContractError
 from . import crypto
@@ -44,6 +48,16 @@ class RouteError(Exception):
         self.status = status
         self.message = message
         self.code = code
+
+
+@dataclass(frozen=True)
+class Download:
+    """附件下载响应：dispatch 原样透传，由 app.py 以非 JSON 形态发送（Content-Disposition）。"""
+
+    status: int
+    content_type: str
+    filename: str
+    text: str
 
 
 @dataclass(frozen=True)
@@ -850,6 +864,152 @@ def get_export_data(ctx: Context) -> tuple[int, dict[str, Any]]:
         "panels": {"categories": categories, "archived": archived},
         "rtc": rtc_view,
     }
+
+
+# ── export/data.md 与 memory/export（2026-09-30 SDD 数据导出的 Python 移植；仅本人数据） ──
+_WEEKDAY = ("一", "二", "三", "四", "五", "六", "日")
+_SCOPE_UNIT = {"day": "每天", "week": "每周", "month": "每月", "year": "每年"}
+_SCOPE_BARE = {"day": "今日", "week": "本周", "month": "本月", "year": "今年"}
+
+
+def _local_parts(ts: int, tz: int) -> tuple[str, str, str]:
+    """ts(ms) + tz(分钟) → (YYYY-MM-DD, 周X, HH:MM)；仅渲染导出文本，不参与任何业务判定。"""
+    dt = datetime.fromtimestamp(ts / 1000, timezone(timedelta(minutes=tz)))
+    return dt.strftime("%Y-%m-%d"), f"周{_WEEKDAY[dt.weekday()]}", dt.strftime("%H:%M")
+
+
+def _scope_desc(plan: Mapping[str, Any]) -> str:
+    """计划的周期描述（与历史 D13 习惯口径一致：带配额 = 习惯，day 按次/周月年按天）。"""
+    scope = str(plan.get("scope") or "day")
+    times = plan.get("timesPerPeriod")
+    if times is not None and scope in _SCOPE_UNIT:
+        return f"{_SCOPE_UNIT[scope]} {times} {'次' if scope == 'day' else '天'}"
+    if scope == "ndays":
+        return f"最近 {plan.get('ndays') or 1} 天"
+    if scope == "deadline":
+        return f"截止 {plan.get('due') or '?'}"
+    return _SCOPE_BARE.get(scope, scope)
+
+
+def _render_ledger_line(kind: str, ts: int, payload: Mapping[str, Any], plan_title: Mapping[str, Any]) -> str | None:
+    """账本行 → 时间线文本；非生活记录行（plan_update 等）返回 None 不进人读版。"""
+    if kind == "plan":
+        return f"建计划：{payload.get('title')}（{_scope_desc(payload)}）"
+    if kind == "checkin":
+        plan_id = str(payload.get("planId") or "")
+        mark = "✓" if payload.get("done") else "✗"
+        return f"打卡 {mark} {plan_title.get(plan_id, plan_id)}"
+    if kind == "event":
+        text = str(payload.get("category") or "")
+        value = payload.get("value")
+        if value is not None:
+            text += f" {value}{payload.get('unit') or ''}"
+        note = payload.get("note")
+        if note:
+            text += f"｜{note}"
+        return text
+    return None
+
+
+def get_export_data_md(ctx: Context) -> Download:
+    """GET /api/export/data.md → Markdown 时间线（active 口径：按日分组的生活记录 + 对话文本轮次）。"""
+    user = ctx.deps.db.get_user_by_uid(ctx.uid)
+    if user is None:
+        raise RouteError(401, "unauthorized", "UNAUTHORIZED")
+    tz = int(user["tz_offset_minutes"] or 0)
+    exported_at = now_ms()
+    ledger = ctx.deps.db.list_ledger(ctx.uid, limit=100_000)
+    # 打卡行引用的计划可能已被修订——标题从全部历史 plan 行取（只作显示）；
+    # 配额/截止等周期细节 ledger payload 不带，从现库 plan 行补齐（只作显示）
+    plan_title: dict[str, str] = {}
+    for r in ledger:
+        if r["kind"] == "plan":
+            plan_title[str(r["payload"].get("planId") or "")] = str(r["payload"].get("title") or "")
+    plan_now = {p["planId"]: p for p in ctx.deps.db.list_plans(ctx.uid)}
+
+    by_day: dict[str, list[tuple[int, str]]] = {}
+    for r in ledger:
+        if r["voided"]:
+            continue
+        payload = r["payload"]
+        if r["kind"] == "plan":
+            current = plan_now.get(str(payload.get("planId") or ""), {})
+            payload = {
+                **payload,
+                "timesPerPeriod": (current.get("meta") or {}).get("timesPerPeriod"),
+                "ndays": (current.get("meta") or {}).get("ndays"),
+                "due": current.get("due"),
+            }
+        line = _render_ledger_line(r["kind"], r["ts"], payload, plan_title)
+        if line is not None:
+            by_day.setdefault(_local_parts(r["ts"], tz)[0], []).append((r["ts"], line))
+
+    lines: list[str] = []
+    ymd, _, hhmm = _local_parts(exported_at, tz)
+    hours = tz / 60
+    tz_label = f"UTC{'+' if tz >= 0 else ''}{int(hours) if hours == int(hours) else hours}"
+    lines.append("# OpenPrism 数据导出")
+    lines.append("")
+    lines.append(
+        f"导出时间：{ymd} {hhmm}（{tz_label}）。生活记录按日分组（当前真相，已作废记录与修订旧版本不在此版，"
+        "JSON 全量备份含全部历史）；对话收录你与助手的发言文本。"
+    )
+    lines.append("")
+    if by_day:
+        lines.append("## 生活记录")
+        lines.append("")
+        for day in sorted(by_day):
+            weekday = _WEEKDAY[datetime.strptime(day, "%Y-%m-%d").weekday()]
+            lines.append(f"### {day} 周{weekday}")
+            for ts, line in sorted(by_day[day]):
+                lines.append(f"- {_local_parts(ts, tz)[2]} {line}")
+            lines.append("")
+
+    conversations = sorted(ctx.deps.db.list_conversations(ctx.uid), key=lambda c: c["createdTs"])
+    if conversations:
+        lines.append("## 对话记录")
+        lines.append("")
+        log_dir = Path(ctx.deps.config.data_dir) / "conversations"
+        for c in conversations:
+            created = _local_parts(c["createdTs"], tz)
+            lines.append(f"### {c['title'] or '（未命名会话）'}（创建于 {created[0]} {created[2]}）")
+            lines.append("")
+            messages: list[tuple[int, Mapping[str, Any]]] = []
+            log = EventLog(log_path_for(log_dir, c["id"]))
+            for event in log.iter_events():
+                if event["type"] != "message.add":
+                    continue
+                message = event["payload"].get("message") or {}
+                if message.get("role") in ("user", "assistant"):
+                    messages.append((int(event.get("ts") or 0), message))
+            if not messages:
+                lines.append("（无消息记录）")
+                lines.append("")
+                continue
+            for ts, message in messages:
+                role = "用户" if message["role"] == "user" else "助手"
+                text = str(message.get("content") or "")
+                lines.append(f"**{role}** · {_local_parts(ts, tz)[2] if ts else ''}")
+                lines.append(text if text else "（无文本内容）")
+                lines.append("")
+    if not by_day and not conversations:
+        lines.append("（还没有可导出的记录）")
+        lines.append("")
+    date_tag = datetime.fromtimestamp(exported_at / 1000, timezone.utc).strftime("%Y%m%d")
+    return Download(200, "text/markdown; charset=utf-8", f"openprism-export-{date_tag}.md", "\n".join(lines))
+
+
+def get_memory_export(ctx: Context) -> Download:
+    """GET /api/memory/export → 长期记忆条目 JSON 附件（字段与 /api/export/data.json 的 memoryItems 同口径）。"""
+    user = ctx.deps.db.get_user_by_uid(ctx.uid)
+    if user is None:
+        raise RouteError(401, "unauthorized", "UNAUTHORIZED")
+    body = {
+        "exportedAt": datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z"),
+        "items": ctx.store.list_memory(ctx.uid, limit=20_000),
+    }
+    text = json.dumps(body, ensure_ascii=False, indent=2)
+    return Download(200, "application/json; charset=utf-8", "openprism-memory.json", text)
 
 
 # ── 时区事实（S6/S7/S8，Rules_Todo_Cron#184）：缝 A 只读缝 B 的 now 权威事实 ──

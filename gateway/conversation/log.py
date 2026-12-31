@@ -15,7 +15,9 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
+import re
 import threading
 from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator
@@ -23,6 +25,18 @@ from typing import Any, Callable, Iterable, Iterator
 from ..db import now_ms
 
 LINE_LIMIT = 4 * 1024 * 1024
+
+
+def log_path_for(log_dir: Path | str, conversation_id: str) -> Path:
+    """会话 cid → JSONL 日志文件路径：非 [A-Za-z0-9_-] 字符替换为下划线并追加短哈希后缀。
+
+    导出等只读场景与引擎写入共用同一映射，保证按 cid 能找到同一份日志。
+    """
+    raw = str(conversation_id)
+    safe = re.sub(r"[^A-Za-z0-9_-]", "_", raw)[:64] or "conv"
+    if safe != raw:
+        safe += "_" + hashlib.sha256(raw.encode("utf-8")).hexdigest()[:12]
+    return Path(log_dir) / f"{safe}.jsonl"
 
 
 class EventLogError(Exception):
