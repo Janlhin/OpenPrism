@@ -26,6 +26,7 @@ from gateway.im.persist import (
     DbReceiptLedger,
     PersistentBindingStore,
 )
+from gateway.routes.growth import _safe_log_name
 from gateway.tests.helpers import MockRtcServer
 
 # 2026-12-31T10:00:00Z（mock 缝 B 权威日期 2026-12-31 当天，tz=0 桶内）
@@ -97,6 +98,17 @@ class GrowthEndpointsTest(unittest.TestCase):
 
     def uid(self) -> str:
         return self.req("GET", "/api/auth/me")[1]["uid"]
+
+    def seed_conversation_log(self, cid: str, user_text: str, answer_text: str, ts: int = FIXED_TS) -> None:
+        """手工落一份会话 JSONL 日志（与引擎 _log_for 同款文件名映射，只读聚合侧直接扫该目录）。"""
+        folder = self.data / "conversations"
+        folder.mkdir(parents=True, exist_ok=True)
+        lines = [
+            {"seq": 1, "ts": ts, "type": "turn.start", "payload": {"turnId": "t1", "userText": user_text}},
+            {"seq": 2, "ts": ts, "type": "turn.end", "payload": {"turnId": "t1", "text": answer_text}},
+        ]
+        path = folder / f"{_safe_log_name(cid)}.jsonl"
+        path.write_text("\n".join(json.dumps(line, ensure_ascii=False) for line in lines), encoding="utf-8")
 
     # ── journal 条目 CRUD + 分页（#73：limit 必须可分页） ────────
     def test_journal_entries_crud_and_pagination(self) -> None:
@@ -177,6 +189,45 @@ class GrowthEndpointsTest(unittest.TestCase):
         self.assertEqual(week["endDate"], "2027-01-03")
         status, body = self.req("GET", "/api/journal/edition?kind=decade&key=2020&tz=0")
         self.assertEqual(status, 400)
+
+    # ── 跨 uid 会话正文隔离（journal 高亮/索引只聚合本人会话） ────
+    def test_journal_conversation_events_isolated_by_uid(self) -> None:
+        # A 用户（alice）创建会话并落 JSONL
+        status, alice_conv = self.req("POST", "/api/conversations", {"title": "alice的会话"})
+        self.assertEqual(status, 200)
+        self.seed_conversation_log(alice_conv["id"], "ALICE_SECRET_问题", "ALICE_SECRET_回答")
+
+        # B 用户（bob）创建会话并落 JSONL（conversations/ 目录共享，文件按 cid 命名、不含 uid）
+        alice_opener = self.opener
+        self.opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+        status, body = self.req("POST", "/api/auth/register", {"username": "bob", "password": "password123"})
+        self.assertEqual(status, 200)
+        status, bob_conv = self.req("POST", "/api/conversations", {"title": "bob的会话"})
+        self.assertEqual(status, 200)
+        self.seed_conversation_log(bob_conv["id"], "BOB_SECRET_问题", "BOB_SECRET_回答")
+        self.opener = alice_opener
+
+        # alice 的 journal/day 高亮只含本人会话正文
+        status, day = self.req("GET", "/api/journal/day?date=2026-12-31&tz=0")
+        self.assertEqual(status, 200)
+        self.assertEqual(len(day["highlights"]), 2)  # alice 的 turn.start + turn.end
+        self.assertTrue(any("ALICE_SECRET" in h["snippet"] for h in day["highlights"]))
+        self.assertFalse(any("BOB_SECRET" in h["snippet"] for h in day["highlights"]))
+        self.assertFalse(any(h["convTitle"] == "bob的会话" for h in day["highlights"]))
+
+        # journal/index 的 messages 计数只统计本人 user turn
+        status, index = self.req("GET", "/api/journal/index?tz=0")
+        self.assertEqual(status, 200)
+        messages = {b["date"]: b["messages"] for b in index["activeDates"]}
+        self.assertEqual(messages.get("2026-12-31"), 1)
+
+        # 搜索/分析响应整体不含他人会话正文片段
+        status, res = self.req("GET", f"/api/search?q={quote('BOB_SECRET')}&tz=0")
+        self.assertEqual(status, 200)
+        self.assertNotIn("BOB_SECRET", json.dumps(res, ensure_ascii=False))
+        status, view = self.req("GET", "/api/analytics?range=week&tz=0")
+        self.assertEqual(status, 200)
+        self.assertNotIn("BOB_SECRET", json.dumps(view, ensure_ascii=False))
 
     # ── analytics 成长面板服务端聚合 ─────────────────────────────
     def test_analytics_server_side_aggregation(self) -> None:

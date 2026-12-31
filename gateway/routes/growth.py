@@ -146,9 +146,14 @@ def _conversation_events(ctx: Context, tz: int) -> list[dict[str, Any]]:
     folder = Path(data_dir) / "conversations"
     if not folder.is_dir():
         return []
+    # 所有权判定：title_by_file 仅由当前请求 uid 的会话（list_conversations(uid)，SQL 层按 uid 过滤）
+    # 映射而来。conversations/ 目录是按 cid 命名的共享目录，glob 会扫到他人会话文件，
+    # 不在白名单内的一律跳过，防止跨 uid 会话正文泄漏（对齐 #270 导出端点的 uid 隔离）。
     title_by_file = {f"{_safe_log_name(c['id'])}.jsonl": c["title"] for c in ctx.deps.db.list_conversations(ctx.uid)}
     events: list[dict[str, Any]] = []
     for path in sorted(folder.glob("*.jsonl")):
+        if path.name not in title_by_file:
+            continue
         try:
             lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
         except OSError:
