@@ -94,6 +94,35 @@ def _scan(path: Path) -> tuple[list[dict[str, Any]], int, int | None]:
     return events, dropped, tail_offset
 
 
+def stream_events(path: Path | str, *, limit: int | None = None) -> Iterator[dict[str, Any]]:
+    """逐行流式读取 JSONL 合法事件（导出只读场景使用，避免 EventLog._scan 全量驻留）。
+
+    与 ``_scan`` 同一套损坏容忍口径：空行/非法 UTF-8/非法 JSON/seq 不单调递增均跳过；
+    ``limit`` 限制最多产出的合法事件条数，防止超大体量日志无限读入。
+    """
+    file = Path(path)
+    if not file.exists():
+        return
+    previous_seq = 0
+    yielded = 0
+    with file.open("rb") as handle:
+        for line in handle:
+            if limit is not None and yielded >= limit:
+                return
+            body = line.rstrip(b"\r\n")
+            if not body.strip():
+                continue
+            try:
+                obj = json.loads(body.decode("utf-8"))
+            except (UnicodeDecodeError, ValueError):
+                continue
+            if not _valid_event(obj, previous_seq):
+                continue
+            previous_seq = int(obj["seq"])
+            yielded += 1
+            yield obj
+
+
 def project_surface(
     events: Iterable[dict[str, Any]],
     *,

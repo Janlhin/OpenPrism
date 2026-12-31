@@ -240,23 +240,29 @@ class GatewayDB:
             conn.execute("UPDATE ledger SET voided = 1 WHERE seq = ?", (target_seq,))
             return True
 
-    def list_ledger(self, uid: str, *, limit: int = 200) -> list[dict[str, Any]]:
+    @staticmethod
+    def _ledger_row(r: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "seq": r["seq"],
+            "kind": r["kind"],
+            "source": r["source"],
+            "ts": r["ts"],
+            "voided": bool(r["voided"]),
+            "targetSeq": r["target_seq"],
+            "payload": json.loads(r["payload_json"]),
+        }
+
+    def iter_ledger(self, uid: str, *, limit: int = 200) -> Iterator[dict[str, Any]]:
+        """逐行流式产出账本（导出等大体量只读场景使用，避免 100k 行一次性驻留内存）。"""
         with self.transaction() as conn:
-            rows = conn.execute(
+            cursor = conn.execute(
                 "SELECT * FROM ledger WHERE uid = ? ORDER BY seq DESC LIMIT ?", (uid, limit)
-            ).fetchall()
-        return [
-            {
-                "seq": r["seq"],
-                "kind": r["kind"],
-                "source": r["source"],
-                "ts": r["ts"],
-                "voided": bool(r["voided"]),
-                "targetSeq": r["target_seq"],
-                "payload": json.loads(r["payload_json"]),
-            }
-            for r in rows
-        ]
+            )
+            for r in cursor:
+                yield self._ledger_row(r)
+
+    def list_ledger(self, uid: str, *, limit: int = 200) -> list[dict[str, Any]]:
+        return list(self.iter_ledger(uid, limit=limit))
 
     # ── plans（任务图结构；提醒窗口真相在 RTC） ───────────────
     def upsert_plan(self, uid: str, plan_id: str, fields: dict[str, Any]) -> dict[str, Any]:

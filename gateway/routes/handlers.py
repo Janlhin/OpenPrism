@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from ..auth import AuthError, validate_timezone
-from ..conversation.log import EventLog, log_path_for
+from ..conversation.log import log_path_for, stream_events
 from ..db import GatewayDB, now_ms
 from ..i18n import render_error
 from ..rtc_client import RtcClient, RtcCommand, RtcContractError
@@ -866,7 +866,13 @@ def get_export_data(ctx: Context) -> tuple[int, dict[str, Any]]:
     }
 
 
-# ── export/data.md 与 memory/export（2026-09-30 SDD 数据导出的 Python 移植；仅本人数据） ──
+# ── 导出端点（仅本人数据）──────────────────────────────────────────────────────────────
+# export/data.md：2026-09-30「数据导出」SDD（mydocs/specs/2026-09-30_10-50_数据导出.md）
+#   的 Python 网关移植；与该 SDD 的差异已登记在 SDD「Python 网关移植差异登记」小节。
+# memory/export：不在该 SDD 范围内，沿用 /api/export/data.json 的 memoryItems 字段口径。
+# 流式读取 + 合理上限：导出不做 100k 账本 / 超长 EventLog 全量列表加载，保持输出语义不变。
+EXPORT_LEDGER_LIMIT = 100_000
+EXPORT_EVENT_LIMIT = 100_000
 _WEEKDAY = ("一", "二", "三", "四", "五", "六", "日")
 _SCOPE_UNIT = {"day": "每天", "week": "每周", "month": "每月", "year": "每年"}
 _SCOPE_BARE = {"day": "今日", "week": "本周", "month": "本月", "year": "今年"}
@@ -918,17 +924,16 @@ def get_export_data_md(ctx: Context) -> Download:
         raise RouteError(401, "unauthorized", "UNAUTHORIZED")
     tz = int(user["tz_offset_minutes"] or 0)
     exported_at = now_ms()
-    ledger = ctx.deps.db.list_ledger(ctx.uid, limit=100_000)
     # 打卡行引用的计划可能已被修订——标题从全部历史 plan 行取（只作显示）；
     # 配额/截止等周期细节 ledger payload 不带，从现库 plan 行补齐（只作显示）
     plan_title: dict[str, str] = {}
-    for r in ledger:
+    for r in ctx.deps.db.iter_ledger(ctx.uid, limit=EXPORT_LEDGER_LIMIT):
         if r["kind"] == "plan":
             plan_title[str(r["payload"].get("planId") or "")] = str(r["payload"].get("title") or "")
     plan_now = {p["planId"]: p for p in ctx.deps.db.list_plans(ctx.uid)}
 
     by_day: dict[str, list[tuple[int, str]]] = {}
-    for r in ledger:
+    for r in ctx.deps.db.iter_ledger(ctx.uid, limit=EXPORT_LEDGER_LIMIT):
         if r["voided"]:
             continue
         payload = r["payload"]
@@ -975,8 +980,7 @@ def get_export_data_md(ctx: Context) -> Download:
             lines.append(f"### {c['title'] or '（未命名会话）'}（创建于 {created[0]} {created[2]}）")
             lines.append("")
             messages: list[tuple[int, Mapping[str, Any]]] = []
-            log = EventLog(log_path_for(log_dir, c["id"]))
-            for event in log.iter_events():
+            for event in stream_events(log_path_for(log_dir, c["id"]), limit=EXPORT_EVENT_LIMIT):
                 if event["type"] != "message.add":
                     continue
                 message = event["payload"].get("message") or {}

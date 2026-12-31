@@ -8,7 +8,8 @@ app.py 一行接入（在登录门取得 uid 之后）：
     if result is not None:
         return result
 
-未命中返回 None；命中则统一返回 (status, body)，异常已归一，不要求 app.py 追加 except 分支。
+未命中返回 None；命中则返回 (status, body) 或 Download（附件下载），异常已归一，
+不要求 app.py 追加 except 分支；Download 由 app.py 的 _send_download 以非 JSON 形态发送。
 """
 
 from __future__ import annotations

@@ -8,12 +8,19 @@ from __future__ import annotations
 
 import json
 import tempfile
+import threading
 import unittest
+import urllib.error
+import urllib.request
 from datetime import datetime, timezone
+from http.server import ThreadingHTTPServer
 from pathlib import Path
 
+from gateway import auth
+from gateway.app import GatewayApp
 from gateway.config import GatewayConfig
-from gateway.conversation.log import EventLog, log_path_for
+from gateway.conversation.engine import ConversationEngine
+from gateway.conversation.log import EventLog, log_path_for, stream_events
 from gateway.db import GatewayDB
 from gateway.routes import dispatch, match_route
 from gateway.routes.handlers import Download
@@ -182,6 +189,104 @@ class MemoryExportTest(ExportBaseTest):
         assert isinstance(result, Download)
         self.assertNotIn("sk-memory-secret", result.text)
         self.assertNotIn("api_key_enc", result.text)
+
+
+class DownloadHttpTest(ExportBaseTest):
+    """真实 HTTP 入口：_route 对 Download 的透传与 _send_download 的头/UTF-8 字节长度。"""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.app = GatewayApp(self.config)
+        self.server: ThreadingHTTPServer = self.app.make_server()
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        # addCleanup 按 LIFO 执行：先 shutdown，再 close，最后 join
+        self.addCleanup(self.thread.join, 3)
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+        self.base = f"http://127.0.0.1:{self.server.server_address[1]}"
+        self.cookie = f"{auth.COOKIE_NAME}={self.app.sessions.issue(UID1)}"
+
+    def get(self, path: str, *, with_cookie: bool = True) -> tuple[int, dict[str, str], bytes]:
+        headers = {"Cookie": self.cookie} if with_cookie else {}
+        req = urllib.request.Request(self.base + path, headers=headers)
+        try:
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                return resp.status, dict(resp.headers), resp.read()
+        except urllib.error.HTTPError as exc:
+            with exc:
+                return exc.code, dict(exc.headers), exc.read()
+
+    def test_send_download_headers_and_utf8_byte_length(self) -> None:
+        self.seed_ledger(UID1, category="中文餐饮")
+        self.seed_conversation(UID1, "conv-a", "我的中文会话")
+        status, headers, raw = self.get("/api/export/data.md")
+        self.assertEqual(status, 200)
+        self.assertEqual(headers.get("Content-Type"), "text/markdown; charset=utf-8")
+        self.assertRegex(headers.get("Content-Disposition", ""), r'^attachment; filename="openprism-export-\d{8}\.md"$')
+        self.assertEqual(headers.get("Cache-Control"), "no-store")
+        # Content-Length 必须是 UTF-8 字节数而非字符数，否则中文附件会被截断
+        self.assertEqual(int(headers.get("Content-Length", "-1")), len(raw))
+        self.assertGreater(len(raw), len(raw.decode("utf-8")))
+        text = raw.decode("utf-8")
+        self.assertIn("中文餐饮", text)
+        self.assertIn("我的中文会话", text)
+        self.assertTrue(text.endswith("\n"))
+
+    def test_memory_download_headers_and_utf8_byte_length(self) -> None:
+        self.db.insert_memory_item(UID1, "fact", "中文长期记忆条目", topic="环境", importance=60)
+        status, headers, raw = self.get("/api/memory/export")
+        self.assertEqual(status, 200)
+        self.assertEqual(headers.get("Content-Type"), "application/json; charset=utf-8")
+        self.assertEqual(headers.get("Content-Disposition"), 'attachment; filename="openprism-memory.json"')
+        self.assertEqual(headers.get("Cache-Control"), "no-store")
+        self.assertEqual(int(headers.get("Content-Length", "-1")), len(raw))
+        self.assertGreater(len(raw), len(raw.decode("utf-8")))
+        body = json.loads(raw.decode("utf-8"))
+        self.assertEqual(body["items"][0]["content"], "中文长期记忆条目")
+
+    def test_route_passes_download_and_rejects_unauthenticated(self) -> None:
+        status, headers, raw = self.get("/api/export/data.md", with_cookie=False)
+        self.assertEqual(status, 401)
+        self.assertEqual(headers.get("Content-Type"), "application/json; charset=utf-8")
+        self.assertEqual(json.loads(raw.decode("utf-8"))["code"], "UNAUTHORIZED")
+        status, headers, raw = self.get("/api/memory/export")
+        self.assertEqual(status, 200)
+        self.assertIn("attachment", headers.get("Content-Disposition", ""))
+        self.assertEqual(int(headers.get("Content-Length", "-1")), len(raw))
+
+
+class LogPathAndStreamingTest(ExportBaseTest):
+    """引擎 _log_for 与导出侧 log_path_for 映射一致；流式读取与损坏容忍。"""
+
+    def test_engine_log_for_matches_export_log_path_for(self) -> None:
+        engine = ConversationEngine(tools=None, llm=None, log_dir=self.log_dir)
+        cids = ("conv-a", "../evil", "中文会话/测试", "x" * 80)
+        for cid in cids:
+            expected = log_path_for(self.log_dir, cid)
+            self.assertEqual(engine._log_for(cid).path, expected)
+            engine._log_for(cid).append_message("user", f"引擎写入-{cid}")
+        self.db.insert_conversation(UID1, cids[0], "引擎会话")
+        self.db.insert_conversation(UID1, cids[2], "特殊字符会话")
+        text = self.export_md().text
+        self.assertIn("引擎写入-conv-a", text)
+        self.assertIn("引擎写入-中文会话/测试", text)
+
+    def test_stream_events_and_iter_ledger_are_consistent(self) -> None:
+        self.seed_ledger(UID1)
+        self.assertEqual(list(self.db.iter_ledger(UID1, limit=100_000)), self.db.list_ledger(UID1, limit=100_000))
+        cid = "conv-stream"
+        self.db.insert_conversation(UID1, cid, "流式会话")
+        path = log_path_for(self.log_dir, cid)
+        log = EventLog(path)
+        log.append_message("user", "第一条")
+        log.append_message("assistant", "第二条")
+        with path.open("ab") as handle:
+            handle.write(b'{"broken": \n')
+        events = list(stream_events(path))
+        self.assertEqual([e["seq"] for e in events], [1, 2])
+        self.assertEqual(list(stream_events(path, limit=1)), events[:1])
+        self.assertEqual(list(stream_events(self.log_dir / "missing.jsonl")), [])
 
 
 if __name__ == "__main__":
