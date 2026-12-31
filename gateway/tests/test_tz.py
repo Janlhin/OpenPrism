@@ -119,6 +119,40 @@ class GetTzInfoTest(TzInfoBaseTest):
         self.assertEqual(body["timezone"], "Asia/Shanghai")
         self.assertIs(body["calibrated"], False)
 
+    def test_non_mapping_data_falls_back_to_flat_params(self) -> None:
+        """params.data 存在但非 Mapping（None/list/字符串）时兜底读顶层平铺字段。"""
+        flat = {
+            "timezone": {"name": "Europe/London", "utcOffset": "+00:00"},
+            "clock": {"source": "ntp", "calibrated": True},
+        }
+        for bad_data in (None, ["unexpected"], "not-a-mapping"):
+            with self.subTest(data=bad_data):
+                self.attach_rtc(params={"events": [], "data": bad_data, **flat})
+                status, body = self.call("GET", "/api/tzinfo")
+                self.assertEqual(status, 200)
+                self.assertEqual(body["timezone"], "Europe/London")
+                self.assertEqual(body["utcOffset"], "+00:00")
+                self.assertIs(body["calibrated"], True)
+
+    def test_data_wins_over_conflicting_top_level(self) -> None:
+        """真相以 params.data 为准：data 与顶层字段冲突时不得被顶层覆盖。"""
+        self.attach_rtc(
+            params={
+                "events": [],
+                "data": {
+                    "timezone": {"name": "Asia/Tokyo", "utcOffset": "+09:00"},
+                    "clock": {"source": "ntp", "calibrated": True},
+                },
+                "timezone": {"name": "UTC", "utcOffset": "+00:00"},
+                "clock": {"source": "manual", "calibrated": False},
+            }
+        )
+        status, body = self.call("GET", "/api/tzinfo")
+        self.assertEqual(status, 200)
+        self.assertEqual(body["timezone"], "Asia/Tokyo")
+        self.assertEqual(body["utcOffset"], "+09:00")
+        self.assertIs(body["calibrated"], True)
+
     def test_seam_b_unreachable_falls_back_to_profile(self) -> None:
         """缝 B 不可达：退回档案侧时区，calibrated/tzdbVersion=null，不 502 打死引导弹层。"""
         self.db.update_user_profile(UID, {"timezone": "Asia/Shanghai"})

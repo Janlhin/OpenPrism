@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import uuid
 from dataclasses import dataclass
+from time import monotonic
 from typing import Any, Mapping
 
 from ..auth import AuthError, validate_timezone
@@ -923,6 +924,39 @@ def post_tz_confirm(ctx: Context) -> tuple[int, dict[str, Any]]:
 
 
 # ── ICS 导出对账（S10，Rules_Todo_Cron#184）：对账事实只读缝 B，网关不自行对账 ──
+ICS_STATUS_CACHE_TTL = 5.0  # 秒：设置页反复读取对账状态时复用最近一次成功的 status 探测
+
+
+def _ics_status_reachable(ctx: Context) -> bool:
+    """短缓存探测缝 B 是否在线；只缓存成功结果，失败不缓存以便恢复后即时反映。
+
+    缓存挂在 RtcClient 实例（生产为 app.rtc 单例）上，天然按缝 B 实例隔离，
+    避免跨测试/跨网关实例互相污染。
+    """
+    now = monotonic()
+    try:
+        rtc = ctx.require_rtc()
+    except RouteError as exc:
+        if exc.status >= 500:
+            return False  # 缝 B 未配置：降级为不可用，不 502 打死设置页
+        raise
+    cached = getattr(rtc, "_ics_status_probe", None)
+    if isinstance(cached, tuple) and len(cached) == 2 and cached[1] is True and now - cached[0] < ICS_STATUS_CACHE_TTL:
+        return True
+    try:
+        rtc.call_for_uid(ctx.uid, RtcCommand.STATUS)
+    except RouteError as exc:
+        if exc.status >= 500:
+            return False  # 缝 B 不可达：降级为不可用，不 502 打死设置页
+        raise  # 4xx 属缝 B 明确拒绝，原样透传
+    except RtcContractError as exc:
+        if exc.code == "RTC_UNREACHABLE":
+            return False
+        raise RouteError(502, render_error(exc.code, locale=ctx.deps.locale), exc.code) from exc
+    setattr(rtc, "_ics_status_probe", (now, True))
+    return True
+
+
 def get_ics_reconcile(ctx: Context) -> tuple[int, dict[str, Any]]:
     """GET /api/rtc/ics-reconcile → ICS 导出一致性（S10）对账事实（预留透传）。
 
@@ -932,26 +966,14 @@ def get_ics_reconcile(ctx: Context) -> tuple[int, dict[str, Any]]:
     —— 网关只依赖缝 B 契约，不得 import RTC 模块或直读 RTC 工作区文件，因此本端点
     只能如实透传「暂不可用」：
 
-    - ``reason="rtc_unreachable"``：缝 B 不可达（探测用 status 只读命令）；
+    - ``reason="rtc_unreachable"``：缝 B 不可达（探测用 status 只读命令，短缓存 5s）；
     - ``reason="seam_b_no_reconcile_command"``：缝 B 在线但未提供对账查询命令（当前
       常态；待 RTC 仓补 ``ics-status`` / ``rebuild-ics`` 缝 B 命令后接入真实数据，
       并把 ``canReconcile`` 置 true，前端「重新对账」入口随之激活）。
 
     只降级不伪造：对账时间 / 漂移清单 / 快照状态一律 null，前端按未知展示。
     """
-    reachable = True
-    try:
-        ctx.require_rtc().call_for_uid(ctx.uid, RtcCommand.STATUS)
-    except RouteError as exc:
-        if exc.status >= 500:
-            reachable = False  # 缝 B 未配置或不可达：降级为不可用，不 502 打死设置页
-        else:
-            raise
-    except RtcContractError as exc:
-        if exc.code == "RTC_UNREACHABLE":
-            reachable = False
-        else:
-            raise RouteError(502, render_error(exc.code, locale=ctx.deps.locale), exc.code) from exc
+    reachable = _ics_status_reachable(ctx)
     return 200, {
         "available": False,
         "reason": "rtc_unreachable" if not reachable else "seam_b_no_reconcile_command",

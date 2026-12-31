@@ -10,11 +10,14 @@ from __future__ import annotations
 import tempfile
 import unittest
 from pathlib import Path
+from time import monotonic
 from typing import Any
+from unittest.mock import patch
 
 from gateway.config import GatewayConfig
 from gateway.db import GatewayDB
 from gateway.routes import dispatch
+from gateway.routes.handlers import ICS_STATUS_CACHE_TTL, RouteError
 from gateway.rtc_client import RtcClient
 from gateway.tests.helpers import MockRtcServer
 
@@ -88,6 +91,50 @@ class GetIcsReconcileTest(IcsReconcileBaseTest):
         self.attach_rtc()
         status, body = self.call("GET", "/api/rtc/ics-reconcile", uid=None)
         self.assertEqual(status, 401)
+
+    def test_non_unreachable_contract_error_returns_502(self) -> None:
+        """非 RTC_UNREACHABLE 的缝 B 错误不降级为未知，按契约 502 透出 code。"""
+        mock = MockRtcServer(
+            lambda _body: (500, {"isError": True, "code": "RTC_INTERNAL_ERROR", "message": "internal failure"})
+        )
+        mock.__enter__()
+        self.addCleanup(mock.__exit__, None, None, None)
+        self.deps["rtc"] = RtcClient(mock.url, data_dir=self.data)
+        status, body = self.call("GET", "/api/rtc/ics-reconcile")
+        self.assertEqual(status, 502)
+        self.assertEqual(body["code"], "RTC_INTERNAL_ERROR")
+
+    def test_seam_b_4xx_route_error_propagates(self) -> None:
+        """缝 B 明确 4xx 拒绝（RouteError）原样透传，不吞成 rtc_unreachable。"""
+        self.attach_rtc()
+        patcher = patch.object(
+            RtcClient, "call_for_uid", side_effect=RouteError(400, "bad status params", "INVALID_ARGUMENT")
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        status, body = self.call("GET", "/api/rtc/ics-reconcile")
+        self.assertEqual(status, 400)
+        self.assertEqual(body["code"], "INVALID_ARGUMENT")
+
+    def test_status_probe_short_cache_and_failures_not_cached(self) -> None:
+        """短缓存复用成功 STATUS 探测；TTL 到期重探；失败不缓存以便恢复后即时反映。"""
+        mock = self.attach_rtc()
+        _, first = self.call("GET", "/api/rtc/ics-reconcile")
+        _, second = self.call("GET", "/api/rtc/ics-reconcile")
+        self.assertEqual(first, second)
+        self.assertEqual(len(mock.requests), 1)
+        # TTL 到期后重新探测
+        self.deps["rtc"]._ics_status_probe = (monotonic() - ICS_STATUS_CACHE_TTL - 1, True)
+        status, _ = self.call("GET", "/api/rtc/ics-reconcile")
+        self.assertEqual(status, 200)
+        self.assertEqual(len(mock.requests), 2)
+        # 不可达失败不写入缓存
+        self.deps["rtc"] = RtcClient("http://127.0.0.1:1", data_dir=self.data)
+        for _ in range(2):
+            status, body = self.call("GET", "/api/rtc/ics-reconcile")
+            self.assertEqual(status, 200)
+            self.assertEqual(body["reason"], "rtc_unreachable")
+        self.assertIsNone(getattr(self.deps["rtc"], "_ics_status_probe", None))
 
 
 if __name__ == "__main__":
