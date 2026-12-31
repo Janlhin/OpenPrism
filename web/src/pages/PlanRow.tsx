@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { api, type PlanStatusLoose, type PlanViewV2, type TodayView } from "../api";
+import { daysUntil } from "../days";
 import { CheckSolidIcon } from "../icons";
 
 // ── 缝 A 统一错误与网关投影归一化（供业务页共用，不另建文件） ──────────
@@ -96,11 +97,9 @@ export async function readGatewayToday(): Promise<Omit<TodayView, "plans"> & { p
   return { ...raw, plans: (raw.plans ?? []).map((p) => normalizeGatewayPlan(p, raw.date)) };
 }
 
-/** 距今天还有几天：负数=过期，0=今天，正数=未来 */
+/** 距今天还有几天：负数=过期，0=今天，正数=未来（S4/S5：单源走 days.ts 纯日历算术，due/today 均为服务端日期） */
 export function daysTo(due: string, today: string): number {
-  const a = Date.parse(`${due}T00:00:00`);
-  const b = Date.parse(`${today}T00:00:00`);
-  return Math.round((a - b) / 86_400_000);
+  return daysUntil(due, today);
 }
 
 /** 带截止日/计划日的，是"时间"这一类；没有时间只有次数的，是"打卡"这一类。两者不进同一组。 */

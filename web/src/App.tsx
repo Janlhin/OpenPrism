@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, api2, api3, type ConversationEntry, type MeLoose } from "./api";
+import { browserTzOffsetMinutes, formatTs } from "./days";
 import { Profile } from "./pages/Profile";
 import { FaceAvatar } from "./components/FaceEditor";
 import { LightboxHost } from "./lightbox";
@@ -451,10 +452,7 @@ function SidebarContent({
                       </svg>
                     </button>
                   </div>
-                  <p className="mt-0.5 truncate text-xs text-ink2">
-                    {new Date(conv.createdTs).toLocaleDateString()} ·{" "}
-                    {new Date(conv.createdTs).toTimeString().slice(0, 5)}
-                  </p>
+                  <p className="mt-0.5 truncate text-xs text-ink2">{formatTs(conv.createdTs)}</p>
                   {/* 打标编辑器（2026-10-12）：已有场景一键选 + 新场景输入 + 清除 */}
                   {tagEditingId === conv.id && (
                     <SceneEditor
@@ -814,7 +812,7 @@ export function App() {
       .then((loaded) => {
         setMe(loaded);
         // 时区静默上报（2026-09-29，幂等）：浏览器偏移 ≠ 档案值才写库——档案是 agent 工具层/微信/定时任务的统一钟面，DST 靠下次打开覆盖
-        const browserTz = -new Date().getTimezoneOffset();
+        const browserTz = browserTzOffsetMinutes();
         if (loaded.tzOffsetMinutes !== browserTz) {
           void api.updateProfile({ tzOffsetMinutes: browserTz }).catch(() => undefined);
         }

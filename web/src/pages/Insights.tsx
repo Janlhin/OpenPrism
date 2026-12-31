@@ -96,7 +96,9 @@ function buildAnalytics(
   overview: PanelsOverviewLoose,
   progress: ProgressLoose | null,
 ): AnalyticsViewLoose {
-  const anchorDate = today.date || localYmd(Date.now());
+  // S4/S5 客户端零换算：锚点日只来自服务端 /api/today 的 date，不再回退本地时钟
+  //（服务端未给出 date 时后续窗口派生为空，页面按无数据显示，不编造本地「今天」）
+  const anchorDate = today.date;
   const anchorTs = new Date(`${anchorDate}T00:00:00`).getTime();
   const fromTs = anchorTs - (RANGE_DAYS[range] - 1) * 86400000;
   const flowsAll = normalizeFlows(overview.flows);

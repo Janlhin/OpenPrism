@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { api, type MeLoose } from "../api";
 import { FaceAvatar, FaceEditor, type FaceValue } from "../components/FaceEditor";
+import { browserTzOffsetMinutes } from "../days";
 
 /** 时区下拉档位：UTC-12 ~ +14 整点（偏移分钟 = -档位×60） */
 const TZ_OPTIONS: number[] = Array.from({ length: 27 }, (_, i) => i - 12); // -12..+14
@@ -13,7 +14,7 @@ export function Profile({ me, onSaved }: { me: MeLoose; onSaved: (next: MeLoose)
   const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
   // 档案时区（2026-09-29）：agent 工具层/微信对话/定时任务统一按它算「今天」；缺省跟浏览器
-  const browserTz = -new Date().getTimezoneOffset();
+  const browserTz = browserTzOffsetMinutes();
   const [tz, setTz] = useState<number>(me.tzOffsetMinutes ?? browserTz);
   const [tzMessage, setTzMessage] = useState<string | null>(null);
 

@@ -108,6 +108,8 @@ class SeamAApiTest(unittest.TestCase):
         status, today = self.req("GET", "/api/today?tz=480")
         self.assertEqual(status, 200)
         self.assertEqual(today["date"], "2026-12-31")  # 来自缝 B，非网关本地计算
+        self.assertEqual(today["today"], "2026-12-31")  # S4/S5：today 显式别名，前端零换算只认服务端字段
+        self.assertEqual(today["tzOffsetMinutes"], 480)  # 服务端校验后的用户时区回显
         self.assertEqual(today["plansSource"], "projection")
         self.assertEqual(self.mock.last_body["command"], "now")
         self.assertEqual(self.mock.last_body["params"], {})  # tz 属 RTC 权威，不透传

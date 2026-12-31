@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { api, type PlanViewV2 } from "../api";
 import { catColor } from "../catcolor";
-import { daysUntil, todayLocal } from "../days";
+import { daysUntil } from "../days";
 import { normalizeGatewayPlan, seamErrorText, seamFetch } from "./PlanRow";
 
 /**
@@ -98,6 +98,8 @@ const shortDate = (date: string): string => date.slice(5);
 export function Projects() {
   const [plans, setPlans] = useState<PlanViewV2[] | null>(null);
   const [containers, setContainers] = useState<{ containerId: string; name: string }[] | null>(null);
+  // S4/S5 客户端零换算：today 只来自服务端（缝 A /api/today 的 date，RTC 权威给出）
+  const [today, setToday] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [degraded, setDegraded] = useState<string | null>(null);
   const [name, setName] = useState("");
@@ -106,18 +108,20 @@ export function Projects() {
 
   const reload = useCallback(async () => {
     try {
+      // 服务端 today 是日差/逾期判断的锚点；顺带在 /api/plans 不可用时复用其计划投影
+      const todayView = await api.today();
+      setToday(todayView.date);
       const [plansRaw, lists] = await Promise.all([
         // 优先读计划清单端点；网关尚未实现 GET /api/plans 时退回 /api/today 的计划投影
         seamFetch<unknown[]>("/api/plans").catch(async (e: unknown) => {
           const err = e as Error & { code?: string };
           if (err.code !== "NOT_FOUND") throw e;
-          const today = await api.today();
           setDegraded(`网关尚未开放 GET /api/plans，已用 /api/today 的计划投影只读展示（${seamErrorText(e)}）`);
-          return today.plans ?? [];
+          return todayView.plans ?? [];
         }),
         api.listContainers(),
       ]);
-      setPlans(plansRaw.map((p) => normalizeGatewayPlan(p, todayLocal())));
+      setPlans(plansRaw.map((p) => normalizeGatewayPlan(p, todayView.date)));
       setContainers(lists.map((c) => ({ containerId: c.containerId, name: c.name })));
       setError(null);
     } catch (e) {
@@ -128,8 +132,6 @@ export function Projects() {
   useEffect(() => {
     void reload();
   }, [reload]);
-
-  const today = todayLocal();
 
   const { cards, ungrouped, stats } = useMemo(() => {
     const all = (plans ?? []).filter((p) => p.dropped !== true);
