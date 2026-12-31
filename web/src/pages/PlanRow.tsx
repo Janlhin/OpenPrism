@@ -1,6 +1,100 @@
 import { useState } from "react";
-import { api, type PlanStatusLoose, type PlanViewV2 } from "../api";
+import { api, type PlanStatusLoose, type PlanViewV2, type TodayView } from "../api";
 import { CheckSolidIcon } from "../icons";
+
+// ── 缝 A 统一错误与网关投影归一化（供业务页共用，不另建文件） ──────────
+
+/** 网关错误统一为 {error, code}：展示"错误文案（CODE）"，无 code 时退回状态码 */
+export function seamErrorText(e: unknown): string {
+  const err = e as Error & { code?: string; status?: number };
+  const message = err instanceof Error && err.message !== "" ? err.message : String(e);
+  const code = err.code ?? (err.status === 404 ? "NOT_FOUND" : undefined);
+  return code !== undefined && !message.includes(code) ? `${message}（${code}）` : message;
+}
+
+/** 本地 fetch：仅用于 api.ts 未封装的缝 A 端点；错误按 {error, code} 归一 */
+export async function seamFetch<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(path, {
+    ...init,
+    headers: { "Content-Type": "application/json", ...(init?.headers ?? {}) },
+  });
+  let body: unknown = null;
+  try {
+    body = await res.json();
+  } catch {
+    /* 非 JSON 响应按状态码兜底 */
+  }
+  if (!res.ok) {
+    const obj = (body ?? {}) as { error?: string; code?: string };
+    const error = obj.error ?? `HTTP ${res.status}`;
+    const code = obj.code ?? (res.status === 404 ? "NOT_FOUND" : undefined);
+    throw Object.assign(new Error(error), { status: res.status, code });
+  }
+  return body as T;
+}
+
+const asStr = (v: unknown): string | undefined => (typeof v === "string" && v !== "" ? v : undefined);
+
+/** 网关 due 可能是 YYYY-MM-DD 或带时分的时间串；日期判断只取日期部分 */
+const splitDate = (v: unknown): { date?: string; time?: string } => {
+  const s = asStr(v);
+  if (s === undefined) return {};
+  const m = /^(\d{4}-\d{2}-\d{2})(?:[T ](\d{2}:\d{2}))?/.exec(s);
+  return m !== null ? { date: m[1], time: m[2] } : { date: s };
+};
+
+/** 网关允许 status=dropped；api.ts 的 PlanStatusLoose 暂未列入，本地按网关契约收口 */
+const DROPPED_STATUS = "dropped" as PlanStatusLoose;
+
+/** 网关 /api/today 的 plans（db.list_plans 投影）→ 前端 PlanViewV2；null 字段收口为缺省 */
+export function normalizeGatewayPlan(raw: unknown, date: string): PlanViewV2 {
+  const p = (raw ?? {}) as Record<string, unknown>;
+  const meta = p.meta !== null && typeof p.meta === "object" ? (p.meta as Record<string, unknown>) : {};
+  const rawStatus = asStr(p.status);
+  const dropped = Boolean(p.dropped ?? meta.dropped ?? rawStatus === DROPPED_STATUS);
+  const status = rawStatus as PlanStatusLoose | undefined;
+  const done = Boolean(p.done ?? status === "done");
+  const duePart = splitDate(p.due ?? p.dueDate ?? meta.due);
+  const due = duePart.date;
+  const dueTime = asStr(p.dueTime) ?? duePart.time;
+  const containerId = asStr(p.containerId);
+  const details = asStr(p.details);
+  const state: PlanViewV2["state"] =
+    done || status === "done"
+      ? "done"
+      : due !== undefined && due < date
+        ? "overdue"
+        : due !== undefined && due === date
+          ? "dueToday"
+          : status === "in_progress" || status === "testing"
+            ? "doing"
+            : due !== undefined && due > date
+              ? "upcoming"
+              : "todo";
+  return {
+    planId: asStr(p.planId) ?? "",
+    title: asStr(p.title) ?? "",
+    scope: asStr(p.scope) ?? "day",
+    done,
+    status: status ?? "todo",
+    state,
+    ...(due !== undefined ? { due, dueDate: due } : {}),
+    ...(dueTime !== undefined ? { dueTime } : {}),
+    ...(asStr(p.startDate) !== undefined ? { startDate: asStr(p.startDate) } : {}),
+    ...(containerId !== undefined ? { containerId } : {}),
+    ...(asStr(meta.containerName) !== undefined ? { containerName: asStr(meta.containerName) } : {}),
+    ...(details !== undefined ? { details, hasDetails: true } : {}),
+    ...(typeof p.checkinTs === "number" ? { checkinTs: p.checkinTs } : {}),
+    ...(dropped ? { dropped: true, dropReason: asStr(p.dropReason) ?? asStr(meta.dropReason) } : {}),
+    ...(typeof meta.timesPerPeriod === "number" ? { timesPerPeriod: meta.timesPerPeriod } : {}),
+  };
+}
+
+/** 读取网关 /api/today 并把计划投影归一为前端视图 */
+export async function readGatewayToday(): Promise<Omit<TodayView, "plans"> & { plans: PlanViewV2[] }> {
+  const raw = await api.today();
+  return { ...raw, plans: (raw.plans ?? []).map((p) => normalizeGatewayPlan(p, raw.date)) };
+}
 
 /** 距今天还有几天：负数=过期，0=今天，正数=未来 */
 export function daysTo(due: string, today: string): number {
@@ -21,12 +115,13 @@ export const toneClass = (tone: "error" | "accent" | "") =>
 
 /** 时间那一类的副标题：只有"什么时候" */
 export function dueLabel(plan: PlanViewV2, viewDate: string): { text: string; tone: "error" | "accent" | "" } {
-  if (plan.due === undefined) return { text: "", tone: "" };
-  const d = daysTo(plan.due, viewDate);
+  const due = plan.due ?? plan.dueDate;
+  if (due === undefined) return { text: "", tone: "" };
+  const d = daysTo(due, viewDate);
   if (d < 0) return { text: `逾期 ${-d} 天`, tone: "error" };
   if (d === 0) return { text: "今天截止", tone: "accent" };
   if (d === 1) return { text: "明天", tone: "accent" };
-  return { text: plan.due.slice(5), tone: "" };
+  return { text: due.slice(5), tone: "" };
 }
 
 /** 次数用圆点表示：几个点就是这一期几次，点满就是这一期完成 */
@@ -148,10 +243,11 @@ function ProjectionPlanRow({
     if (busy || terminal) return;
     setBusy(true);
     try {
+      // 网关 PUT /api/plans/:id/status 的 status 为必填；done/dropped 由网关经缝 B 转 RTC
       await api.setPlanStatus(plan.planId, { status });
       await onChanged();
     } catch (e) {
-      window.alert(String((e as Error).message));
+      window.alert(seamErrorText(e));
     } finally {
       setBusy(false);
     }
@@ -167,10 +263,10 @@ function ProjectionPlanRow({
     }
     setBusy(true);
     try {
-      await api.setPlanStatus(plan.planId, { dropped: true, dropReason: reason.trim() });
+      await api.setPlanStatus(plan.planId, { status: DROPPED_STATUS, dropped: true, dropReason: reason.trim() });
       await onChanged();
     } catch (e) {
-      window.alert(String((e as Error).message));
+      window.alert(seamErrorText(e));
     } finally {
       setBusy(false);
     }
@@ -180,15 +276,20 @@ function ProjectionPlanRow({
     if (busy) return;
     setBusy(true);
     try {
-      await api.updatePlanTimes(plan.planId, {
-        scheduled: { date: schedDate, ...(schedTime !== "" ? { time: schedTime } : {}) },
-        wait: { date: waitDate, ...(waitTime !== "" ? { time: waitTime } : {}) },
-        due: { date: dueDateDraft, ...(dueTime !== "" ? { time: dueTime } : {}) },
-      });
+      // 网关 /api/plans/:id/times 仅接受白名单字段：计划日→start、截止日→end；
+      // 网关把时间字段原样交缝 B，前端不换算日期。
+      const patch: Record<string, string> = {};
+      if (schedDate !== "") patch.start = schedTime !== "" ? `${schedDate}T${schedTime}` : schedDate;
+      if (dueDateDraft !== "") patch.end = dueTime !== "" ? `${dueDateDraft}T${dueTime}` : dueDateDraft;
+      if (Object.keys(patch).length === 0) {
+        window.alert("至少填写计划日或截止日");
+        return;
+      }
+      await api.updatePlanTimes(plan.planId, patch);
       setTimeEditing(false);
       await onChanged();
     } catch (e) {
-      window.alert(String((e as Error).message));
+      window.alert(seamErrorText(e));
     } finally {
       setBusy(false);
     }
@@ -258,6 +359,7 @@ function ProjectionPlanRow({
             <button className="text-xs text-ink3 transition hover:text-ink" onClick={() => setTimeEditing(false)}>
               取消
             </button>
+            <p className="w-full text-[11px] text-ink3">网关仅同步计划日与截止日；等待日暂不落库。</p>
           </div>
         )}
       </div>
@@ -305,11 +407,12 @@ export function PlanRow({
   }
 
   const skip = async () => {
-    if (plan.seq === undefined || !window.confirm(`跳过「${plan.title}」？= 作废这条计划（留痕可审计）。`)) return;
+    if (!window.confirm(`跳过「${plan.title}」？= 作废这条计划（留痕可审计）。`)) return;
     try {
-      await api.voidRecord(plan.seq);
+      if (plan.seq !== undefined) await api.voidRecord(plan.seq);
+      else await api.setPlanStatus(plan.planId, { status: DROPPED_STATUS, dropped: true, dropReason: "跳过" });
     } catch (e) {
-      window.alert(String((e as Error).message));
+      window.alert(seamErrorText(e));
     }
     void onChanged();
   };
@@ -330,7 +433,7 @@ export function PlanRow({
       });
       setEditing(false);
     } catch (e) {
-      window.alert(String((e as Error).message));
+      window.alert(seamErrorText(e));
     } finally {
       setBusy(false);
     }
@@ -348,7 +451,7 @@ export function PlanRow({
       setBackfilling(false);
       setBackfillDate("");
     } catch (e) {
-      window.alert(String((e as Error).message));
+      window.alert(seamErrorText(e));
     } finally {
       setBusy(false);
     }
@@ -461,7 +564,7 @@ export function PlanRow({
             }
             await onChanged();
           } catch (e) {
-            window.alert(String((e as Error).message));
+            window.alert(seamErrorText(e));
             await onChanged(); // 撤销是逐条作废的循环，可能部分成功——失败也重拉一次对齐真相
           } finally {
             setOptimisticDone(null);

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { api, type GanttBar, type GanttView } from "../api";
 import { catColor } from "../catcolor";
+import { seamErrorText, seamFetch } from "./PlanRow";
 
 const WEEKS_OPTIONS = [2, 4] as const;
 
@@ -9,9 +9,75 @@ const STATUS_TEXT: Record<string, string> = {
   in_progress: "进行中",
   testing: "待验收",
   done: "已完成",
+  dropped: "已放弃",
 };
 
-function statusText(row: GanttBar): string {
+/** 网关 /api/plans/gantt 的响应：日期窗口与条目由 RTC 经缝 B 给出，前端不做日期换算 */
+interface GanttGatewayView {
+  date: string;
+  tz?: number;
+  offset: number;
+  weeks: number;
+  items?: GanttGatewayItem[];
+  plans?: GanttGatewayItem[];
+  rtc?: { code?: string; rev?: unknown; seq?: unknown; params?: Record<string, unknown> };
+}
+
+interface GanttGatewayItem {
+  planId?: string;
+  id?: string;
+  uid?: string;
+  title?: string;
+  label?: string;
+  name?: string;
+  status?: string;
+  state?: string;
+  done?: boolean;
+  overdue?: boolean;
+  blocked?: boolean;
+  start?: string;
+  startDate?: string;
+  end?: string;
+  due?: string;
+  dueDate?: string;
+  containerName?: string;
+}
+
+interface Row {
+  planId: string;
+  title: string;
+  status: string;
+  done: boolean;
+  overdue: boolean;
+  blocked: boolean;
+  start?: string;
+  end?: string;
+  containerName?: string;
+}
+
+const str = (v: unknown): string | undefined => (typeof v === "string" && v !== "" ? v : undefined);
+
+function rowsOf(view: GanttGatewayView): Row[] {
+  const raw = Array.isArray(view.items) && view.items.length > 0 ? view.items : (view.plans ?? []);
+  return raw.map((entry, i) => {
+    const p = (entry ?? {}) as GanttGatewayItem;
+    const status = str(p.status) ?? str(p.state) ?? "todo";
+    const done = Boolean(p.done ?? status === "done");
+    return {
+      planId: str(p.planId) ?? str(p.id) ?? str(p.uid) ?? `item-${i}`,
+      title: str(p.title) ?? str(p.label) ?? str(p.name) ?? "（未命名）",
+      status,
+      done,
+      overdue: Boolean(p.overdue ?? status === "overdue"),
+      blocked: Boolean(p.blocked),
+      start: str(p.start) ?? str(p.startDate),
+      end: str(p.end) ?? str(p.due) ?? str(p.dueDate),
+      containerName: str(p.containerName),
+    };
+  });
+}
+
+function statusText(row: Row): string {
   if (row.done) return "已完成";
   if (row.overdue) return "已逾期";
   if (row.blocked) return "等前置";
@@ -19,32 +85,32 @@ function statusText(row: GanttBar): string {
 }
 
 /** 条形/里程碑配色：已完成灰、逾期暖橙、等前置淡绿虚线、其余墨绿 */
-function barClass(row: GanttBar): string {
-  if (row.done) return "bg-ink3/40";
+function dotClass(row: Row): string {
+  if (row.done) return "bg-ink3/50";
   if (row.overdue) return "bg-warm";
-  if (row.blocked) return "border border-dashed border-accent bg-accent/20";
+  if (row.blocked) return "bg-accent/40";
   return "bg-accent";
 }
 
 /**
- * 甘特图页（2026-12-27）：一张按清单分组的时间轴。
- * 口径：日期算术全在服务端 `/api/plans/gantt`（窗口、列头、left/width 都已算好）；
- * 前端只按百分比放置条形与里程碑，不做任何日期换算。
+ * 甘特图页：读网关 `/api/plans/gantt`（RTC 给出日期窗口与 items）。
+ * 口径：日期算术与窗口裁剪全在服务端，前端只按后端返回只读渲染，不做任何日期换算。
  */
 export function Gantt() {
   const [weeks, setWeeks] = useState(4);
   const [offset, setOffset] = useState(0);
-  const [view, setView] = useState<GanttView | null>(null);
+  const [view, setView] = useState<GanttGatewayView | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [hideDone, setHideDone] = useState(false);
   const [pickedId, setPickedId] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     try {
-      setView(await api.planGantt(offset, weeks));
+      const tz = -new Date().getTimezoneOffset();
+      setView(await seamFetch<GanttGatewayView>(`/api/plans/gantt?tz=${tz}&offset=${offset}&weeks=${weeks}`));
       setError(null);
     } catch (e) {
-      setError((e as Error).message);
+      setError(seamErrorText(e));
     }
   }, [offset, weeks]);
 
@@ -57,45 +123,27 @@ export function Gantt() {
     setPickedId(null);
   }, [offset, weeks]);
 
-  const monthSegments = useMemo(() => {
-    const out: { label: string; span: number }[] = [];
-    for (const c of view?.columns ?? []) {
-      const label = `${c.year} 年 ${c.month} 月`;
-      const last = out[out.length - 1];
-      if (last !== undefined && last.label === label) last.span += 1;
-      else out.push({ label, span: 1 });
+  const rows = useMemo(() => rowsOf(view ?? { date: "", offset: 0, weeks: 0 }), [view]);
+  const visibleRows = useMemo(() => (hideDone ? rows.filter((r) => !r.done) : rows), [rows, hideDone]);
+  const groups = useMemo(() => {
+    const buckets = new Map<string, Row[]>();
+    for (const row of visibleRows) {
+      const name = row.containerName ?? "未分组";
+      const bucket = buckets.get(name) ?? [];
+      bucket.push(row);
+      buckets.set(name, bucket);
     }
-    return out;
-  }, [view]);
-
-  const visibleGroups = useMemo(
-    () =>
-      (view?.groups ?? [])
-        .map((g) => ({ ...g, rows: hideDone ? g.rows.filter((r) => !r.done) : g.rows }))
-        .filter((g) => g.rows.length > 0),
-    [view, hideDone],
+    return [...buckets].map(([name, items]) => ({ id: name, name, rows: items }));
+  }, [visibleRows]);
+  const unscheduled = useMemo(
+    () => visibleRows.filter((r) => r.start === undefined && r.end === undefined),
+    [visibleRows],
   );
-
-  const visibleUnscheduled = useMemo(
-    () => (view?.unscheduled ?? []).filter((p) => !hideDone || !p.done),
-    [view, hideDone],
-  );
-
-  const picked = useMemo(() => {
-    if (view === null || pickedId === null) return null;
-    for (const g of view.groups) {
-      const row = g.rows.find((r) => r.planId === pickedId);
-      if (row !== undefined) return { row, groupName: g.name };
-    }
-    return null;
-  }, [view, pickedId]);
+  const picked = useMemo(() => rows.find((r) => r.planId === pickedId) ?? null, [rows, pickedId]);
 
   if (view === null) {
     return <div className="mx-auto max-w-2xl px-4 py-16 text-center text-sm text-ink3">{error ?? "读取中…"}</div>;
   }
-
-  const totalInWindow = view.groups.reduce((n, g) => n + g.rows.length, 0);
-  const outOfWindowHint = view.outsideCount > 0 ? ` · 本段外还有 ${view.outsideCount} 件` : "";
 
   return (
     <div className="mx-auto max-w-2xl px-4 py-6">
@@ -104,7 +152,7 @@ export function Gantt() {
           <div className="text-xs text-ink3">把计划摊到时间轴上</div>
           <h1 className="text-2xl font-semibold tracking-tight text-ink">甘特图</h1>
         </div>
-        <div className="num text-[13px] text-ink3">本段 {totalInWindow} 件</div>
+        <div className="num text-[13px] text-ink3">本段 {rows.length} 件</div>
       </header>
 
       <div className="mb-3 flex flex-wrap items-center gap-2">
@@ -131,8 +179,7 @@ export function Gantt() {
           下一段 ›
         </button>
         <span className="num text-xs text-ink3">
-          {view.from} — {view.to}
-          {outOfWindowHint}
+          {view.date} · {view.weeks} 周 · 偏移 {view.offset} 天{view.rtc?.code !== undefined && ` · ${view.rtc.code}`}
         </span>
         <div className="ml-auto flex items-center gap-2">
           <label className="flex cursor-pointer items-center gap-1.5 text-xs text-ink2">
@@ -165,189 +212,98 @@ export function Gantt() {
       </div>
 
       <section className="rounded-2xl border border-line bg-surface p-3">
-        <div className="overflow-x-auto">
-          <div className="min-w-[600px]">
-            {/* 月份条 */}
-            <div className="flex">
-              <div className="w-40 shrink-0 px-1 pb-1 text-[11px] text-ink3">计划</div>
-              <div className="flex min-w-0 flex-1">
-                {monthSegments.map((seg) => (
-                  <div
-                    key={seg.label}
-                    style={{ flexGrow: seg.span, flexBasis: 0 }}
-                    className="min-w-0 truncate border-l border-line px-1 pb-1 text-[11px] font-medium text-ink2"
-                  >
-                    {seg.label}
-                  </div>
-                ))}
-              </div>
+        {groups.length === 0 && (
+          <div className="px-4 py-10 text-center">
+            <p className="text-sm text-ink2">本段没有可显示的计划</p>
+            <p className="mt-1 text-xs text-ink3">切到相邻时段看看，或给计划补上开始 / 截止日期</p>
+          </div>
+        )}
+
+        {groups.map((group) => (
+          <div key={group.id} className="mt-2 first:mt-0">
+            <div className="flex items-center gap-2 py-1.5">
+              <span
+                className="h-2 w-2 shrink-0 rounded-full"
+                style={{ background: group.id === "未分组" ? "var(--ink-3)" : catColor(group.name) }}
+              />
+              <span className="truncate text-[13px] font-semibold text-ink2">{group.name}</span>
+              <span className="num text-[11px] text-ink3">{group.rows.length}</span>
+              <span className="h-px flex-1 bg-line" />
             </div>
 
-            {/* 日头：日号 + 周几；今天高亮 */}
-            <div className="flex border-b border-line pb-1">
-              <div className="w-40 shrink-0" />
-              <div className="flex min-w-0 flex-1">
-                {view.columns.map((c) => (
-                  <div
-                    key={c.date}
-                    className={`min-w-0 flex-1 text-center leading-tight ${
-                      c.isToday ? "font-semibold text-accent" : c.isWeekend ? "text-ink3" : "text-ink2"
+            {group.rows.map((row) => {
+              const isPicked = pickedId === row.planId;
+              const range =
+                row.start !== undefined && row.end !== undefined
+                  ? row.start === row.end
+                    ? row.start
+                    : `${row.start} → ${row.end}`
+                  : (row.start ?? row.end ?? "未排期");
+              return (
+                <button
+                  key={row.planId}
+                  type="button"
+                  onClick={() => setPickedId(isPicked ? null : row.planId)}
+                  title={`${row.title} · ${range} · ${statusText(row)}`}
+                  aria-label={`${row.title}，${range}，${statusText(row)}`}
+                  className={`flex w-full items-center gap-2 border-t border-line/60 py-2 text-left transition hover:bg-surface2/60 ${
+                    isPicked ? "bg-surface2" : ""
+                  }`}
+                >
+                  <span className={`h-2 w-2 shrink-0 rounded-full ${dotClass(row)}`} />
+                  <span
+                    className={`min-w-0 flex-1 truncate text-[13px] ${
+                      row.done ? "text-ink3 line-through" : row.overdue ? "text-warm" : "text-ink"
                     }`}
                   >
-                    <div className="text-[11px]">
-                      <span className={c.isToday ? "rounded-full bg-accent px-1 text-white" : ""}>{c.day}</span>
-                    </div>
-                    <div className="text-[10px] text-ink3">{c.weekday}</div>
-                  </div>
-                ))}
-              </div>
-            </div>
-
-            {/* 行区：按清单分组；今天线覆盖在时间轴列上 */}
-            <div className="relative">
-              {visibleGroups.length === 0 && (
-                <div className="px-4 py-10 text-center">
-                  <p className="text-sm text-ink2">本段没有可显示的计划</p>
-                  <p className="mt-1 text-xs text-ink3">
-                    {view.outsideCount > 0
-                      ? "切到相邻时段看看，或给计划补上开始 / 截止日期"
-                      : "给计划填上开始或截止日期，它就会出现在时间轴上"}
-                  </p>
-                </div>
-              )}
-
-              {visibleGroups.map((group) => (
-                <div key={group.id} className="mt-2 first:mt-0">
-                  <div className="flex items-center gap-2 py-1.5">
-                    <span
-                      className="h-2 w-2 shrink-0 rounded-full"
-                      style={{ background: group.id === "__ungrouped" ? "var(--ink-3)" : catColor(group.name) }}
-                    />
-                    <span className="truncate text-[13px] font-semibold text-ink2">{group.name}</span>
-                    <span className="num text-[11px] text-ink3">{group.rows.length}</span>
-                    <span className="h-px flex-1 bg-line" />
-                  </div>
-
-                  {group.rows.map((row) => {
-                    const isPicked = pickedId === row.planId;
-                    return (
-                      <div key={row.planId} className="flex items-center border-t border-line/60">
-                        <button
-                          type="button"
-                          onClick={() => setPickedId(isPicked ? null : row.planId)}
-                          title={row.title}
-                          className="flex w-40 shrink-0 items-center gap-1.5 py-2 pr-2 text-left"
-                        >
-                          <span
-                            className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                              row.done
-                                ? "bg-ink3/50"
-                                : row.overdue
-                                  ? "bg-warm"
-                                  : row.blocked
-                                    ? "bg-accent/40"
-                                    : "bg-accent"
-                            }`}
-                          />
-                          <span
-                            className={`min-w-0 truncate text-[13px] ${
-                              row.done ? "text-ink3 line-through" : row.overdue ? "text-warm" : "text-ink"
-                            }`}
-                          >
-                            {row.title}
-                          </span>
-                        </button>
-
-                        <div
-                          className="relative h-8 min-w-0 flex-1"
-                          style={{
-                            backgroundImage: "linear-gradient(to right, var(--line) 1px, transparent 1px)",
-                            backgroundSize: `${100 / view.days}% 100%`,
-                          }}
-                        >
-                          {row.kind === "bar" ? (
-                            <button
-                              type="button"
-                              onClick={() => setPickedId(isPicked ? null : row.planId)}
-                              title={`${row.title} · ${row.startDate} → ${row.endDate} · ${statusText(row)}`}
-                              aria-label={`${row.title}，${row.startDate} 至 ${row.endDate}，${statusText(row)}`}
-                              className={`absolute top-1/2 -translate-y-1/2 rounded-full transition hover:brightness-110 ${
-                                isPicked ? "z-10 h-3" : "h-2.5"
-                              } ${barClass(row)}`}
-                              style={{
-                                left: `${(row.left / view.days) * 100}%`,
-                                width: `${(row.width / view.days) * 100}%`,
-                              }}
-                            />
-                          ) : (
-                            <button
-                              type="button"
-                              onClick={() => setPickedId(isPicked ? null : row.planId)}
-                              title={`${row.title} · ${row.startDate} · ${statusText(row)}`}
-                              aria-label={`${row.title}，${row.startDate}，${statusText(row)}`}
-                              className={`absolute top-1/2 -translate-x-1/2 -translate-y-1/2 rotate-45 rounded-[2px] transition hover:brightness-110 ${
-                                isPicked ? "z-10 h-3.5 w-3.5" : "h-2.5 w-2.5"
-                              } ${barClass(row)}`}
-                              style={{ left: `${((row.left + 0.5) / view.days) * 100}%` }}
-                            />
-                          )}
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              ))}
-
-              {view.todayIndex !== null && (
-                <div className="pointer-events-none absolute inset-y-0 left-40 right-0 z-10">
-                  <div
-                    className="absolute inset-y-0 w-px bg-accent/55"
-                    style={{ left: `${((view.todayIndex + 0.5) / view.days) * 100}%` }}
-                  />
-                </div>
-              )}
-            </div>
+                    {row.title}
+                  </span>
+                  <span className="num shrink-0 text-[11px] text-ink3">{range}</span>
+                  <span
+                    className={`shrink-0 text-[11px] ${
+                      row.done ? "text-ink3" : row.overdue ? "text-warm" : "text-accent"
+                    }`}
+                  >
+                    {statusText(row)}
+                  </span>
+                </button>
+              );
+            })}
           </div>
-        </div>
+        ))}
 
         {/* 图例 */}
         <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-line pt-2.5 text-[11px] text-ink3">
           <span className="flex items-center gap-1.5">
-            <span className="h-2 w-4 rounded-full bg-accent" />
-            计划条
+            <span className="h-2 w-2 rounded-full bg-accent" />
+            计划
           </span>
           <span className="flex items-center gap-1.5">
-            <span className="h-2 w-4 rounded-full bg-warm" />
+            <span className="h-2 w-2 rounded-full bg-warm" />
             已逾期
           </span>
           <span className="flex items-center gap-1.5">
-            <span className="h-2 w-4 rounded-full bg-ink3/40" />
+            <span className="h-2 w-2 rounded-full bg-ink3/50" />
             已完成
           </span>
           <span className="flex items-center gap-1.5">
-            <span className="h-1.5 w-1.5 rotate-45 rounded-[1px] bg-accent" />
-            单日 / 里程碑
-          </span>
-          <span className="flex items-center gap-1.5">
-            <span className="h-3 w-px bg-accent/55" />
-            今天
+            <span className="h-2 w-2 rounded-full bg-accent/40" />
+            等前置
           </span>
         </div>
       </section>
 
       {picked !== null && (
         <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 rounded-xl border border-line bg-surface2 px-4 py-3 text-sm">
-          <span className="font-medium text-ink">{picked.row.title}</span>
-          <span className="text-xs text-ink3">{picked.groupName}</span>
+          <span className="font-medium text-ink">{picked.title}</span>
+          {picked.containerName !== undefined && <span className="text-xs text-ink3">{picked.containerName}</span>}
           <span className="num text-xs text-ink2">
-            {picked.row.startDate === picked.row.endDate
-              ? picked.row.startDate
-              : `${picked.row.startDate} → ${picked.row.endDate}`}
+            {picked.start !== undefined || picked.end !== undefined
+              ? `${picked.start ?? "—"} → ${picked.end ?? "—"}`
+              : "未排期"}
           </span>
-          <span
-            className={`text-xs ${picked.row.done ? "text-ink3" : picked.row.overdue ? "text-warm" : "text-accent"}`}
-          >
-            {statusText(picked.row)}
+          <span className={`text-xs ${picked.done ? "text-ink3" : picked.overdue ? "text-warm" : "text-accent"}`}>
+            {statusText(picked)}
           </span>
           <button
             type="button"
@@ -359,15 +315,15 @@ export function Gantt() {
         </div>
       )}
 
-      {visibleUnscheduled.length > 0 && (
+      {unscheduled.length > 0 && (
         <section className="mt-6">
           <div className="mb-2 flex items-center gap-3">
             <span className="text-[13px] font-semibold text-ink2">未排期</span>
             <span className="h-px flex-1 bg-line" />
-            <span className="num text-[11px] text-ink3">{visibleUnscheduled.length}</span>
+            <span className="num text-[11px] text-ink3">{unscheduled.length}</span>
           </div>
           <div className="rounded-xl border border-line bg-surface px-4 py-1">
-            {visibleUnscheduled.map((p) => (
+            {unscheduled.map((p) => (
               <div key={p.planId} className="flex items-center gap-2 border-t border-line/60 py-2 first:border-t-0">
                 <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${p.done ? "bg-ink3/50" : "bg-ink3/70"}`} />
                 <span
@@ -387,7 +343,7 @@ export function Gantt() {
 
       {error !== null && <div className="mt-3 text-xs text-warm">{error}</div>}
       <p className="mt-2 text-xs text-ink3">
-        条形长度 = 开始到截止（或计划日）；只有单日期的计划画成菱形里程碑。本页只读，改期请到计划行或对话里改。
+        日期窗口与排期由网关经 RTC 给出，本页只读渲染；改期请到计划行或对话里改。
       </p>
     </div>
   );
