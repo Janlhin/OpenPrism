@@ -21,6 +21,9 @@ from urllib.parse import unquote
 from ..db import GatewayDB
 from ..rtc_client import RtcContractError
 from . import handlers as H
+from . import mcps as MCP
+from . import skills as SK
+from . import sync as SYNC
 from .store import RouteStore
 
 Handler = Callable[[H.Context], tuple[int, dict[str, Any]]]
@@ -108,6 +111,38 @@ ROUTES: tuple[Route, ...] = (
     # tz 时区事实与确认（S6/S7/S8，Rules_Todo_Cron#184）
     _route("GET", r"/api/tzinfo", H.get_tzinfo, "tz.info"),
     _route("POST", r"/api/tzinfo/confirm", H.post_tz_confirm, "tz.confirm"),
+
+    # skills*（缝 A 回填：/install-zip 与 /:id/install-events 在 app.py 预分发——
+    # 前者是 multipart 原始字节，后者是 SSE 流，均不走 JSON dispatch）
+    _route("GET", r"/api/skills", SK.get_skills, "skills.list"),
+    _route("POST", r"/api/skills/install", SK.post_skills_install, "skills.installUrl"),
+    _route("POST", r"/api/skills", SK.post_skills, "skills.paste"),
+    _route("POST", r"/api/skills/" + _ID + r"/retry", SK.post_skill_retry, "skills.retry"),
+    _route("POST", r"/api/skills/" + _ID + r"/enable", SK.post_skill_enable, "skills.enable"),
+    _route("GET", r"/api/skills/" + _ID + r"/files", SK.get_skill_files, "skills.files"),
+    _route("GET", r"/api/skills/" + _ID + r"/file", SK.get_skill_file, "skills.file"),
+    _route("GET", r"/api/skills/" + _ID + r"/body", SK.get_skill_body, "skills.body"),
+    _route("DELETE", r"/api/skills/" + _ID, SK.delete_skill, "skills.delete"),
+
+    # mcps*（#238 注册校验 / #236 有界调用）
+    _route("GET", r"/api/mcps", MCP.get_mcps, "mcps.list"),
+    _route("POST", r"/api/mcps", MCP.post_mcps, "mcps.create"),
+    _route("POST", r"/api/mcps/" + _ID + r"/tools", MCP.post_mcp_tools, "mcps.tools"),
+    _route("DELETE", r"/api/mcps/" + _ID, MCP.delete_mcp, "mcps.delete"),
+
+    # sync*（#186/#45/#46/#83/#55 设备日志；#36/#40 Git 回灌）
+    _route("GET", r"/api/sync/overview", SYNC.get_sync_overview, "sync.overview"),
+    _route("PUT", r"/api/sync/settings", SYNC.put_sync_settings, "sync.settings"),
+    _route("GET", r"/api/sync/remotes", SYNC.list_sync_remotes, "sync.remotes.list"),
+    _route("POST", r"/api/sync/remotes", SYNC.post_sync_remote, "sync.remotes.save"),
+    _route("POST", r"/api/sync/remotes/" + _ID + r"/test", SYNC.post_sync_remote_test, "sync.remotes.test"),
+    _route("POST", r"/api/sync/remotes/" + _ID + r"/push", SYNC.post_sync_remote_push, "sync.remotes.push"),
+    _route("DELETE", r"/api/sync/remotes/" + _ID, SYNC.delete_sync_remote, "sync.remotes.delete"),
+    _route("POST", r"/api/sync/commit", SYNC.post_sync_commit, "sync.commit"),
+    _route("POST", r"/api/sync/pull", SYNC.post_sync_pull, "sync.pull"),
+    _route("POST", r"/api/sync/apply", SYNC.post_sync_apply, "sync.apply"),
+    _route("POST", r"/api/sync/ingest", SYNC.post_sync_ingest, "sync.ingest"),
+    _route("GET", r"/api/sync/plans", SYNC.get_sync_plans, "sync.plans"),
 )
 
 

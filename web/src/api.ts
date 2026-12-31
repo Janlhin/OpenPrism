@@ -619,9 +619,16 @@ export const api2 = {
   skillFiles: (id: string) => request<{ files: string[] }>(`/api/skills/${id}/files`),
   skillFile: (id: string, path: string) =>
     request<{ content: string }>(`/api/skills/${id}/file?path=${encodeURIComponent(path)}`),
-  /** 安装进度 SSE；返回关闭函数 */
+  /** 安装进度 SSE；返回关闭函数。错误时立即 close，防止 EventSource 无限重连泄漏（旧 #205 教训） */
   openSkillInstallEvents: (id: string, onEvent: (event: InstallProgressLoose) => void): (() => void) => {
     const source = new EventSource(`/api/skills/${id}/install-events`);
+    let closed = false;
+    const close = () => {
+      if (!closed) {
+        closed = true;
+        source.close();
+      }
+    };
     source.onmessage = (message) => {
       try {
         onEvent(JSON.parse(message.data) as InstallProgressLoose);
@@ -629,7 +636,8 @@ export const api2 = {
         /* 坏帧忽略 */
       }
     };
-    return () => source.close();
+    source.onerror = close;
+    return close;
   },
   skillBody: (id: string) => request<{ body: string }>(`/api/skills/${id}/body`),
   deleteSkill: (id: string) => request<{ ok: boolean }>(`/api/skills/${id}`, { method: "DELETE" }),
