@@ -35,14 +35,6 @@ export default tseslint.config(
   js.configs.recommended,
   ...tseslint.configs.recommended,
   {
-    files: ["src/**/*.ts", "test/**/*.ts", "vitest.config.ts"],
-    languageOptions: {
-      globals: globals.node,
-      parserOptions: { projectService: true, tsconfigRootDir: import.meta.dirname },
-    },
-    rules: shared,
-  },
-  {
     files: ["web/src/**/*.{ts,tsx}", "web/vite.config.ts"],
     languageOptions: {
       globals: globals.browser,

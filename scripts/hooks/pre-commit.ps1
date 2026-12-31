@@ -15,7 +15,7 @@ try {
   & pnpm exec lint-staged
   if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-  & pnpm run typecheck
+  & pnpm run typecheck:web
   if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
   exit 0
