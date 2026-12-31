@@ -1,0 +1,537 @@
+"""缝 A 扩展路由的网关侧持久化（全部落在 gateway.db，绝不触碰 rtc.db）。
+
+由于 gateway/db.py 的基础 schema 固定，这里以 CREATE TABLE IF NOT EXISTS 幂等扩展
+仅网关写入的表；不修改旧表结构，重复调用无副作用。
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import threading
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Any, Iterator
+
+from ..db import GatewayDB, now_ms
+
+_INITIALIZED: set[str] = set()
+_INIT_LOCK = threading.Lock()
+
+_EXTENSION_SCHEMA = """
+CREATE TABLE IF NOT EXISTS gw_model_providers (
+    id TEXT PRIMARY KEY,
+    uid TEXT NOT NULL,
+    base_url TEXT NOT NULL,
+    api_key_enc TEXT NOT NULL DEFAULT '',
+    model TEXT NOT NULL,
+    context_window INTEGER,
+    platform TEXT,
+    kind TEXT NOT NULL DEFAULT 'chat',
+    multimodal INTEGER NOT NULL DEFAULT 0,
+    created_ts INTEGER NOT NULL,
+    updated_ts INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_gw_models_uid ON gw_model_providers(uid);
+
+CREATE TABLE IF NOT EXISTS gw_active_model (
+    uid TEXT PRIMARY KEY,
+    provider_id TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS gw_widgets (
+    id TEXT PRIMARY KEY,
+    uid TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    title TEXT NOT NULL,
+    payload_json TEXT NOT NULL DEFAULT '{}',
+    sort INTEGER NOT NULL DEFAULT 0,
+    created_ts INTEGER NOT NULL,
+    updated_ts INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_gw_widgets_uid ON gw_widgets(uid);
+
+CREATE TABLE IF NOT EXISTS gw_agents (
+    id TEXT PRIMARY KEY,
+    uid TEXT NOT NULL,
+    name TEXT NOT NULL,
+    persona TEXT NOT NULL DEFAULT '',
+    identity_json TEXT NOT NULL DEFAULT '{}',
+    binding_json TEXT NOT NULL DEFAULT '{}',
+    created_ts INTEGER NOT NULL,
+    updated_ts INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_gw_agents_uid ON gw_agents(uid);
+
+CREATE TABLE IF NOT EXISTS gw_notifications (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    uid TEXT NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'info',
+    code TEXT NOT NULL DEFAULT 'NOTIFICATION',
+    params_json TEXT NOT NULL DEFAULT '{}',
+    read INTEGER NOT NULL DEFAULT 0,
+    created_ts INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_gw_notifications_uid ON gw_notifications(uid, read);
+
+CREATE TABLE IF NOT EXISTS gw_settings (
+    uid TEXT NOT NULL,
+    key TEXT NOT NULL,
+    value_json TEXT NOT NULL DEFAULT '{}',
+    PRIMARY KEY (uid, key)
+);
+"""
+
+
+def ensure_schema(db: GatewayDB | Path | str) -> None:
+    gateway = db if isinstance(db, GatewayDB) else GatewayDB(db)
+    marker = str(gateway.path.resolve())
+    with _INIT_LOCK:
+        if marker in _INITIALIZED:
+            return
+        with gateway.transaction() as conn:
+            conn.executescript(_EXTENSION_SCHEMA)
+        _INITIALIZED.add(marker)
+
+
+def dumps(value: Any) -> str:
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+
+def loads(raw: str | None, default: Any = None) -> Any:
+    if not raw:
+        return default if default is not None else {}
+    try:
+        return json.loads(raw)
+    except (ValueError, TypeError):
+        return default if default is not None else {}
+
+
+class RouteStore:
+    """所有 SQL 均强制带 uid 归属条件，避免跨用户串读/串写。"""
+
+    def __init__(self, db: GatewayDB) -> None:
+        ensure_schema(db)
+        self.db = db
+
+    @contextmanager
+    def transaction(self) -> Iterator[sqlite3.Connection]:
+        with self.db.transaction() as conn:
+            yield conn
+
+    # ── 通用设置 ────────────────────────────────────────────
+    def get_setting(self, uid: str, key: str, default: Any = None) -> Any:
+        with self.transaction() as conn:
+            row = conn.execute(
+                "SELECT value_json FROM gw_settings WHERE uid = ? AND key = ?", (uid, key)
+            ).fetchone()
+        return loads(row["value_json"], default) if row else default
+
+    def set_setting(self, uid: str, key: str, value: Any) -> None:
+        with self.transaction() as conn:
+            conn.execute(
+                "INSERT INTO gw_settings (uid, key, value_json) VALUES (?, ?, ?) "
+                "ON CONFLICT(uid, key) DO UPDATE SET value_json = excluded.value_json",
+                (uid, key, dumps(value)),
+            )
+
+    # ── 事件流水 ────────────────────────────────────────────
+    def list_events(self, uid: str, *, limit: int = 500) -> list[dict[str, Any]]:
+        with self.transaction() as conn:
+            rows = conn.execute(
+                "SELECT * FROM ledger WHERE uid = ? AND kind = 'event' ORDER BY seq ASC LIMIT ?",
+                (uid, limit),
+            ).fetchall()
+        return [
+            {
+                "seq": r["seq"],
+                "ts": r["ts"],
+                "voided": bool(r["voided"]),
+                "payload": loads(r["payload_json"]),
+            }
+            for r in rows
+        ]
+
+    def rewrite_event_category(self, uid: str, source: str, target: str) -> int:
+        """作废旧流水并追加等价新流水：账本只追加，不原地改行。"""
+        events = self.list_events(uid)
+        moved = 0
+        for entry in events:
+            payload = entry["payload"]
+            if entry["voided"] or payload.get("category") != source:
+                continue
+            self.db.void_ledger(uid, entry["seq"])
+            new_payload = dict(payload)
+            new_payload["category"] = target
+            self.db.append_ledger(uid, "event", new_payload, ts=entry["ts"])
+            moved += 1
+        return moved
+
+    # ── 通知 ────────────────────────────────────────────────
+    def add_notification(
+        self, uid: str, code: str, params: dict[str, Any] | None = None, kind: str = "info"
+    ) -> dict[str, Any]:
+        ts = now_ms()
+        with self.transaction() as conn:
+            cur = conn.execute(
+                "INSERT INTO gw_notifications (uid, kind, code, params_json, read, created_ts) "
+                "VALUES (?, ?, ?, ?, 0, ?)",
+                (uid, kind, code, dumps(params or {}), ts),
+            )
+            seq = int(cur.lastrowid)
+        return {
+            "seq": seq,
+            "kind": kind,
+            "code": code,
+            "params": params or {},
+            "read": False,
+            "createdTs": ts,
+        }
+
+    def list_notifications(self, uid: str, *, unread_only: bool = False) -> list[dict[str, Any]]:
+        sql = "SELECT * FROM gw_notifications WHERE uid = ?"
+        args: list[Any] = [uid]
+        if unread_only:
+            sql += " AND read = 0"
+        sql += " ORDER BY seq DESC"
+        with self.transaction() as conn:
+            rows = conn.execute(sql, args).fetchall()
+        return [
+            {
+                "seq": r["seq"],
+                "kind": r["kind"],
+                "code": r["code"],
+                "params": loads(r["params_json"]),
+                "read": bool(r["read"]),
+                "createdTs": r["created_ts"],
+            }
+            for r in rows
+        ]
+
+    def mark_notifications_read(self, uid: str, seq: int | None = None, *, all_read: bool = False) -> int:
+        if not all_read and seq is None:
+            return 0
+        sql = "UPDATE gw_notifications SET read = 1 WHERE uid = ?"
+        args: list[Any] = [uid]
+        if not all_read:
+            sql += " AND seq = ?"
+            args.append(seq)
+        with self.transaction() as conn:
+            return conn.execute(sql, args).rowcount
+
+    # ── 模型供应商（Key 只以密文落库） ───────────────────────
+    def insert_model(self, uid: str, record: dict[str, Any]) -> None:
+        with self.transaction() as conn:
+            conn.execute(
+                """INSERT INTO gw_model_providers
+                   (id, uid, base_url, api_key_enc, model, context_window, platform, kind, multimodal, created_ts, updated_ts)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    record["id"], uid, record["baseURL"], record["apiKeyEnc"], record["model"],
+                    record.get("contextWindow"), record.get("platform"), record.get("kind", "chat"),
+                    1 if record.get("multimodal") else 0, now_ms(), now_ms(),
+                ),
+            )
+
+    def get_model(self, uid: str, model_id: str) -> dict[str, Any] | None:
+        with self.transaction() as conn:
+            row = conn.execute(
+                "SELECT * FROM gw_model_providers WHERE id = ? AND uid = ?", (model_id, uid)
+            ).fetchone()
+        return dict(row) if row else None
+
+    def list_models(self, uid: str) -> list[dict[str, Any]]:
+        with self.transaction() as conn:
+            rows = conn.execute(
+                "SELECT * FROM gw_model_providers WHERE uid = ? ORDER BY created_ts, id", (uid,)
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def update_model(self, uid: str, model_id: str, patch: dict[str, Any]) -> bool:
+        cols: dict[str, Any] = {}
+        mapping = {
+            "baseURL": "base_url",
+            "apiKeyEnc": "api_key_enc",
+            "model": "model",
+            "contextWindow": "context_window",
+            "platform": "platform",
+            "kind": "kind",
+        }
+        for key, col in mapping.items():
+            if key in patch:
+                cols[col] = patch[key]
+        if "multimodal" in patch:
+            cols["multimodal"] = 1 if patch["multimodal"] else 0
+        if not cols:
+            return True
+        cols["updated_ts"] = now_ms()
+        assignments = ", ".join(f"{k} = ?" for k in cols)
+        with self.transaction() as conn:
+            cur = conn.execute(
+                f"UPDATE gw_model_providers SET {assignments} WHERE id = ? AND uid = ?",
+                (*cols.values(), model_id, uid),
+            )
+        return cur.rowcount > 0
+
+    def delete_model(self, uid: str, model_id: str) -> bool:
+        with self.transaction() as conn:
+            cur = conn.execute("DELETE FROM gw_model_providers WHERE id = ? AND uid = ?", (model_id, uid))
+            conn.execute("DELETE FROM gw_active_model WHERE uid = ? AND provider_id = ?", (uid, model_id))
+        return cur.rowcount > 0
+
+    def get_active_model(self, uid: str) -> str | None:
+        with self.transaction() as conn:
+            row = conn.execute("SELECT provider_id FROM gw_active_model WHERE uid = ?", (uid,)).fetchone()
+        return row["provider_id"] if row else None
+
+    def set_active_model(self, uid: str, provider_id: str | None) -> None:
+        with self.transaction() as conn:
+            if provider_id is None:
+                conn.execute("DELETE FROM gw_active_model WHERE uid = ?", (uid,))
+            else:
+                conn.execute(
+                    "INSERT INTO gw_active_model (uid, provider_id) VALUES (?, ?) "
+                    "ON CONFLICT(uid) DO UPDATE SET provider_id = excluded.provider_id",
+                    (uid, provider_id),
+                )
+
+    # ── 小组件 ──────────────────────────────────────────────
+    def insert_widget(self, uid: str, widget_id: str, kind: str, title: str, payload: Any, sort: int) -> dict[str, Any]:
+        ts = now_ms()
+        with self.transaction() as conn:
+            conn.execute(
+                """INSERT INTO gw_widgets (id, uid, kind, title, payload_json, sort, created_ts, updated_ts)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                (widget_id, uid, kind, title, dumps(payload), sort, ts, ts),
+            )
+        return {
+            "id": widget_id, "kind": kind, "title": title, "payload": payload,
+            "sort": sort, "createdTs": ts,
+        }
+
+    def get_widget(self, uid: str, widget_id: str) -> dict[str, Any] | None:
+        with self.transaction() as conn:
+            row = conn.execute(
+                "SELECT * FROM gw_widgets WHERE id = ? AND uid = ?", (widget_id, uid)
+            ).fetchone()
+        return self._widget_view(row) if row else None
+
+    def list_widgets(self, uid: str) -> list[dict[str, Any]]:
+        with self.transaction() as conn:
+            rows = conn.execute(
+                "SELECT * FROM gw_widgets WHERE uid = ? ORDER BY sort, created_ts, id", (uid,)
+            ).fetchall()
+        return [self._widget_view(r) for r in rows]
+
+    def update_widget(self, uid: str, widget_id: str, patch: dict[str, Any]) -> bool:
+        cols: dict[str, Any] = {}
+        if "title" in patch:
+            cols["title"] = patch["title"]
+        if "payload" in patch:
+            cols["payload_json"] = dumps(patch["payload"])
+        if "sort" in patch:
+            cols["sort"] = patch["sort"]
+        if not cols:
+            return True
+        cols["updated_ts"] = now_ms()
+        assignments = ", ".join(f"{k} = ?" for k in cols)
+        with self.transaction() as conn:
+            cur = conn.execute(
+                f"UPDATE gw_widgets SET {assignments} WHERE id = ? AND uid = ?",
+                (*cols.values(), widget_id, uid),
+            )
+        return cur.rowcount > 0
+
+    def delete_widget(self, uid: str, widget_id: str) -> bool:
+        with self.transaction() as conn:
+            cur = conn.execute("DELETE FROM gw_widgets WHERE id = ? AND uid = ?", (widget_id, uid))
+        return cur.rowcount > 0
+
+    @staticmethod
+    def _widget_view(row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "id": row["id"],
+            "kind": row["kind"],
+            "title": row["title"],
+            "payload": loads(row["payload_json"]),
+            "sort": row["sort"],
+            "createdTs": row["created_ts"],
+        }
+
+    # ── 伙伴配置 ────────────────────────────────────────────
+    def insert_agent(
+        self, uid: str, agent_id: str, name: str, persona: str, identity: dict[str, Any], binding: dict[str, Any]
+    ) -> dict[str, Any]:
+        ts = now_ms()
+        with self.transaction() as conn:
+            conn.execute(
+                """INSERT INTO gw_agents (id, uid, name, persona, identity_json, binding_json, created_ts, updated_ts)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                (agent_id, uid, name, persona, dumps(identity), dumps(binding), ts, ts),
+            )
+        return self._agent_view(
+            {"id": agent_id, "name": name, "persona": persona, "identity_json": dumps(identity),
+             "binding_json": dumps(binding), "created_ts": ts, "updated_ts": ts},
+            with_persona=True,
+        )
+
+    def get_agent(self, uid: str, agent_id: str) -> dict[str, Any] | None:
+        with self.transaction() as conn:
+            row = conn.execute(
+                "SELECT * FROM gw_agents WHERE id = ? AND uid = ?", (agent_id, uid)
+            ).fetchone()
+        return self._agent_view(dict(row), with_persona=True) if row else None
+
+    def list_agents(self, uid: str) -> list[dict[str, Any]]:
+        with self.transaction() as conn:
+            rows = conn.execute(
+                "SELECT * FROM gw_agents WHERE uid = ? ORDER BY created_ts, id", (uid,)
+            ).fetchall()
+        return [self._agent_view(dict(r)) for r in rows]
+
+    def update_agent(self, uid: str, agent_id: str, patch: dict[str, Any]) -> bool:
+        cols: dict[str, Any] = {}
+        if "name" in patch:
+            cols["name"] = patch["name"]
+        if "persona" in patch:
+            cols["persona"] = patch["persona"]
+        if "identity" in patch:
+            cols["identity_json"] = dumps(patch["identity"])
+        if "binding" in patch:
+            cols["binding_json"] = dumps(patch["binding"])
+        if not cols:
+            return True
+        cols["updated_ts"] = now_ms()
+        assignments = ", ".join(f"{k} = ?" for k in cols)
+        with self.transaction() as conn:
+            cur = conn.execute(
+                f"UPDATE gw_agents SET {assignments} WHERE id = ? AND uid = ?",
+                (*cols.values(), agent_id, uid),
+            )
+        return cur.rowcount > 0
+
+    def delete_agent(self, uid: str, agent_id: str) -> bool:
+        with self.transaction() as conn:
+            cur = conn.execute("DELETE FROM gw_agents WHERE id = ? AND uid = ?", (agent_id, uid))
+        return cur.rowcount > 0
+
+    @staticmethod
+    def _agent_view(row: dict[str, Any], *, with_persona: bool = False) -> dict[str, Any]:
+        view: dict[str, Any] = {
+            "id": row["id"],
+            "name": row["name"],
+            "identity": loads(row["identity_json"]),
+            "binding": loads(row["binding_json"]),
+            "createdTs": row["created_ts"],
+        }
+        if with_persona:
+            view["persona"] = row["persona"]
+        return view
+
+    # ── 记忆条目（沿用基础表） ────────────────────────────────
+    def insert_memory(
+        self, uid: str, item_id: str, kind: str, status: str, topic: str, content: str, importance: int
+    ) -> dict[str, Any]:
+        ts = now_ms()
+        with self.transaction() as conn:
+            conn.execute(
+                """INSERT INTO memory_items (id, uid, kind, status, topic, content, importance, created_ts, updated_ts)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (item_id, uid, kind, status, topic, content, importance, ts, ts),
+            )
+        return {
+            "id": item_id, "kind": kind, "status": status, "topic": topic,
+            "content": content, "importance": importance, "createdTs": ts,
+        }
+
+    def get_memory(self, uid: str, item_id: str) -> dict[str, Any] | None:
+        with self.transaction() as conn:
+            row = conn.execute(
+                "SELECT * FROM memory_items WHERE id = ? AND uid = ?", (item_id, uid)
+            ).fetchone()
+        return self._memory_view(row) if row else None
+
+    def list_memory(
+        self, uid: str, *, kind: str | None = None, status: str | None = None, limit: int = 200
+    ) -> list[dict[str, Any]]:
+        sql = "SELECT * FROM memory_items WHERE uid = ?"
+        args: list[Any] = [uid]
+        if kind is not None:
+            sql += " AND kind = ?"
+            args.append(kind)
+        if status is not None:
+            sql += " AND status = ?"
+            args.append(status)
+        sql += " ORDER BY updated_ts DESC LIMIT ?"
+        args.append(limit)
+        with self.transaction() as conn:
+            rows = conn.execute(sql, args).fetchall()
+        return [self._memory_view(r) for r in rows]
+
+    def update_memory(self, uid: str, item_id: str, patch: dict[str, Any]) -> bool:
+        cols: dict[str, Any] = {}
+        for key in ("content", "importance", "topic", "status", "kind"):
+            if key in patch:
+                cols[key] = patch[key]
+        if not cols:
+            return True
+        cols["updated_ts"] = now_ms()
+        assignments = ", ".join(f"{k} = ?" for k in cols)
+        with self.transaction() as conn:
+            cur = conn.execute(
+                f"UPDATE memory_items SET {assignments} WHERE id = ? AND uid = ?",
+                (*cols.values(), item_id, uid),
+            )
+        return cur.rowcount > 0
+
+    def delete_memory(self, uid: str, item_id: str) -> bool:
+        with self.transaction() as conn:
+            cur = conn.execute("DELETE FROM memory_items WHERE id = ? AND uid = ?", (item_id, uid))
+        return cur.rowcount > 0
+
+    def clear_memory(self, uid: str) -> int:
+        with self.transaction() as conn:
+            cur = conn.execute("DELETE FROM memory_items WHERE uid = ?", (uid,))
+        return cur.rowcount
+
+    @staticmethod
+    def _memory_view(row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "id": row["id"],
+            "kind": row["kind"],
+            "status": row["status"],
+            "topic": row["topic"],
+            "content": row["content"],
+            "importance": row["importance"],
+            "createdTs": row["created_ts"],
+        }
+
+    # ── 计划 / 容器（沿用基础表） ─────────────────────────────
+    def get_plan(self, uid: str, plan_id: str) -> dict[str, Any] | None:
+        return self.db.get_plan(uid, plan_id)
+
+    def get_container(self, uid: str, container_id: str) -> dict[str, Any] | None:
+        with self.transaction() as conn:
+            row = conn.execute(
+                "SELECT container_id, name FROM containers WHERE container_id = ? AND uid = ?",
+                (container_id, uid),
+            ).fetchone()
+        return {"containerId": row["container_id"], "name": row["name"]} if row else None
+
+    def update_container(self, uid: str, container_id: str, name: str) -> bool:
+        with self.transaction() as conn:
+            cur = conn.execute(
+                "UPDATE containers SET name = ? WHERE container_id = ? AND uid = ?",
+                (name, container_id, uid),
+            )
+        return cur.rowcount > 0
+
+    def delete_container(self, uid: str, container_id: str) -> bool:
+        with self.transaction() as conn:
+            cur = conn.execute(
+                "UPDATE plans SET container_id = NULL WHERE uid = ? AND container_id = ?", (uid, container_id)
+            )
+            cur = conn.execute(
+                "DELETE FROM containers WHERE container_id = ? AND uid = ?", (container_id, uid)
+            )
+        return cur.rowcount > 0
