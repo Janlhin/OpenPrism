@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { api, type PlanViewV2 } from "../api";
 import { catColor } from "../catcolor";
 import { daysUntil, todayLocal } from "../days";
+import { normalizeGatewayPlan, seamErrorText, seamFetch } from "./PlanRow";
 
 /**
  * 项目总览（工作台化二期）：把「清单」当成项目看。
@@ -98,18 +99,29 @@ export function Projects() {
   const [plans, setPlans] = useState<PlanViewV2[] | null>(null);
   const [containers, setContainers] = useState<{ containerId: string; name: string }[] | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [degraded, setDegraded] = useState<string | null>(null);
   const [name, setName] = useState("");
   const [busy, setBusy] = useState(false);
   const [openId, setOpenId] = useState<string | null>(null);
 
   const reload = useCallback(async () => {
     try {
-      const [today, lists] = await Promise.all([api.today(), api.listContainers()]);
-      setPlans(today.plans);
+      const [plansRaw, lists] = await Promise.all([
+        // 优先读计划清单端点；网关尚未实现 GET /api/plans 时退回 /api/today 的计划投影
+        seamFetch<unknown[]>("/api/plans").catch(async (e: unknown) => {
+          const err = e as Error & { code?: string };
+          if (err.code !== "NOT_FOUND") throw e;
+          const today = await api.today();
+          setDegraded(`网关尚未开放 GET /api/plans，已用 /api/today 的计划投影只读展示（${seamErrorText(e)}）`);
+          return today.plans ?? [];
+        }),
+        api.listContainers(),
+      ]);
+      setPlans(plansRaw.map((p) => normalizeGatewayPlan(p, todayLocal())));
       setContainers(lists.map((c) => ({ containerId: c.containerId, name: c.name })));
       setError(null);
     } catch (e) {
-      setError((e as Error).message);
+      setError(seamErrorText(e));
     }
   }, []);
 
@@ -162,7 +174,7 @@ export function Projects() {
       setName("");
       await reload();
     } catch (e) {
-      setError((e as Error).message);
+      setError(seamErrorText(e));
     } finally {
       setBusy(false);
     }
@@ -173,7 +185,7 @@ export function Projects() {
       await api.setPlanContainer(planId, containerId === "" ? null : containerId);
       await reload();
     } catch (e) {
-      setError((e as Error).message);
+      setError(seamErrorText(e));
     }
   };
 
@@ -247,6 +259,9 @@ export function Projects() {
         </div>
       </div>
 
+      {degraded !== null && (
+        <div className="mb-4 rounded-lg border border-line bg-surface2 px-3 py-2 text-xs text-ink2">{degraded}</div>
+      )}
       {error !== null && (
         <div className="mb-4 rounded-lg border border-warm bg-surface px-3 py-2 text-sm text-warm">{error}</div>
       )}

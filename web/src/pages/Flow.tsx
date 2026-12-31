@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { api, type PlanViewV2, type TodayView } from "../api";
-import { daysTo, dueLabel, isTimed, PlanRow, toneClass } from "./PlanRow";
+import { daysTo, dueLabel, isTimed, PlanRow, seamErrorText, toneClass } from "./PlanRow";
 
 /** 一个组：标题 + 成员；NextTodo 的「逾期 / 今天 / 本周 / 以后」四段。 */
 interface Band {
@@ -60,7 +60,7 @@ export function FlowBoard({ view, reload }: { view: TodayView; reload: () => voi
       setDraft("");
       await reload();
     } catch (e) {
-      window.alert(String((e as Error).message));
+      window.alert(seamErrorText(e));
     } finally {
       setAdding(false);
     }
@@ -71,7 +71,7 @@ export function FlowBoard({ view, reload }: { view: TodayView; reload: () => voi
     try {
       await api.voidRecord(toast.seq);
     } catch (e) {
-      window.alert(String((e as Error).message));
+      window.alert(seamErrorText(e));
     }
     setToast(null);
     await reload();
@@ -107,7 +107,7 @@ export function FlowBoard({ view, reload }: { view: TodayView; reload: () => voi
       if (plan?.status !== undefined) await api.setPlanStatus(planId, { status: "done" });
       else await api.checkin(planId, true);
     } catch (e) {
-      window.alert(String((e as Error).message));
+      window.alert(seamErrorText(e));
     }
     await reload();
     setPending(null);

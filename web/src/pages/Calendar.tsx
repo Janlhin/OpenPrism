@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
-import { api, type PlanViewV2, type TodayView } from "../api";
-import { PlanRow } from "./PlanRow";
+import { type PlanViewV2, type TodayView } from "../api";
+import { PlanRow, readGatewayToday, seamErrorText } from "./PlanRow";
 
 const pad = (n: number) => String(n).padStart(2, "0");
 const ymd = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
@@ -34,13 +34,13 @@ export function Calendar() {
 
   const load = useCallback(async () => {
     try {
-      const next = await api.today();
+      const next = await readGatewayToday();
       setView(next);
       setLoadError("");
       setCursor((c) => c || next.date.slice(0, 7));
       setSel((s) => s || next.date);
     } catch (e) {
-      setLoadError((e as Error).message);
+      setLoadError(seamErrorText(e));
     }
   }, []);
 

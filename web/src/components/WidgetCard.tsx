@@ -1,5 +1,14 @@
-import { useState } from "react";
-import { apiW, type NotePayloadLoose, type PlanStatusLoose, type ProgressPayloadLoose, type WidgetLoose } from "../api";
+import { useEffect, useState } from "react";
+import {
+  apiW,
+  type NotePayloadLoose,
+  type PlanPayloadLoose,
+  type PlanStatusLoose,
+  type ProgressPayloadLoose,
+  type WidgetLoose,
+  type WidgetRefLoose,
+} from "../api";
+import { normalizeGatewayPlan, seamErrorText, seamFetch } from "../pages/PlanRow";
 
 // 计划四态标签（与 PlanRow.tsx 同口径）；plan 卡只读展示，状态切换走计划本身的状态接口
 const PLAN_STATUS_LABELS: Record<PlanStatusLoose, string> = {
@@ -16,6 +25,38 @@ const PLAN_STATUS_LABELS: Record<PlanStatusLoose, string> = {
 export function WidgetCard({ widget, onChanged }: { widget: WidgetLoose; onChanged: () => void }) {
   const [editing, setEditing] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [refFallback, setRefFallback] = useState<WidgetRefLoose | null>(null);
+  // 网关 GET /api/widgets 不派生 plan 卡引用面，按 payload.planId 从 /api/today 的计划投影补全
+  const planId = widget.kind === "plan" ? (widget.payload as PlanPayloadLoose).planId : undefined;
+  useEffect(() => {
+    if (widget.kind !== "plan" || widget.ref !== undefined || planId === undefined || planId === "") return;
+    let alive = true;
+    void seamFetch<{ date: string; plans: unknown[] }>("/api/today")
+      .then((today) => {
+        if (!alive) return;
+        const found = (today.plans ?? [])
+          .map((p) => normalizeGatewayPlan(p, today.date))
+          .find((p) => p.planId === planId);
+        setRefFallback(
+          found !== undefined
+            ? {
+                planId: found.planId,
+                title: found.title,
+                status: (found.status ?? "todo") as PlanStatusLoose,
+                dropped: found.dropped === true,
+                ...(found.dueDate !== undefined ? { dueDate: found.dueDate } : {}),
+              }
+            : null,
+        );
+      })
+      .catch(() => {
+        /* 引用解析失败保持「不存在」提示，不弹窗打断 */
+      });
+    return () => {
+      alive = false;
+    };
+  }, [widget.kind, widget.ref, planId]);
+
   const run = async (fn: () => Promise<unknown>) => {
     if (busy) return;
     setBusy(true);
@@ -23,7 +64,7 @@ export function WidgetCard({ widget, onChanged }: { widget: WidgetLoose; onChang
       await fn();
       onChanged();
     } catch (e) {
-      window.alert(String((e as Error).message));
+      window.alert(seamErrorText(e));
     } finally {
       setBusy(false);
     }
@@ -49,7 +90,7 @@ export function WidgetCard({ widget, onChanged }: { widget: WidgetLoose; onChang
 
   if (widget.kind === "plan") {
     // 引用型卡片：只显示卡片标题与实时解析出的计划标题/状态/截止日；不就地改状态、不存任务副本
-    const ref = widget.ref ?? null;
+    const ref = widget.ref ?? refFallback;
     return (
       <div className="rounded-xl border border-line bg-surface px-4 py-3">
         <div className="flex items-center justify-between gap-2">
@@ -99,7 +140,7 @@ export function WidgetCard({ widget, onChanged }: { widget: WidgetLoose; onChang
   }
 
   const payload = widget.payload as ProgressPayloadLoose;
-  const pct = Math.max(0, Math.min(100, Math.round((payload.value / payload.target) * 100)));
+  const pct = payload.target > 0 ? Math.max(0, Math.min(100, Math.round((payload.value / payload.target) * 100))) : 0;
   // 大目标给大步长（300 页的书 ±1 太磨人）；改具体数值走编辑
   const step = payload.target >= 100 ? 5 : 1;
   return (
@@ -126,7 +167,9 @@ export function WidgetCard({ widget, onChanged }: { widget: WidgetLoose; onChang
             disabled={busy}
             className="num h-7 w-7 rounded-full border border-line text-sm text-ink transition hover:border-accent hover:text-accent disabled:opacity-50"
             onClick={() =>
-              void run(() => apiW.updateWidget(widget.id, { payload: { value: Math.max(0, payload.value - step) } }))
+              void run(() =>
+                apiW.updateWidget(widget.id, { payload: { ...payload, value: Math.max(0, payload.value - step) } }),
+              )
             }
           >
             −
@@ -134,7 +177,9 @@ export function WidgetCard({ widget, onChanged }: { widget: WidgetLoose; onChang
           <button
             disabled={busy}
             className="num h-7 w-7 rounded-full border border-line text-sm text-ink transition hover:border-accent hover:text-accent disabled:opacity-50"
-            onClick={() => void run(() => apiW.updateWidget(widget.id, { payload: { value: payload.value + step } }))}
+            onClick={() =>
+              void run(() => apiW.updateWidget(widget.id, { payload: { ...payload, value: payload.value + step } }))
+            }
           >
             ＋
           </button>
