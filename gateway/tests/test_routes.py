@@ -254,7 +254,7 @@ class RouteDispatchTest(RoutesBaseTest):
         req = self.mock.last_body
         self.assertIn(req["command"], ("edit", "add-window"))
         self.assertTrue(req["idempotencyKey"])
-        self.assertEqual(req["workspace"], str(self.data / "rtc" / UID1))
+        self.assertEqual(Path(req["workspace"]).resolve(), (self.data / "rtc" / UID1).resolve())
         # 网关不落时间业务字段
         plan = self.db.get_plan(UID1, "plan-1")
         self.assertIsNone(plan["due"])
