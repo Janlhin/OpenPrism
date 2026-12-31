@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { api, api2, type ModelProvider, type TzInfo } from "../api";
+import { api, api2, type ModelProvider, type RtcIcsReconcile, type TzInfo } from "../api";
 import { InfoIcon } from "../icons";
 import { SyncPanel } from "./SyncPanel";
 
@@ -212,6 +212,8 @@ export function Settings() {
   });
   // S7/S8（Rules_Todo_Cron#184）：时区权威事实卡（时区名 / tzdb 版本 / NTP 校准态）
   const [tzInfo, setTzInfo] = useState<TzInfo | null>(null);
+  // S10（Rules_Todo_Cron#184）：ICS 导出对账卡（最近对账时间 / 漂移 / 快照状态）
+  const [icsReconcile, setIcsReconcile] = useState<RtcIcsReconcile | null>(null);
 
   const reload = () => {
     api
@@ -228,6 +230,10 @@ export function Settings() {
       .getTzInfo()
       .then(setTzInfo)
       .catch(() => setTzInfo(null));
+    api
+      .getIcsReconcile()
+      .then(setIcsReconcile)
+      .catch(() => setIcsReconcile(null));
   };
 
   useEffect(reload, []);
@@ -423,6 +429,63 @@ export function Settings() {
                 : "缝 B 未回传校准标志，无法判断 NTP 校准态（待 RTC 仓契约推进后自动显示）。"}
             {!tzInfo.tzConfirmed && <span>时区尚未确认过，下次打开会弹一次引导。</span>}
           </p>
+        </div>
+      )}
+
+      {/* ICS 同步对账卡（S10 导出一致性，Rules_Todo_Cron#184）：对账事实来自缝 B，未提供前按未知展示 */}
+      {icsReconcile && (
+        <div className="mb-5 rounded-xl border border-line bg-surface p-4">
+          <div className="flex items-center justify-between gap-3">
+            <div className="text-sm font-semibold text-ink">ICS 同步对账</div>
+            {icsReconcile.available && icsReconcile.drift && icsReconcile.drift.length > 0 && (
+              <span className="rounded-full bg-warm/15 px-2 py-0.5 text-[11px] font-medium text-warm">对账不一致</span>
+            )}
+          </div>
+          <p className="mt-1.5 font-mono text-sm text-ink">
+            {icsReconcile.available
+              ? (icsReconcile.lastReconciledAt ?? "对账时间未知")
+              : "对账状态未知（缝 B 暂未提供对账查询）"}
+            {icsReconcile.available &&
+              icsReconcile.snapshotOk !== null &&
+              ` · 快照${icsReconcile.snapshotOk ? "正常" : "已自愈重试"}`}
+          </p>
+          <p className="mt-1.5 text-xs leading-relaxed text-ink3">
+            {icsReconcile.available
+              ? icsReconcile.drift && icsReconcile.drift.length > 0
+                ? ".ics 与影子账本对账不一致，导出已被 RTC 拒绝（不静默用旧值）；请先重新对账收口再导出。"
+                : ".ics 与影子账本对账一致，导出可安全进行。"
+              : icsReconcile.reason === "rtc_unreachable"
+                ? "缝 B 不可达，暂取不到对账事实；恢复后自动重试。"
+                : "RTC 侧 export 已内置逐条对账（不一致即拒绝导出），但缝 B 契约尚未提供对账查询/重建命令，待 RTC 仓推进后此处自动显示对账时间与漂移。"}
+          </p>
+          {icsReconcile.available && icsReconcile.drift && icsReconcile.drift.length > 0 && (
+            <ul className="mt-2 space-y-1 rounded-lg bg-warm/10 px-3 py-2">
+              {icsReconcile.drift.slice(0, 5).map((note, i) => (
+                <li key={i} className="font-mono text-xs text-warm">
+                  {note}
+                </li>
+              ))}
+              {icsReconcile.drift.length > 5 && (
+                <li className="text-xs text-ink3">等 {icsReconcile.drift.length} 条漂移</li>
+              )}
+            </ul>
+          )}
+          {icsReconcile.available && icsReconcile.drift && icsReconcile.drift.length > 0 && (
+            <div className="mt-3 flex justify-end">
+              <button
+                type="button"
+                disabled={!icsReconcile.canReconcile}
+                title={
+                  icsReconcile.canReconcile
+                    ? "从影子账本幂等重建 calendar/*.ics"
+                    : "缝 B 尚未提供重新对账命令；请在 RTC 侧跑 rebuild-ics 收口"
+                }
+                className="rounded-lg border border-line px-3 py-1.5 text-xs font-medium text-ink disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                重新对账
+              </button>
+            </div>
+          )}
         </div>
       )}
 

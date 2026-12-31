@@ -880,12 +880,16 @@ def get_tzinfo(ctx: Context) -> tuple[int, dict[str, Any]]:
             raise RouteError(502, render_error(exc.code, locale=ctx.deps.locale), exc.code) from exc
     if resp is not None:
         tzdb_version = resp.tzdb_version
-        tz_info = resp.params.get("timezone")
+        # 缝 B 的 --json 类命令把核的 JSON 读数统一包在 params.data（rtc_http.py 信封），
+        # 网关不能在顶层直取；顶层兜底仅为兼容早期 mock 形状，真相以 data 为准。
+        data = resp.params.get("data")
+        view = data if isinstance(data, Mapping) else resp.params
+        tz_info = view.get("timezone")
         if isinstance(tz_info, dict) and tz_info.get("name"):
             timezone = str(tz_info["name"])
             if tz_info.get("utcOffset"):
                 utc_offset = str(tz_info["utcOffset"])
-        clock = resp.params.get("clock")
+        clock = view.get("clock")
         if isinstance(clock, dict) and isinstance(clock.get("calibrated"), bool):
             calibrated = clock["calibrated"]
     return 200, {
@@ -916,3 +920,43 @@ def post_tz_confirm(ctx: Context) -> tuple[int, dict[str, Any]]:
         timezone=row["timezone"],
         tzConfirmed=bool(row["tz_confirmed"]),
     )
+
+
+# ── ICS 导出对账（S10，Rules_Todo_Cron#184）：对账事实只读缝 B，网关不自行对账 ──
+def get_ics_reconcile(ctx: Context) -> tuple[int, dict[str, Any]]:
+    """GET /api/rtc/ics-reconcile → ICS 导出一致性（S10）对账事实（预留透传）。
+
+    RTC 侧真相：``export`` 写出前先 ``diff_shadow_vs_ics`` 逐条对账，漂移即拒绝导出
+    （exit 3，stderr 逐条列漂移）；``rebuild-ics`` 可从影子账本幂等重建收口。这两个
+    能力目前只在 RTC 原生 CLI 暴露，缝 B 命令表（rtc_http.py ``COMMANDS``）尚未收录
+    —— 网关只依赖缝 B 契约，不得 import RTC 模块或直读 RTC 工作区文件，因此本端点
+    只能如实透传「暂不可用」：
+
+    - ``reason="rtc_unreachable"``：缝 B 不可达（探测用 status 只读命令）；
+    - ``reason="seam_b_no_reconcile_command"``：缝 B 在线但未提供对账查询命令（当前
+      常态；待 RTC 仓补 ``ics-status`` / ``rebuild-ics`` 缝 B 命令后接入真实数据，
+      并把 ``canReconcile`` 置 true，前端「重新对账」入口随之激活）。
+
+    只降级不伪造：对账时间 / 漂移清单 / 快照状态一律 null，前端按未知展示。
+    """
+    reachable = True
+    try:
+        ctx.require_rtc().call_for_uid(ctx.uid, RtcCommand.STATUS)
+    except RouteError as exc:
+        if exc.status >= 500:
+            reachable = False  # 缝 B 未配置或不可达：降级为不可用，不 502 打死设置页
+        else:
+            raise
+    except RtcContractError as exc:
+        if exc.code == "RTC_UNREACHABLE":
+            reachable = False
+        else:
+            raise RouteError(502, render_error(exc.code, locale=ctx.deps.locale), exc.code) from exc
+    return 200, {
+        "available": False,
+        "reason": "rtc_unreachable" if not reachable else "seam_b_no_reconcile_command",
+        "lastReconciledAt": None,
+        "drift": None,
+        "snapshotOk": None,
+        "canReconcile": False,
+    }
