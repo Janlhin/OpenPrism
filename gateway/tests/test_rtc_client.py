@@ -66,7 +66,7 @@ class RtcClientContractTest(unittest.TestCase):
                     with self.assertRaises(RtcContractError):
                         client.call_for_uid("u1", RtcCommand.STATUS)
 
-    def test_overview_fallback_to_status(self) -> None:
+    def test_overview_uses_status(self) -> None:
         def handler(body: dict) -> tuple[int, dict]:
             if body["command"] == "overview":
                 return 400, {"isError": True, "code": "UNKNOWN_COMMAND", "message": "no overview"}
@@ -79,7 +79,7 @@ class RtcClientContractTest(unittest.TestCase):
             client = RtcClient(mock.url, data_dir=self.data)
             resp = client.overview("u1")
             self.assertEqual(resp.code, "STATUS")
-            self.assertEqual([r["body"]["command"] for r in mock.requests], ["overview", "status"])
+            self.assertEqual([r["body"]["command"] for r in mock.requests], ["status"])
 
     def test_unreachable(self) -> None:
         client = RtcClient("http://127.0.0.1:1", data_dir=self.data, timeout=0.5)

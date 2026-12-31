@@ -233,11 +233,13 @@ class ToolRegistry:
     ) -> dict[str, Any]:
         lang = locale or self.locale
         try:
-            values = validate_args(name, args or {})
+            raw_args = dict(args or {})
+            caller_key = raw_args.pop("idempotencyKey", None)
+            values = validate_args(name, raw_args)
             command, params = _command_for(name, values)
             key: str | None = None
             if name in WRITE_TOOLS:
-                key = idempotency_key or uuid.uuid4().hex
+                key = idempotency_key or (str(caller_key) if caller_key else None) or uuid.uuid4().hex
             resp: RtcResponse = self.rtc.call_for_uid(
                 uid, command, params, idempotency_key=key
             )
