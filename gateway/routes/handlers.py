@@ -1,7 +1,8 @@
 """缝 A 扩展路由处理器：统一返回 (status, body)，鉴权 uid 由 app.py 注入。
 
 边界约束：
-- 所有带时间/提醒的写一律经 RtcClient（缝 B），网关不自行计算日期时间；
+- 所有带时间/提醒的写一律经 RtcClient（缝 B），提醒时间判定权威属 RTC；网关自管
+  任务/简报的固定偏移调度数学与用户 tz 业务日期属非权威调度域（D-25），不读时钟做提醒判定；
 - 网关只写 gateway.db，绝不直接写 rtc.db；
 - 每个查询与写入都强制按 uid 归属过滤；
 - BYOK 密钥只以密文落库，任何响应都不回传明文或密文。
@@ -9,7 +10,10 @@
 
 from __future__ import annotations
 
+import http.client
 import json
+import re
+import urllib.request
 import uuid
 from dataclasses import dataclass
 from typing import Any, Mapping
@@ -1112,48 +1116,187 @@ def run_task_round(store: RouteStore, uid: str, row: Mapping[str, Any], *, ts: i
 
 
 # ── 定时简报（jobs 自管域） ──────────────────────────────────
+# PR #272 评审发现：本分支没有 PR #274 的 routes/netguard.py，故在此实现独立的
+# 安全出站守卫（不新建 netguard.py 以避免与 #274 合并冲突）；两分支合并后应
+# 收敛到共享 netguard.validate_url / netguard.OPENER，保持全仓唯一出站策略。
+_JOB_SOURCE_MAX_BYTES = 4096
+_SAFE_JOB_ID = re.compile(r"[A-Za-z0-9_-]+")
+_JOB_OUTPUT_ROOT_NAME = "job-output"
+
+
+def _is_public_ip(raw: str) -> bool:
+    """拒绝环回/链路本地/RFC1918/保留/组播/未指定/共享地址及 IPv4 映射 IPv6。"""
+    import ipaddress
+
+    try:
+        ip = ipaddress.ip_address(raw)
+    except ValueError:
+        return False
+    mapped = getattr(ip, "ipv4_mapped", None)
+    if mapped is not None:
+        ip = mapped
+    return bool(
+        ip.is_global
+        and not ip.is_private
+        and not ip.is_loopback
+        and not ip.is_link_local
+        and not ip.is_multicast
+        and not ip.is_reserved
+        and not ip.is_unspecified
+    )
+
+
+def _resolve_job_source_ip(host: str, port: int) -> str:
+    """校验主机所有 DNS 解析结果为公网 IP，返回一个已验证 IP 供建连时 pin 住。"""
+    import ipaddress
+    import socket
+
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        literal = False
+    else:
+        literal = True
+    if literal:
+        ips = [host]
+    else:
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+        ips = sorted({info[4][0] for info in infos})
+    if not ips:
+        raise ValueError(f"任务源主机无法解析: {host}")
+    bad = [ip for ip in ips if not _is_public_ip(ip)]
+    if bad:
+        raise ValueError(f"任务源拒绝内网/环回/保留地址: {host} -> {', '.join(bad)}")
+    return next((ip for ip in ips if ":" not in ip), ips[0])
+
+
+def _pinned_connection_class(base: type, pin_ip: str) -> type:
+    """TCP 直连已校验 IP，但保留原始 host 作为 Host 头与 TLS SNI（防 DNS rebinding）。"""
+    import socket
+
+    def _create_connection(address: Any, timeout: Any = socket._GLOBAL_DEFAULT_TIMEOUT, source_address: Any = None) -> Any:
+        _, port = address
+        if timeout is socket._GLOBAL_DEFAULT_TIMEOUT:
+            timeout = 10.0
+        return socket.create_connection((pin_ip, port), timeout, source_address)
+
+    def __init__(self: Any, *args: Any, **kwargs: Any) -> None:
+        base.__init__(self, *args, **kwargs)
+        # Python 3.15 的 HTTPConnection.__init__ 会把 self._create_connection 设为
+        # socket.create_connection，必须在构造后覆盖，才能 pin 住已校验 IP。
+        self._create_connection = _create_connection
+
+    return type("_PinnedConnection", (base,), {"__init__": __init__})
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """任务源一律不跟随重定向，防公网域名 302 跳转到内网/云元数据。"""
+
+    def redirect_request(self, req: Any, fp: Any, code: int, msg: str, headers: Any, newurl: str) -> None:
+        raise ValueError(f"任务源不允许重定向（{code} -> {newurl}）")
+
+
+class _PinnedHTTPHandler(urllib.request.HTTPHandler):
+    def __init__(self, pin_ip: str) -> None:
+        super().__init__()
+        self._pin_ip = pin_ip
+
+    def http_open(self, req: Any) -> Any:
+        return self.do_open(_pinned_connection_class(http.client.HTTPConnection, self._pin_ip), req)
+
+
+class _PinnedHTTPSHandler(urllib.request.HTTPSHandler):
+    def __init__(self, pin_ip: str) -> None:
+        super().__init__()
+        self._pin_ip = pin_ip
+
+    def https_open(self, req: Any) -> Any:
+        return self.do_open(_pinned_connection_class(http.client.HTTPSConnection, self._pin_ip), req)
+
+
 def _fetch_source(url: str, *, timeout: float = 10.0) -> str:
     """默认抓取器：GET 正文前 4KB 文本。失败抛异常由 runner 记 failureNotes。
 
-    SSRF 防御（#272 审查）：仅允许 http/https。urlopen 原生支持 file://，
-    无 scheme 白名单时任务源可读本地文件并把内容写进产出 md。
+    PR #272 评审发现（安全 SSRF）：仅允许 http/https 与公网 IP（IP 直写与 DNS 解析后
+    均校验所有结果）；禁重定向、禁环境代理，并 pin 已验证 IP 建连（保留 Host/SNI）
+    消除校验与建连间的 DNS rebinding TOCTOU。合并 #274 后收敛到 routes/netguard.py。
     """
     from urllib.parse import urlsplit
 
-    scheme = urlsplit(url).scheme.lower()
+    parsed = urlsplit(url)
+    scheme = parsed.scheme.lower()
     if scheme not in ("http", "https"):
         raise ValueError(f"任务源仅允许 http/https，拒绝 scheme: {scheme or '(空)'}")
-    import urllib.request
+    if parsed.username or parsed.password or parsed.fragment:
+        raise ValueError("任务源不允许内嵌凭据或 fragment")
+    host = parsed.hostname
+    if not host:
+        raise ValueError("任务源缺少主机名")
+    try:
+        port = parsed.port
+    except ValueError as exc:
+        raise ValueError("任务源端口非法") from exc
+    pin_ip = _resolve_job_source_ip(host, port or (443 if scheme == "https" else 80))
 
-    req = urllib.request.Request(url, method="GET", headers={"Accept": "text/*, application/json", "User-Agent": "OpenPrismGateway/1.0"})
-    with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310 - 源由用户配置
-        return resp.read(4096).decode("utf-8", errors="replace")
+    req = urllib.request.Request(
+        url, method="GET",
+        headers={"Accept": "text/*, application/json", "User-Agent": "OpenPrismGateway/1.0"},
+    )
+    opener = urllib.request.build_opener(
+        urllib.request.ProxyHandler({}),  # 禁代理：代理会自行解析目标，破坏已验证 IP 前提
+        _NoRedirectHandler(),
+        _PinnedHTTPHandler(pin_ip),
+        _PinnedHTTPSHandler(pin_ip),
+    )
+    with opener.open(req, timeout=timeout) as resp:
+        return resp.read(_JOB_SOURCE_MAX_BYTES).decode("utf-8", errors="replace")
 
 
-def _validate_output_dir(raw: str, *, data_dir: Any = None) -> str | None:
-    """产出目录校验（#272 审查：update_job 的 outputDir 无校验，认证用户可写任意目录）。
-
-    规则对齐 sync.py validate_repo_dir 的精神（拒盘根、拒裸 ~ 展开、拒网关数据目录）。
-    返回 None 表示合法；否则返回拒绝原因（落 failed 运行留痕的 notes）。
-    """
+def _job_output_root(data_dir: Any, uid: str) -> Any:
+    """按 uid 隔离的 job 产出唯一允许根：<data_dir>/job-output/<safe_uid>。"""
     from pathlib import Path
 
-    if not raw or not raw.strip():
-        return None  # 空值走 tempfile 默认目录，保持历史行为
-    path = Path(raw).expanduser()
+    if data_dir is None or not isinstance(uid, str) or not _SAFE_JOB_ID.fullmatch(uid):
+        return None
+    return (Path(data_dir).resolve() / _JOB_OUTPUT_ROOT_NAME / uid).resolve()
+
+
+def _resolve_job_output_dir(raw: str, *, data_dir: Any, uid: str) -> tuple[Any, str | None]:
+    """产出目录解析：必须收敛至按 uid 允许的固定根内，并拒绝路径中的符号链接。"""
+    from pathlib import Path
+
+    root = _job_output_root(data_dir, uid)
+    if root is None:
+        return None, "产出目录无法解析（缺少数据目录或非法 uid）"
+    text = (raw or "").strip()
+    if not text:
+        return root, None  # 空值走按 uid 固定根，不再落到系统临时目录
+    if text == "~" or text.startswith("~/"):
+        return None, "产出目录不接受 ~ 主目录路径"
+    raw_path = Path(text)
+    candidate = raw_path if raw_path.is_absolute() else (root / raw_path)
     try:
-        resolved = path.resolve()
+        resolved = candidate.resolve()
     except OSError:
-        return "产出目录无法解析"
-    if resolved == Path.home().resolve():
-        return "产出目录不能是用户主目录本身"
-    if resolved.parent == resolved:  # 盘根（"/"、"C:\\"）
-        return "产出目录不能是盘根"
-    if data_dir is not None:
-        data_resolved = Path(data_dir).resolve()
-        if resolved == data_resolved or data_resolved in resolved.parents or resolved in data_resolved.parents:
-            return "产出目录不能位于网关数据目录内或其上层"
-    return None
+        return None, "产出目录无法解析"
+    if resolved != root and root not in resolved.parents:
+        return None, "产出目录必须位于按用户隔离的 job-output 固定根内"
+    # 逐段检查未解析路径（含允许根自身）是否符号链接，防符号链接逃逸
+    probes = [candidate]
+    cur = candidate.parent
+    while cur != root and cur != cur.parent:
+        probes.append(cur)
+        cur = cur.parent
+    probes.append(root)
+    if any(p.is_symlink() for p in probes):
+        return None, "产出目录不允许包含符号链接"
+    return resolved, None
+
+
+def _validate_output_dir(raw: str, *, data_dir: Any = None, uid: str = "") -> str | None:
+    """产出目录校验（PR #272 评审发现）：返回 None 表示合法，否则返回拒绝原因。"""
+    _resolved, reason = _resolve_job_output_dir(raw, data_dir=data_dir, uid=uid)
+    return reason
 
 
 def run_job(
@@ -1172,32 +1315,33 @@ def run_job(
     产出只写 <outputDir>/<jobId>/ 内相对路径（#97 任务间隔离）。
     """
     import os
-    import tempfile
-    from pathlib import Path
 
     run_id = uuid.uuid4().hex
-    outcome = store.begin_job_run(uid, job["jobId"], run_date, run_id, now)
+    job_id = str(job["jobId"])
+    outcome = store.begin_job_run(uid, job_id, run_date, run_id, now)
     if outcome == "conflict":
         return "conflict", None
 
-    # #272 审查修复：outputDir 越界（盘根 / 裸 ~ / 数据目录）在写入与抓取前拒绝
+    def _fail(code: str, notes: str) -> tuple[str, dict[str, Any] | None]:
+        return "failed", store.finish_job_run(
+            uid, run_id,
+            {"status": "failed", "errorCode": code, "notes": notes, "finishedTs": now},
+        )
+
+    # PR #272 评审发现：jobId 文件名白名单 + outputDir 收敛至按 uid 固定根
+    if not _SAFE_JOB_ID.fullmatch(job_id):
+        return _fail("INVALID_JOB_ID", "jobId 仅允许字母、数字、下划线与连字符")
     db = getattr(store, "db", None)
     data_dir = getattr(db, "path", None)
-    data_dir = Path(data_dir).parent if data_dir is not None else None
-    reject_reason = _validate_output_dir(str(job.get("outputDir") or ""), data_dir=data_dir)
-    if reject_reason:
-        run = store.finish_job_run(
-            uid, run_id,
-            {
-                "status": "failed",
-                "errorCode": "OUTPUT_DIR_INVALID",
-                "notes": reject_reason,
-                "finishedTs": now,
-            },
-        )
-        return "failed", run
+    from pathlib import Path
 
-    sources = store.list_job_sources(uid, job["jobId"], enabled_only=True)
+    data_dir = Path(data_dir).parent if data_dir is not None else None
+    output_dir, reject_reason = _resolve_job_output_dir(
+        str(job.get("outputDir") or ""), data_dir=data_dir, uid=uid
+    )
+    if reject_reason or output_dir is None:
+        return _fail("OUTPUT_DIR_INVALID", reject_reason or "产出目录不合法")
+    sources = store.list_job_sources(uid, job_id, enabled_only=True)
     fetch = fetcher if fetcher is not None else _fetch_source
     sections: list[str] = []
     failures: list[str] = []
@@ -1215,15 +1359,15 @@ def run_job(
     if failures:
         body += "\n\n---\n缺源说明：\n" + "\n".join(f"- {f}" for f in failures)
 
-    output_dir = Path(str(job.get("outputDir") or "")).expanduser()
-    if not str(output_dir):
-        output_dir = Path(tempfile.gettempdir()) / "op-job-output"
-    job_dir = output_dir / str(job["jobId"])  # #97：write 根目录锁在本任务子目录
-    job_dir.mkdir(parents=True, exist_ok=True)
+    job_dir = output_dir / job_id  # #97：write 根目录锁在本任务子目录
     target = job_dir / f"{run_date}.md"
     tmp_path = target.with_suffix(".md.tmp")
-    tmp_path.write_text(body, encoding="utf-8")
-    os.replace(tmp_path, target)  # #109：临时文件 + 原子 rename，防并发截断
+    try:
+        job_dir.mkdir(parents=True, exist_ok=True)
+        tmp_path.write_text(body, encoding="utf-8")
+        os.replace(tmp_path, target)  # #109：临时文件 + 原子 rename，防并发截断
+    except OSError as exc:
+        return _fail("OUTPUT_WRITE_FAILED", f"产出写入失败: {type(exc).__name__}")
 
     status = "partial" if failures else ("pending_review" if job.get("requireReview") else "ok")
     error_code = "SOURCES_PARTIAL" if failures else None
@@ -1242,7 +1386,7 @@ def run_job(
 
 
 def _local_run_date(db: GatewayDB, uid: str, now: int) -> str:
-    """run_date 按 UTC 日期落（月界一致性优于本地时区近似；旧契约以 UTC 日聚合）。"""
+    """run_date 按用户 tz_offset_minutes 对应的本地日期落（缺省 0 即 UTC）；不是固定 UTC 日期。"""
     row = db.get_user_by_uid(uid)
     tz = row["tz_offset_minutes"] if row is not None and row["tz_offset_minutes"] is not None else 0
     from datetime import datetime, timedelta, timezone
@@ -1291,8 +1435,11 @@ def post_job_run(ctx: Context) -> tuple[int, dict[str, Any]]:
     if outcome == "conflict":
         raise RouteError(409, "该任务同日已有一次运行进行中，请稍后再试", "RUN_CONFLICT")
     if outcome == "failed":
-        # #272 审查修复：outputDir 越界已在运行留痕（status=failed），路由层回 400
-        raise RouteError(400, "产出目录不合法（不能是盘根、用户主目录或网关数据目录），请修改 outputDir", "OUTPUT_DIR_INVALID")
+        # PR #272 评审发现：outputDir 越界/jobId 非法/写盘失败已在运行留痕（status=failed）
+        code = (run or {}).get("errorCode") or "OUTPUT_DIR_INVALID"
+        if code == "OUTPUT_WRITE_FAILED":
+            raise RouteError(500, "产出写入失败，请检查磁盘与权限", code)
+        raise RouteError(400, "产出不合法：jobId 需为 [A-Za-z0-9_-]+，outputDir 需落在按用户隔离的 job-output 根内且不含符号链接", code)
     return 200, run  # type: ignore[return-value]
 
 

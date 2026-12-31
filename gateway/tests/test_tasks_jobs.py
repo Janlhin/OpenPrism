@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import json
+import socket
 import tempfile
 import unittest
 from datetime import datetime, timezone
@@ -190,7 +191,11 @@ class SeamTasksJobsTest(unittest.TestCase):
         status, _ = self.req("POST", "/api/auth/register", {"username": "eve", "password": "password123"})
         assert status == 200
 
-    def seed_job(self, *, output_dir: str, sources: list[str] | None = None, disabled_sources: list[str] | None = None) -> dict[str, Any]:
+    def seed_job(self, *, output_dir: str | None = None, sources: list[str] | None = None, disabled_sources: list[str] | None = None) -> dict[str, Any]:
+        from gateway.routes.handlers import _job_output_root
+
+        if output_dir is None:
+            output_dir = str(_job_output_root(self.app.config.data_dir, self.req_uid))
         job = self.store.insert_job(
             self.req_uid,
             "job-test-1",
@@ -295,7 +300,9 @@ class SeamTasksJobsTest(unittest.TestCase):
 
     # ── jobs ─────────────────────────────────────────────────
     def test_jobs_list_enable_and_run(self) -> None:
-        output_dir = Path(self.tmp.name) / "output"
+        from gateway.routes.handlers import _job_output_root
+
+        output_dir = _job_output_root(self.app.config.data_dir, self.req_uid)
         job = self.seed_job(output_dir=str(output_dir))
         status, listing = self.req("GET", "/api/jobs")
         self.assertEqual(status, 200)
@@ -331,9 +338,7 @@ class SeamTasksJobsTest(unittest.TestCase):
 
     def test_job_run_skips_disabled_sources(self) -> None:
         # #113：禁用源不抓取、不计入缺源说明
-        output_dir = Path(self.tmp.name) / "output2"
         self.seed_job(
-            output_dir=str(output_dir),
             sources=["http://127.0.0.1:1/unreachable"],
             disabled_sources=["http://127.0.0.1:1/disabled"],
         )
@@ -349,12 +354,53 @@ class SeamTasksJobsTest(unittest.TestCase):
         # （running 行需新鲜：超 30 分钟的遗留行按 stale 自愈转 failed，见 JobGuardrailsTest）
         from gateway.db import now_ms
 
-        self.seed_job(output_dir=str(Path(self.tmp.name) / "output3"))
+        self.seed_job()
         uid = self.req_uid
         self.store.begin_job_run(uid, "job-test-1", "2026-12-31", "run-running", now_ms() - 60_000)
         status, body = self.req("POST", "/api/jobs/job-test-1/run")
         self.assertEqual(status, 409)
         self.assertEqual(body["code"], "RUN_CONFLICT")
+
+    def test_concurrent_http_job_run_only_one_wins(self) -> None:
+        # PR #272 评审发现：手动 /run 与调度 tick 并发时 BEGIN IMMEDIATE + 部分唯一索引
+        # 保证仅一次执行，其余返回 409 RUN_CONFLICT（不得 SQLITE_BUSY/500）
+        import threading
+        import urllib.error
+        import urllib.request
+
+        import time
+        from unittest import mock
+
+        self.seed_job(sources=["http://public.example/slow"])
+        cookie = "; ".join(f"{c.name}={c.value}" for c in self.jar)
+        url = self.base + "/api/jobs/job-test-1/run"
+        barrier = threading.Barrier(4)
+        results: list[tuple[int, Any]] = []
+
+        def run_once() -> None:
+            req = urllib.request.Request(url, data=b"", method="POST", headers={"Cookie": cookie})
+            barrier.wait(timeout=5)
+            try:
+                with urllib.request.urlopen(req, timeout=10) as resp:
+                    results.append((resp.status, json.loads(resp.read().decode("utf-8"))))
+            except urllib.error.HTTPError as exc:
+                with exc:
+                    results.append((exc.code, json.loads(exc.read().decode("utf-8"))))
+
+        # 让首个 run 持 running 行约 0.4s，确保其余并发请求都落在同一冲突窗口内
+        with mock.patch("gateway.routes.handlers._fetch_source", side_effect=lambda url: (time.sleep(0.4), "ok")[1]):
+            threads = [threading.Thread(target=run_once) for _ in range(4)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(timeout=15)
+                self.assertFalse(t.is_alive())
+        self.assertEqual(len(results), 4)
+        self.assertEqual(sorted(status for status, _ in results), [200, 409, 409, 409])
+        for status, body in results:
+            if status == 409:
+                self.assertEqual(body["code"], "RUN_CONFLICT")
+        self.assertEqual(len(self.store.list_job_runs(self.req_uid, "job-test-1")), 1)
 
 
 class SchedulerDispatchTest(unittest.TestCase):
@@ -412,7 +458,9 @@ class SchedulerDispatchTest(unittest.TestCase):
         self.assertEqual(enabled, 0)
 
     def test_job_dispatch_writes_output(self) -> None:
-        output_dir = Path(self.tmp.name) / "out"
+        from gateway.routes.handlers import _job_output_root
+
+        output_dir = _job_output_root(self.db.path.parent, "u4")
         self.store.insert_job("u4", "job-sched", {
             "title": "调度简报", "outputDir": str(output_dir), "cron": "0 9 * * *",
         })
@@ -430,7 +478,7 @@ class SchedulerDispatchTest(unittest.TestCase):
 
 
 class JobGuardrailsTest(unittest.TestCase):
-    """#272 审查修复回归：源 scheme 白名单 / outputDir 越界拒绝 / stale running 自愈。"""
+    """PR #272 评审发现回归：SSRF 守卫 / outputDir 收敛 / jobId 白名单 / stale running 自愈。"""
 
     def _make_store(self) -> tuple[RouteStore, Path]:
         tmp = tempfile.TemporaryDirectory()
@@ -448,29 +496,214 @@ class JobGuardrailsTest(unittest.TestCase):
             with self.assertRaises(ValueError, msg=url):
                 _fetch_source(url)
 
-    def test_run_job_rejects_unsafe_output_dir(self) -> None:
-        # 🟠 #272：outputDir 无校验可写宿主机任意目录——写入前拒绝并留 failed 痕
-        from gateway.routes.handlers import run_job
+    def test_fetch_source_rejects_internal_http_targets(self) -> None:
+        # P0-3：环回 / 云元数据 / RFC1918 / localhost / IPv6 环回，必须在建连前拒绝
+        from gateway.routes.handlers import _fetch_source
+
+        for url in (
+            "http://127.0.0.1:8787/x",
+            "http://169.254.169.254/latest/meta-data",
+            "http://10.0.0.5/x",
+            "http://localhost/x",
+            "http://[::1]/x",
+            "http://0.0.0.0/x",
+            "http://[::ffff:127.0.0.1]/x",
+            "http://192.168.1.1/x",
+            "http://172.16.0.1/x",
+            "file:///etc/passwd",
+        ):
+            with self.assertRaises(ValueError, msg=url):
+                _fetch_source(url)
+
+    def test_fetch_source_rejects_dns_resolving_to_private_ip(self) -> None:
+        from unittest import mock
+
+        from gateway.routes.handlers import _fetch_source
+
+        answers = [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 80)),
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("10.0.0.5", 80)),
+        ]
+        with mock.patch("socket.getaddrinfo", return_value=answers) as dns, \
+                mock.patch("socket.create_connection") as connect:
+            with self.assertRaises(ValueError):
+                _fetch_source("http://public.example/x")
+            dns.assert_called_once()
+            connect.assert_not_called()
+
+    def test_fetch_source_rejects_redirect_without_second_request(self) -> None:
+        import http.server
+        import os
+        import threading
+        from unittest import mock
+
+        from gateway.routes.handlers import _fetch_source
+
+        hits: list[str] = []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args: Any) -> None:
+                return
+
+            def do_GET(self) -> None:
+                hits.append(self.path)
+                self.send_response(302)
+                self.send_header("Location", "http://169.254.169.254/latest/meta-data")
+                self.end_headers()
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        t = threading.Thread(target=server.serve_forever, daemon=True)
+        t.start()
+        self.addCleanup(server.server_close)
+        try:
+            real_connect = socket.create_connection
+            real_getaddrinfo = socket.getaddrinfo
+            answers = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 80))]
+
+            def fake_dns(host: str, port: Any, *args: Any, **kwargs: Any) -> Any:
+                if host == "public.example":
+                    return answers
+                return real_getaddrinfo(host, port, *args, **kwargs)
+
+            def redirect_connect(address: Any, timeout: Any = None, source_address: Any = None) -> Any:
+                return real_connect(("127.0.0.1", server.server_address[1]), timeout, source_address)
+
+            with mock.patch("socket.getaddrinfo", side_effect=fake_dns), \
+                    mock.patch("socket.create_connection", side_effect=redirect_connect), \
+                    mock.patch.dict(os.environ, {"HTTP_PROXY": "http://127.0.0.1:9", "http_proxy": "http://127.0.0.1:9"}):
+                with self.assertRaises(ValueError):
+                    _fetch_source("http://public.example/start")
+            self.assertEqual(hits, ["/start"])
+        finally:
+            server.shutdown()
+            t.join(timeout=3)
+
+    def test_fetch_source_pins_public_ip_preserves_host_and_ignores_proxy(self) -> None:
+        import http.server
+        import os
+        import threading
+        from unittest import mock
+
+        from gateway.routes.handlers import _fetch_source
+
+        seen: list[tuple[str, str | None]] = []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args: Any) -> None:
+                return
+
+            def do_GET(self) -> None:
+                seen.append((self.path, self.headers.get("Host")))
+                body = "公网源内容 OK".encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        t = threading.Thread(target=server.serve_forever, daemon=True)
+        t.start()
+        self.addCleanup(server.server_close)
+        try:
+            real_connect = socket.create_connection
+            real_getaddrinfo = socket.getaddrinfo
+            pinned: list[Any] = []
+            answers = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 80))]
+
+            def fake_dns(host: str, port: Any, *args: Any, **kwargs: Any) -> Any:
+                if host == "public.example":
+                    return answers
+                return real_getaddrinfo(host, port, *args, **kwargs)
+
+            def redirect_connect(address: Any, timeout: Any = None, source_address: Any = None) -> Any:
+                pinned.append(address)
+                return real_connect(("127.0.0.1", server.server_address[1]), timeout, source_address)
+
+            with mock.patch("socket.getaddrinfo", side_effect=fake_dns), \
+                    mock.patch("socket.create_connection", side_effect=redirect_connect), \
+                    mock.patch.dict(os.environ, {"HTTP_PROXY": "http://127.0.0.1:9", "http_proxy": "http://127.0.0.1:9"}):
+                text = _fetch_source("http://public.example/news")
+            self.assertEqual(text, "公网源内容 OK")
+            self.assertEqual(seen, [("/news", "public.example")])  # 原始 Host 保留
+            self.assertEqual([host for host, _port in pinned], ["93.184.216.34"])  # pin 已校验 IP，绕过代理
+        finally:
+            server.shutdown()
+            t.join(timeout=3)
+
+    def test_pinned_https_connection_preserves_sni(self) -> None:
+        import http.client
+        import ssl
+        from unittest import mock
+
+        from gateway.routes.handlers import _pinned_connection_class
+
+        conn = _pinned_connection_class(http.client.HTTPSConnection, "93.184.216.34")("public.example", timeout=5)
+        sock = mock.MagicMock()
+        with mock.patch("socket.create_connection", return_value=sock) as connect, \
+                mock.patch.object(ssl.SSLContext, "wrap_socket", return_value=sock) as wrap:
+            conn.connect()
+        connect.assert_called_once_with(("93.184.216.34", 443), 5, None)
+        self.assertEqual(wrap.call_args.kwargs["server_hostname"], "public.example")
+
+    def test_run_job_rejects_unsafe_output_dir_and_bad_job_id(self) -> None:
+        # 🟠 #272：outputDir 收敛至按 uid 固定根、拒符号链接，jobId 限安全字符集
+        from gateway.routes.handlers import _job_output_root, run_job
 
         store, data = self._make_store()
         now = ts("2026-12-31T09:00:00")
-        # 拒绝：数据目录本身、其上层（含临时根）、裸 ~ 主目录
-        for i, bad in enumerate((str(data), str(data.parent), "~")):
-            store.insert_job("u1", f"job-guard-{i}", {"title": "越界简报", "outputDir": bad, "cron": "0 9 * * *"})
-            job = store.get_job("u1", f"job-guard-{i}")
+        root = _job_output_root(data, "u1")
+        assert root is not None
+        root.mkdir(parents=True, exist_ok=True)
+        outside = data.parent / "outside-secret"
+        outside.mkdir(exist_ok=True)
+        link = root / "escape-link"
+        bad_cases = [
+            str(data), str(data.parent), str(outside), "~", "~/docs",
+            str(root.parent), "../outside", str(link), str(root / ".." / ".."),
+            str(_job_output_root(data, "u2")),  # 跨 uid 根拒绝
+        ]
+        # Windows 普通用户无创建符号链接权限：用 Path.is_symlink 替身精确触发软链分支
+        from unittest import mock
+
+        with mock.patch.object(Path, "is_symlink", autospec=True, side_effect=lambda p: p == link):
+            for i, bad in enumerate(bad_cases):
+                store.insert_job("u1", f"job-guard-{i}", {"title": "越界简报", "outputDir": bad, "cron": "0 9 * * *"})
+                job = store.get_job("u1", f"job-guard-{i}")
+                assert job is not None
+                outcome, run = run_job(store, "u1", job, run_date="2026-12-31", now=now, fetcher=lambda url: "")
+                self.assertEqual(outcome, "failed", bad)
+                self.assertEqual(run["errorCode"], "OUTPUT_DIR_INVALID", bad)
+                self.assertIsNone(run["outputPath"], bad)
+        self.assertEqual(list(outside.iterdir()), [])  # 未向允许根外写任何文件
+
+        # 合法：空值回落到按 uid 固定根，或根内子目录
+        for i, ok_dir in enumerate(("", str(root), str(root / "briefs"))):
+            store.insert_job("u1", f"job-ok-{i}", {"title": "正常简报", "outputDir": ok_dir, "cron": "0 9 * * *"})
+            job = store.get_job("u1", f"job-ok-{i}")
             assert job is not None
-            outcome, run = run_job(store, "u1", job, run_date="2026-12-31", now=now, fetcher=lambda url: "")
-            self.assertEqual(outcome, "failed", bad)
-            self.assertEqual(run["errorCode"], "OUTPUT_DIR_INVALID", bad)
-            self.assertIsNone(run["outputPath"], bad)
-        # 合法目录仍可正常产出
-        ok_dir = data.parent / "out-ok"
-        store.insert_job("u1", "job-ok", {"title": "正常简报", "outputDir": str(ok_dir), "cron": "0 9 * * *"})
-        job = store.get_job("u1", "job-ok")
+            outcome, run = run_job(store, "u1", job, run_date="2026-12-31", now=now, fetcher=lambda url: "内容")
+            self.assertEqual(outcome, "ok", ok_dir)
+            target = Path(run["outputPath"])
+            self.assertIn(root, target.parents)
+            self.assertTrue(target.exists())
+
+        # jobId 白名单：存储层与运行层均拒绝路径穿越字符
+        for bad_id in ("../evil", "a/b", "a\\b", "a.b", ""):
+            with self.assertRaises(ValueError, msg=bad_id):
+                store.insert_job("u1", bad_id, {"title": "坏 ID", "cron": "0 9 * * *"})
+        # 兼容旧库里已存在的非法 jobId：run_job 仍需在写盘前拒绝
+        from gateway.db import now_ms
+
+        with store.transaction() as conn:
+            conn.execute(
+                "INSERT INTO gw_jobs (job_id, uid, title, created_ts, updated_ts) VALUES (?, ?, ?, ?, ?)",
+                ("job-path/escape", "u1", "坏 ID", now_ms(), now_ms()),
+            )
+        job = store.get_job("u1", "job-path/escape")
         assert job is not None
-        outcome, run = run_job(store, "u1", job, run_date="2026-12-31", now=now, fetcher=lambda url: "内容")
-        self.assertEqual(outcome, "ok")
-        self.assertTrue(Path(run["outputPath"]).exists())
+        outcome, run = run_job(store, "u1", job, run_date="2026-12-31", now=now, fetcher=lambda url: "")
+        self.assertEqual(outcome, "failed")
+        self.assertEqual(run["errorCode"], "INVALID_JOB_ID")
 
     def test_stale_running_self_heals(self) -> None:
         # 🟠 #272：进程在 begin 与 finish 之间崩溃遗留 running 行，(job, run_date)
@@ -491,6 +724,42 @@ class JobGuardrailsTest(unittest.TestCase):
             row = conn.execute("SELECT status, error_code FROM gw_job_runs WHERE run_id = 'run-old'").fetchone()
         self.assertEqual(row["status"], "failed")
         self.assertEqual(row["error_code"], "STALE_RUNNING_TIMEOUT")
+
+    def test_begin_job_run_concurrent_immediate_and_unique_index(self) -> None:
+        # 🟠 #272：BEGIN IMMEDIATE + 部分唯一索引消除 SELECT-then-INSERT 竞态
+        import threading
+
+        from gateway.db import now_ms
+
+        store, _data = self._make_store()
+        with store.transaction() as conn:
+            idx = conn.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'uq_gw_job_runs_running'"
+            ).fetchone()
+        self.assertIsNotNone(idx)
+        barrier = threading.Barrier(6)
+        outcomes: list[str] = []
+        errors: list[BaseException] = []
+
+        def contend(i: int) -> None:
+            try:
+                barrier.wait(timeout=5)
+                outcomes.append(store.begin_job_run("u1", "job-race", "2026-12-31", f"run-{i}", now_ms()))
+            except BaseException as exc:  # noqa: BLE001 - 收集线程异常
+                errors.append(exc)
+
+        threads = [threading.Thread(target=contend, args=(i,)) for i in range(6)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=20)
+            self.assertFalse(t.is_alive())
+        self.assertEqual(errors, [])
+        self.assertEqual(outcomes.count("created"), 1)
+        self.assertEqual(outcomes.count("conflict"), 5)
+        with store.transaction() as conn:
+            running = conn.execute("SELECT COUNT(*) FROM gw_job_runs WHERE status = 'running'").fetchone()[0]
+        self.assertEqual(running, 1)
 
 
 if __name__ == "__main__":

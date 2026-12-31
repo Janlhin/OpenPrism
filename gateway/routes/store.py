@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import threading
 from contextlib import contextmanager
@@ -21,6 +22,8 @@ _INIT_LOCK = threading.Lock()
 # #272 审查修复：running 行超过该阈值仍未收尾即判 stale（进程在 begin 与 finish 之间
 # 崩溃的遗留行）。调度 tick 30s、单源抓取超时 10s，正常运行远小于 30 分钟。
 STALE_RUNNING_MS = 30 * 60 * 1000
+# PR #272 评审发现：jobId 直接参与目录名与 SQL 键，必须限定为安全字符集。
+_SAFE_JOB_ID = re.compile(r"[A-Za-z0-9_-]+")
 
 _EXTENSION_SCHEMA = """
 CREATE TABLE IF NOT EXISTS gw_model_providers (
@@ -147,6 +150,29 @@ CREATE TABLE IF NOT EXISTS gw_job_runs (
     notes TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_gw_job_runs_uid ON gw_job_runs(uid, job_id, run_date);
+-- PR #272 评审发现：同 (uid, job_id, run_date) 只允许一条 running 行，由唯一索引
+-- 兜底并发抢占，避免 DEFERRED 事务下 SELECT-then-INSERT 的 TOCTOU。
+CREATE UNIQUE INDEX IF NOT EXISTS uq_gw_job_runs_running
+ON gw_job_runs(uid, job_id, run_date) WHERE status = 'running';
+"""
+
+_RUNNING_UNIQUE_INDEX = (
+    "CREATE UNIQUE INDEX IF NOT EXISTS uq_gw_job_runs_running "
+    "ON gw_job_runs(uid, job_id, run_date) WHERE status = 'running'"
+)
+
+# 清理旧库可能残留的同键重复 running 行，保证唯一索引可幂等建立。
+_RESOLVE_DUP_RUNNING_SQL = """
+UPDATE gw_job_runs
+SET status = 'failed', error_code = 'STALE_RUNNING_TIMEOUT',
+    finished_ts = ?, notes = '同键重复 running 行，迁移时判定为遗留并转 failed'
+WHERE status = 'running' AND run_id IN (
+    SELECT run_id FROM (
+        SELECT run_id, ROW_NUMBER() OVER (
+            PARTITION BY uid, job_id, run_date ORDER BY started_ts DESC, rowid DESC
+        ) AS rn FROM gw_job_runs WHERE status = 'running'
+    ) WHERE rn > 1
+)
 """
 
 
@@ -154,11 +180,14 @@ def ensure_schema(db: GatewayDB | Path | str) -> None:
     gateway = db if isinstance(db, GatewayDB) else GatewayDB(db)
     marker = str(gateway.path.resolve())
     with _INIT_LOCK:
-        if marker in _INITIALIZED:
-            return
-        with gateway.transaction() as conn:
-            conn.executescript(_EXTENSION_SCHEMA)
-        _INITIALIZED.add(marker)
+        if marker not in _INITIALIZED:
+            with gateway.transaction() as conn:
+                conn.executescript(_EXTENSION_SCHEMA)
+            _INITIALIZED.add(marker)
+        # 幂等补建唯一索引（覆盖在索引引入前已初始化的旧库）
+        with gateway.write_transaction() as conn:
+            conn.execute(_RESOLVE_DUP_RUNNING_SQL, (now_ms(),))
+            conn.execute(_RUNNING_UNIQUE_INDEX)
 
 
 def dumps(value: Any) -> str:
@@ -184,6 +213,12 @@ class RouteStore:
     @contextmanager
     def transaction(self) -> Iterator[sqlite3.Connection]:
         with self.db.transaction() as conn:
+            yield conn
+
+    @contextmanager
+    def write_transaction(self) -> Iterator[sqlite3.Connection]:
+        """先拿写锁的事务，供「先判后写」路径使用。"""
+        with self.db.write_transaction() as conn:
             yield conn
 
     # ── 通用设置 ────────────────────────────────────────────
@@ -720,6 +755,8 @@ class RouteStore:
 
     # ── 定时简报（jobs 自管域） ──────────────────────────────
     def insert_job(self, uid: str, job_id: str, record: dict[str, Any]) -> dict[str, Any]:
+        if not _SAFE_JOB_ID.fullmatch(job_id):
+            raise ValueError("jobId 仅允许字母、数字、下划线与连字符")
         ts = now_ms()
         with self.transaction() as conn:
             conn.execute(
@@ -813,6 +850,8 @@ class RouteStore:
         }
 
     def insert_job_source(self, uid: str, job_id: str, url: str, *, enabled: bool = True) -> None:
+        if not _SAFE_JOB_ID.fullmatch(job_id):
+            raise ValueError("jobId 仅允许字母、数字、下划线与连字符")
         with self.transaction() as conn:
             conn.execute(
                 "INSERT INTO gw_job_sources (uid, job_id, url, enabled) VALUES (?, ?, ?, ?)",
@@ -835,7 +874,10 @@ class RouteStore:
         stale 处理——转 failed 留痕并放行新 run，避免该 (job, run_date) 永久
         conflict、调度器每 30s tick 无限重试。
         """
-        with self.transaction() as conn:
+        # PR #272 评审发现：DEFERRED 事务下 SELECT-then-INSERT 并发会升级写锁失败
+        # （SQLITE_BUSY/500）或重复执行；改 BEGIN IMMEDIATE 串行化，并由部分唯一
+        # 索引 uq_gw_job_runs_running 兜底冲突。
+        with self.write_transaction() as conn:
             existing = conn.execute(
                 "SELECT run_id, status, started_ts FROM gw_job_runs WHERE uid = ? AND job_id = ? AND run_date = ? ORDER BY started_ts DESC LIMIT 1",
                 (uid, job_id, run_date),
@@ -848,15 +890,18 @@ class RouteStore:
                     "finished_ts = ?, notes = ? WHERE run_id = ? AND uid = ?",
                     (
                         now_ms(),
-                        "running 行超时未收尾，判定为进程中断遗留，自动转 failed（#272 审查）",
+                        "running 行超时未收尾，判定为进程中断遗留，自动转 failed（PR #272 评审发现）",
                         existing["run_id"], uid,
                     ),
                 )
-            conn.execute(
-                """INSERT INTO gw_job_runs (run_id, uid, job_id, run_date, started_ts, status)
-                   VALUES (?, ?, ?, ?, ?, 'running')""",
-                (run_id, uid, job_id, run_date, started_ts),
-            )
+            try:
+                conn.execute(
+                    """INSERT INTO gw_job_runs (run_id, uid, job_id, run_date, started_ts, status)
+                       VALUES (?, ?, ?, ?, ?, 'running')""",
+                    (run_id, uid, job_id, run_date, started_ts),
+                )
+            except sqlite3.IntegrityError:
+                return "conflict"
         return "created"
 
     def finish_job_run(self, uid: str, run_id: str, patch: dict[str, Any]) -> dict[str, Any] | None:
