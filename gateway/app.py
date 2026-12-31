@@ -1,0 +1,439 @@
+"""网关 HTTP 服务（缝 A）：标准库 http.server 独立进程，与前端现有 API 对齐。
+
+网关不自己算日期与时间：所有带时间/提醒的创建与确认都经缝 B 交给 RTC 核。
+"""
+
+from __future__ import annotations
+
+import json
+import mimetypes
+import sys
+import uuid
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any, Mapping
+from urllib.parse import parse_qs, unquote, urlsplit
+
+from . import auth, i18n
+from .config import GatewayConfig
+from .db import GatewayDB, now_ms
+from .rtc_client import RtcClient, RtcCommand, RtcContractError
+from .tools import ToolRegistry
+
+BODY_LIMIT = 1024 * 1024
+SUPPORTED_SCOPES = frozenset({"day", "week", "month", "year", "ndays", "deadline"})
+
+
+class ApiError(Exception):
+    def __init__(self, status: int, message: str, code: str | None = None) -> None:
+        super().__init__(message)
+        self.status = status
+        self.message = message
+        self.code = code
+
+
+class GatewayApp:
+    def __init__(self, config: GatewayConfig) -> None:
+        self.config = config
+        self.config.data_dir.mkdir(parents=True, exist_ok=True)
+        self.config.rtc_root.mkdir(parents=True, exist_ok=True)
+        self.db = GatewayDB(config.db_path)
+        self.rtc = RtcClient(
+            config.rtc_http_url,
+            contract_version=config.contract_version,
+            timeout=config.rtc_timeout_seconds,
+            data_dir=config.data_dir,
+        )
+        self.sessions = auth.SessionStore(self.db, config.session_ttl_seconds)
+        self.tools = ToolRegistry(self.rtc)
+
+    def make_server(self) -> ThreadingHTTPServer:
+        app = self
+
+        class Handler(GatewayHandler):
+            gateway = app
+
+        server = ThreadingHTTPServer((self.config.host, self.config.port), Handler)
+        server.daemon_threads = True
+        return server
+
+    # ── 缝 B 异常归一 ───────────────────────────────────────
+    @staticmethod
+    def rtc_error(exc: RtcContractError) -> ApiError:
+        return ApiError(502, i18n.render_error(exc.code, exc.message), exc.code)
+
+    # ── 路由实现 ─────────────────────────────────────────────
+    def health(self, query: Mapping[str, list[str]]) -> dict[str, Any]:
+        result: dict[str, Any] = {
+            "ok": True,
+            "service": "op-gateway",
+            "contractVersion": self.config.contract_version,
+            "dataDir": str(self.config.data_dir),
+            "rtc": {"url": self.config.rtc_http_url, "reachable": False},
+        }
+        if query.get("checkRtc", [""])[0] in ("1", "true", "yes"):
+            try:
+                resp = self.rtc.call(self.config.rtc_root, RtcCommand.STATUS, {}, idempotency_key=None)
+                result["rtc"] = {
+                    "url": self.config.rtc_http_url,
+                    "reachable": True,
+                    "contractVersion": resp.contract_version,
+                    "tzdbVersion": resp.tzdb_version,
+                }
+            except RtcContractError as exc:
+                result["rtc"]["error"] = exc.code
+        return result
+
+    def today(self, uid: str, query: Mapping[str, list[str]]) -> dict[str, Any]:
+        raw_tz = query.get("tz", ["0"])[0]
+        try:
+            tz = int(raw_tz)
+        except ValueError as exc:
+            raise ApiError(400, "tz 需为整数分钟", "INVALID_TZ") from exc
+        if abs(tz) > 840:
+            raise ApiError(400, "tz 需为不超过 ±840 的整数（分钟）", "INVALID_TZ")
+        try:
+            # 日期由 RTC 权威给出；网关不自己算日期时间。
+            resp = self.rtc.call_for_uid(uid, RtcCommand.STATUS, {"tz": tz})
+        except RtcContractError as exc:
+            raise self.rtc_error(exc) from exc
+        date = str(resp.params.get("date") or "")
+        plans = [
+            {
+                "planId": p["planId"],
+                "title": p["title"],
+                "scope": p["scope"],
+                "due": p["due"],
+                "done": p["done"],
+                "checkinTs": p["checkinTs"],
+                "status": p["status"],
+                "details": p["details"],
+            }
+            for p in self.db.list_plans(uid)
+        ]
+        flows: list[dict[str, Any]] = []
+        totals: dict[str, dict[str, Any]] = {}
+        for entry in self.db.list_ledger(uid):
+            if entry["voided"] or entry["kind"] != "event":
+                continue
+            payload = entry["payload"]
+            category = str(payload.get("category") or "")
+            if not category:
+                continue
+            flows.append(
+                {
+                    "seq": entry["seq"],
+                    "time": entry["ts"],
+                    "category": category,
+                    **({"note": payload["note"]} if payload.get("note") is not None else {}),
+                    **({"value": payload["value"]} if payload.get("value") is not None else {}),
+                    **({"unit": payload["unit"]} if payload.get("unit") is not None else {}),
+                }
+            )
+            bucket = totals.setdefault(category, {"category": category, "total": 0, "count": 0})
+            bucket["count"] += 1
+            if isinstance(payload.get("value"), (int, float)) and not isinstance(payload["value"], bool):
+                bucket["total"] += payload["value"]
+        flows.reverse()
+        return {
+            "date": date,
+            "flows": flows,
+            "plans": plans,
+            "totalByCategory": list(totals.values()),
+            "streakDays": 0,
+            "checkinStreakDays": 0,
+            "top3": [],
+            "plansSource": "projection",
+            "rtc": {"code": resp.code, "rev": resp.rev, "seq": resp.seq},
+        }
+
+    def create_plan(self, uid: str, body: Mapping[str, Any]) -> dict[str, Any]:
+        title = str(body.get("title") or "").strip()
+        if not title:
+            raise ApiError(400, "title 必填", "INVALID_ARGUMENT")
+        scope = body.get("scope", "day")
+        if scope not in SUPPORTED_SCOPES:
+            raise ApiError(400, f"scope 必须是 {' | '.join(sorted(SUPPORTED_SCOPES))}", "INVALID_ARGUMENT")
+        if scope == "deadline":
+            due = body.get("due")
+            if not isinstance(due, str) or len(due) != 10 or not due[4:5] == "-" or not due[7:8] == "-":
+                raise ApiError(400, "scope=deadline 需要 due（YYYY-MM-DD）", "INVALID_ARGUMENT")
+        if scope == "ndays" and (not isinstance(body.get("ndays"), int) or body["ndays"] < 1):
+            raise ApiError(400, "scope=ndays 需要 ndays ≥ 1", "INVALID_ARGUMENT")
+        params = {k: v for k, v in body.items() if v is not None}
+        params["title"] = title
+        params["scope"] = scope
+        key = uuid.uuid4().hex
+        try:
+            # 创建入口收口：带时间/提醒的计划一律经缝 B create，网关不自行算日期时间。
+            resp = self.rtc.call_for_uid(uid, RtcCommand.CREATE, params, idempotency_key=key)
+        except RtcContractError as exc:
+            raise self.rtc_error(exc) from exc
+        plan_id = str(resp.params.get("planId") or resp.params.get("uid") or key)
+        self.db.upsert_plan(
+            uid,
+            plan_id,
+            {
+                "title": title,
+                "scope": scope,
+                "due": body.get("due"),
+                "details": body.get("details"),
+                "meta": {
+                    "idempotencyKey": key,
+                    "rtcRev": resp.rev,
+                    "rtcSeq": resp.seq,
+                    "weekdays": body.get("weekdays"),
+                    "ndays": body.get("ndays"),
+                    "timesPerPeriod": body.get("timesPerPeriod"),
+                },
+            },
+        )
+        self.db.append_ledger(uid, "plan", {"planId": plan_id, "title": title, "scope": scope})
+        return {"planId": plan_id, "ts": now_ms(), "code": resp.code, "rev": resp.rev}
+
+    def update_plan(self, uid: str, plan_id: str, body: Mapping[str, Any]) -> dict[str, Any]:
+        existing = self.db.get_plan(uid, plan_id)
+        if existing is None:
+            raise ApiError(404, "planId 不存在", "NOT_FOUND")
+        allowed = {"title", "scope", "due", "ndays", "details", "weekdays"}
+        patch = {k: v for k, v in body.items() if k in allowed and v is not None}
+        key = uuid.uuid4().hex
+        rtc_params = {"planId": plan_id, **patch}
+        try:
+            resp = self.rtc.call_for_uid(uid, RtcCommand.EDIT, rtc_params, idempotency_key=key)
+        except RtcContractError as exc:
+            if exc.code not in ("UNKNOWN_COMMAND", "UNKNOWN_CMD", "COMMAND_NOT_FOUND"):
+                raise self.rtc_error(exc) from exc
+            if any(k in patch for k in ("due", "ndays", "scope")):
+                raise self.rtc_error(exc) from exc
+            resp = None
+        fields = dict(patch)
+        if resp is not None:
+            fields["meta"] = {**existing.get("meta", {}), "editKey": key, "rtcRev": resp.rev}
+        self.db.upsert_plan(uid, plan_id, fields)
+        self.db.append_ledger(uid, "plan_update", {"planId": plan_id, "patch": patch})
+        title = str(fields.get("title", existing["title"]))
+        return {"ok": True, "planId": plan_id, "title": title}
+
+    def checkin(self, uid: str, body: Mapping[str, Any]) -> dict[str, Any]:
+        plan_id = str(body.get("planId") or "").strip()
+        if not plan_id:
+            raise ApiError(400, "planId 必填", "INVALID_ARGUMENT")
+        plan = self.db.get_plan(uid, plan_id)
+        if plan is None:
+            raise ApiError(404, "planId 不存在", "NOT_FOUND")
+        done = bool(body.get("done", True))
+        payload: dict[str, Any] = {"planId": plan_id, "done": done}
+        resp = None
+        if done:
+            rtc_params: dict[str, Any] = {"planId": plan_id, "done": True}
+            if body.get("date") is not None:
+                rtc_params["date"] = body["date"]
+            key = uuid.uuid4().hex
+            try:
+                resp = self.rtc.call_for_uid(uid, RtcCommand.ACK, rtc_params, idempotency_key=key)
+            except RtcContractError as exc:
+                raise self.rtc_error(exc) from exc
+            payload["rtcCode"] = resp.code
+            payload["rtcRev"] = resp.rev
+        else:
+            if body.get("voidSeq") is not None:
+                self.db.void_ledger(uid, int(body["voidSeq"]))
+        self.db.upsert_plan(uid, plan_id, {"done": done})
+        entry = self.db.append_ledger(uid, "checkin", payload)
+        result: dict[str, Any] = {"ok": True, "seq": entry["seq"], "ts": entry["ts"]}
+        if resp is not None:
+            result["code"] = resp.code
+            result["params"] = resp.params
+        return result
+
+    def rtc_overview(self, uid: str) -> dict[str, Any]:
+        try:
+            return self.rtc.overview(uid).raw
+        except RtcContractError as exc:
+            raise self.rtc_error(exc) from exc
+
+
+class GatewayHandler(BaseHTTPRequestHandler):
+    gateway: GatewayApp
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, fmt: str, *args: Any) -> None:
+        sys.stderr.write("[gateway] " + (fmt % args) + "\n")
+
+    def do_GET(self) -> None:
+        self._dispatch("GET")
+
+    def do_POST(self) -> None:
+        self._dispatch("POST")
+
+    def do_PUT(self) -> None:
+        self._dispatch("PUT")
+
+    def do_DELETE(self) -> None:
+        self._dispatch("DELETE")
+
+    def do_PATCH(self) -> None:
+        self._dispatch("PATCH")
+
+    def _send_json(self, status: int, payload: Any, set_cookie: str | None = None) -> None:
+        raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        headers = {
+            "Content-Type": "application/json; charset=utf-8",
+            "Content-Length": str(len(raw)),
+            "Cache-Control": "no-store",
+        }
+        if set_cookie:
+            headers["Set-Cookie"] = set_cookie
+        self.send_response(status)
+        for k, v in headers.items():
+            self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def _read_json(self) -> dict[str, Any]:
+        length = int(self.headers.get("Content-Length") or 0)
+        if length > BODY_LIMIT:
+            raise ApiError(413, "请求体过大", "BODY_TOO_LARGE")
+        raw = self.rfile.read(length) if length > 0 else b""
+        if not raw:
+            return {}
+        try:
+            parsed = json.loads(raw.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError) as exc:
+            raise ApiError(400, "请求体不是合法 JSON", "INVALID_JSON") from exc
+        if not isinstance(parsed, dict):
+            raise ApiError(400, "请求体必须是 JSON 对象", "INVALID_JSON")
+        return parsed
+
+    def _locale(self, query: Mapping[str, list[str]]) -> str:
+        lang = query.get("lang", [None])[0]
+        if lang:
+            return lang
+        accept = self.headers.get("Accept-Language", "")
+        return "en" if accept.lower().startswith("en") else i18n.DEFAULT_LOCALE
+
+    def _dispatch(self, method: str) -> None:
+        split = urlsplit(self.path)
+        path = unquote(split.path).rstrip("/") or "/"
+        query = parse_qs(split.query, keep_blank_values=True)
+        try:
+            if method in ("POST", "PUT", "DELETE", "PATCH") and path.startswith("/api"):
+                if not auth.same_origin_ok(self.headers):
+                    raise ApiError(403, "cross-origin request rejected", "CROSS_ORIGIN")
+            if not path.startswith("/api"):
+                self._serve_static(method, path)
+                return
+            result = self._route(method, path, query)
+            if isinstance(result, tuple):
+                status, body, cookie = result
+            else:
+                status, body, cookie = 200, result, None
+            self._send_json(status, body, cookie)
+        except auth.AuthError as exc:
+            self._send_json(exc.status, {"error": exc.message, "code": exc.code})
+        except ApiError as exc:
+            self._send_json(exc.status, {"error": exc.message, "code": exc.code})
+        except Exception as exc:  # noqa: BLE001 - 兜底不泄漏栈
+            sys.stderr.write(f"[gateway] unhandled error: {exc!r}\n")
+            self._send_json(500, {"error": "internal server error", "code": "INTERNAL_ERROR"})
+
+    def _route(
+        self, method: str, path: str, query: Mapping[str, list[str]]
+    ) -> tuple[int, Any, str | None] | Any:
+        app = self.gateway
+
+        # ── 免鉴权 ───────────────────────────────────────────
+        if method == "GET" and path == "/api/health":
+            return app.health(query)
+        if method == "POST" and path == "/api/auth/register":
+            body = self._read_json()
+            uid, username = auth.register_user(app.db, str(body.get("username") or ""), str(body.get("password") or ""))
+            app.rtc.workspace(uid)  # 一用户一 workspace，注册即建立
+            token = app.sessions.issue(uid)
+            return 200, {"uid": uid, "username": username}, auth.session_cookie(token, app.config.session_ttl_seconds)
+        if method == "POST" and path == "/api/auth/login":
+            body = self._read_json()
+            uid, username = auth.authenticate(app.db, str(body.get("username") or ""), str(body.get("password") or ""))
+            app.rtc.workspace(uid)
+            token = app.sessions.issue(uid)
+            return 200, {"uid": uid, "username": username}, auth.session_cookie(token, app.config.session_ttl_seconds)
+        if method == "POST" and path == "/api/auth/logout":
+            app.sessions.revoke(auth.cookie_token(self.headers))
+            return 200, {"ok": True}, auth.clear_cookie()
+
+        # ── 登录门：cookie 同源鉴权 ───────────────────────────
+        uid = app.sessions.verify(auth.cookie_token(self.headers))
+        if uid is None or app.db.get_user_by_uid(uid) is None:
+            raise auth.AuthError("unauthorized", 401, "UNAUTHORIZED")
+
+        if method == "GET" and path == "/api/auth/me":
+            return auth.user_me(app.db, uid)
+        if method == "PUT" and path == "/api/auth/profile":
+            return auth.update_profile(app.db, uid, self._read_json())
+
+        if method == "GET" and path == "/api/today":
+            return app.today(uid, query)
+
+        if method == "POST" and path == "/api/checkin":
+            return app.checkin(uid, self._read_json())
+
+        if method == "POST" and path == "/api/plans":
+            return app.create_plan(uid, self._read_json())
+        if path.startswith("/api/plans/"):
+            plan_id = unquote(path[len("/api/plans/"):])
+            if "/" not in plan_id and method == "PUT":
+                return app.update_plan(uid, plan_id, self._read_json())
+
+        if method == "GET" and path == "/api/rtc/overview":
+            return app.rtc_overview(uid)
+        if method == "GET" and path == "/api/tools":
+            return {"tools": app.tools.schemas()}
+        if path.startswith("/api/tools/") and method == "POST":
+            name = unquote(path[len("/api/tools/"):])
+            if "/" not in name:
+                return app.tools.call(name, self._read_json(), uid=uid, locale=self._locale(query))
+
+        # 基础清单 / 对话入口（与 gateway.db 表对齐）
+        if method == "GET" and path == "/api/plan-containers":
+            return app.db.list_containers(uid)
+        if method == "POST" and path == "/api/plan-containers":
+            body = self._read_json()
+            name = str(body.get("name") or "").strip()
+            if not name:
+                raise ApiError(400, "name 必填", "INVALID_ARGUMENT")
+            cid = uuid.uuid4().hex
+            app.db.insert_container(uid, cid, name)
+            return {"containerId": cid}
+        if method == "GET" and path == "/api/conversations":
+            return app.db.list_conversations(uid)
+        if method == "POST" and path == "/api/conversations":
+            body = self._read_json()
+            title = str(body.get("title") or "").strip()
+            return app.db.insert_conversation(uid, uuid.uuid4().hex, title)
+
+        raise ApiError(404, "not found", "NOT_FOUND")
+
+    def _serve_static(self, method: str, path: str) -> None:
+        static = self.gateway.config.static_dir
+        if method != "GET" or static is None or not static.is_dir():
+            raise ApiError(404, "not found", "NOT_FOUND")
+        rel = path.lstrip("/") or "index.html"
+        target = (static / rel).resolve()
+        try:
+            target.relative_to(static.resolve())
+        except ValueError as exc:
+            raise ApiError(403, "forbidden", "FORBIDDEN") from exc
+        if not target.is_file():
+            target = static / "index.html"  # SPA 回退
+        if not target.is_file():
+            raise ApiError(404, "not found", "NOT_FOUND")
+        content = target.read_bytes()
+        ctype = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
+        if ctype.startswith("text/") or ctype in ("application/javascript", "application/json"):
+            ctype += "; charset=utf-8"
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(content)))
+        self.end_headers()
+        self.wfile.write(content)

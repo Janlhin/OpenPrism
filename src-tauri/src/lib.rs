@@ -12,14 +12,15 @@ use url::Url;
 
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(60);
 const IDENTIFIER: &str = "com.janlhin.openprism.desktop";
+const DEFAULT_RTC_HTTP_URL: &str = "http://127.0.0.1:8788";
 
-/// 服务进程句柄：应用退出时由 Drop 终止 Node 子进程。
+/// 服务进程句柄：只管理本壳启动的 Python 网关子进程，退出时终止并 wait 回收。
 struct ServerGuard {
   child: Mutex<Option<Child>>,
 }
 
-impl Drop for ServerGuard {
-  fn drop(&mut self) {
+impl ServerGuard {
+  fn stop(&self) {
     if let Ok(mut holder) = self.child.lock() {
       if let Some(child) = holder.as_mut() {
         let _ = child.kill();
@@ -27,6 +28,12 @@ impl Drop for ServerGuard {
       }
       *holder = None;
     }
+  }
+}
+
+impl Drop for ServerGuard {
+  fn drop(&mut self) {
+    self.stop();
   }
 }
 
@@ -62,8 +69,9 @@ fn log_line(log: &Option<File>, line: &str) {
   }
 }
 
+/// Python 网关入口存在即视为有效仓库根。
 fn is_app_root(path: &Path) -> bool {
-  path.join("src/app/main.ts").is_file() && path.join("package.json").is_file()
+  path.join("gateway/__main__.py").is_file() && path.join("package.json").is_file()
 }
 
 /// 源码定位顺序：环境变量 > 可执行文件同级 > 工作目录向上。
@@ -116,44 +124,77 @@ fn wait_until_ready(port: u16, deadline: Instant) -> bool {
   false
 }
 
+/// Python 解释器候选顺序：OPENPRISM_PYTHON 优先；Windows 优先 python，其余平台优先 python3。
+fn python_executables() -> Vec<String> {
+  if let Ok(exe) = std::env::var("OPENPRISM_PYTHON") {
+    let exe = exe.trim();
+    if !exe.is_empty() {
+      return vec![exe.to_string()];
+    }
+  }
+  #[cfg(windows)]
+  {
+    vec!["python".to_string(), "python3".to_string()]
+  }
+  #[cfg(not(windows))]
+  {
+    vec!["python3".to_string(), "python".to_string()]
+  }
+}
+
+/// 单进程启动 Python 网关：python -m gateway，不产生中间进程。
 fn spawn_local_server(
   root: &Path,
   data_dir: &Path,
   port: u16,
   log: &Option<File>,
 ) -> Result<Child, String> {
-  let node = std::env::var("OPENPRISM_NODE").unwrap_or_else(|_| "node".to_string());
-  let tsx_cli = root.join("node_modules/tsx/dist/cli.mjs");
-  if !tsx_cli.is_file() {
-    return Err("dependencies-not-installed".to_string());
+  if !root.join("gateway/__main__.py").is_file() {
+    return Err("gateway-missing".to_string());
   }
 
-  let mut command = Command::new(node);
-  command
-    .arg(tsx_cli)
-    .arg(root.join("src/app/main.ts"))
-    .current_dir(root)
-    .env("OP_PORT", port.to_string())
-    .env("OP_DATA", data_dir)
-    .env_remove("OP_DB")
-    .stdin(Stdio::null());
+  let rtc_url = std::env::var("RTC_HTTP_URL")
+    .ok()
+    .filter(|value| !value.trim().is_empty())
+    .unwrap_or_else(|| DEFAULT_RTC_HTTP_URL.to_string());
 
-  match log {
-    Some(file) => {
-      command.stdout(Stdio::from(
-        file.try_clone().map_err(|_| "log-clone-failed".to_string())?,
-      ));
-      command.stderr(Stdio::from(
-        file.try_clone().map_err(|_| "log-clone-failed".to_string())?,
-      ));
+  let mut last_error = String::new();
+  for python in python_executables() {
+    let mut command = Command::new(&python);
+    command
+      .arg("-m")
+      .arg("gateway")
+      .current_dir(root)
+      .env("OP_PORT", port.to_string())
+      .env("OP_DATA", data_dir)
+      .env("OP_STATIC_DIR", root.join("web/dist"))
+      .env("RTC_HTTP_URL", &rtc_url)
+      .env("PYTHONUNBUFFERED", "1")
+      .env_remove("OP_DB")
+      .stdin(Stdio::null());
+
+    match log {
+      Some(file) => {
+        let stdout = file.try_clone().map_err(|_| "log-clone-failed".to_string())?;
+        let stderr = file.try_clone().map_err(|_| "log-clone-failed".to_string())?;
+        command.stdout(Stdio::from(stdout)).stderr(Stdio::from(stderr));
+      }
+      None => {
+        command.stdout(Stdio::null());
+        command.stderr(Stdio::null());
+      }
     }
-    None => {
-      command.stdout(Stdio::null());
-      command.stderr(Stdio::null());
+
+    match command.spawn() {
+      Ok(child) => {
+        log_line(log, &format!("[shell] gateway command: {python} -m gateway"));
+        return Ok(child);
+      }
+      Err(err) => last_error = format!("{python}: {err}"),
     }
   }
-
-  command.spawn().map_err(|_| "node-spawn-failed".to_string())
+  log_line(log, &format!("[shell] python spawn failed: {last_error}"));
+  Err("python-spawn-failed".to_string())
 }
 
 fn start_local_server(log: &Option<File>) -> Result<(Url, Child), String> {
@@ -170,10 +211,18 @@ fn start_local_server(log: &Option<File>) -> Result<(Url, Child), String> {
 
   if !wait_until_ready(port, Instant::now() + STARTUP_TIMEOUT) {
     let _ = child.kill();
+    let _ = child.wait();
     return Err("server-timeout".to_string());
   }
 
-  let url = Url::parse(&format!("http://127.0.0.1:{port}/")).map_err(|_| "bad-local-url".to_string())?;
+  let url = match Url::parse(&format!("http://127.0.0.1:{port}/")) {
+    Ok(url) => url,
+    Err(_) => {
+      let _ = child.kill();
+      let _ = child.wait();
+      return Err("bad-local-url".to_string());
+    }
+  };
   log_line(&log, "[shell] server ready");
   Ok((url, child))
 }
