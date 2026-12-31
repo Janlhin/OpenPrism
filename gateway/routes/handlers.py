@@ -1113,12 +1113,47 @@ def run_task_round(store: RouteStore, uid: str, row: Mapping[str, Any], *, ts: i
 
 # ── 定时简报（jobs 自管域） ──────────────────────────────────
 def _fetch_source(url: str, *, timeout: float = 10.0) -> str:
-    """默认抓取器：GET 正文前 4KB 文本。失败抛异常由 runner 记 failureNotes。"""
+    """默认抓取器：GET 正文前 4KB 文本。失败抛异常由 runner 记 failureNotes。
+
+    SSRF 防御（#272 审查）：仅允许 http/https。urlopen 原生支持 file://，
+    无 scheme 白名单时任务源可读本地文件并把内容写进产出 md。
+    """
+    from urllib.parse import urlsplit
+
+    scheme = urlsplit(url).scheme.lower()
+    if scheme not in ("http", "https"):
+        raise ValueError(f"任务源仅允许 http/https，拒绝 scheme: {scheme or '(空)'}")
     import urllib.request
 
     req = urllib.request.Request(url, method="GET", headers={"Accept": "text/*, application/json", "User-Agent": "OpenPrismGateway/1.0"})
     with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310 - 源由用户配置
         return resp.read(4096).decode("utf-8", errors="replace")
+
+
+def _validate_output_dir(raw: str, *, data_dir: Any = None) -> str | None:
+    """产出目录校验（#272 审查：update_job 的 outputDir 无校验，认证用户可写任意目录）。
+
+    规则对齐 sync.py validate_repo_dir 的精神（拒盘根、拒裸 ~ 展开、拒网关数据目录）。
+    返回 None 表示合法；否则返回拒绝原因（落 failed 运行留痕的 notes）。
+    """
+    from pathlib import Path
+
+    if not raw or not raw.strip():
+        return None  # 空值走 tempfile 默认目录，保持历史行为
+    path = Path(raw).expanduser()
+    try:
+        resolved = path.resolve()
+    except OSError:
+        return "产出目录无法解析"
+    if resolved == Path.home().resolve():
+        return "产出目录不能是用户主目录本身"
+    if resolved.parent == resolved:  # 盘根（"/"、"C:\\"）
+        return "产出目录不能是盘根"
+    if data_dir is not None:
+        data_resolved = Path(data_dir).resolve()
+        if resolved == data_resolved or data_resolved in resolved.parents or resolved in data_resolved.parents:
+            return "产出目录不能位于网关数据目录内或其上层"
+    return None
 
 
 def run_job(
@@ -1132,8 +1167,9 @@ def run_job(
 ) -> tuple[str, dict[str, Any] | None]:
     """执行一次 job：抓取启用源（#113）→ 组稿 → 原子写产出（#109/#97）。
 
-    返回 ("conflict", None) 表示同 (job, runDate) 已有 running 行；否则返回
-    ("ok", run 视图)。产出只写 <outputDir>/<jobId>/ 内相对路径（#97 任务间隔离）。
+    返回 ("conflict", None) 表示同 (job, runDate) 已有 running 行；("failed", run) 表示
+    产出目录越界（已记 failed 留痕）；否则返回 ("ok", run 视图)。
+    产出只写 <outputDir>/<jobId>/ 内相对路径（#97 任务间隔离）。
     """
     import os
     import tempfile
@@ -1143,6 +1179,23 @@ def run_job(
     outcome = store.begin_job_run(uid, job["jobId"], run_date, run_id, now)
     if outcome == "conflict":
         return "conflict", None
+
+    # #272 审查修复：outputDir 越界（盘根 / 裸 ~ / 数据目录）在写入与抓取前拒绝
+    db = getattr(store, "db", None)
+    data_dir = getattr(db, "path", None)
+    data_dir = Path(data_dir).parent if data_dir is not None else None
+    reject_reason = _validate_output_dir(str(job.get("outputDir") or ""), data_dir=data_dir)
+    if reject_reason:
+        run = store.finish_job_run(
+            uid, run_id,
+            {
+                "status": "failed",
+                "errorCode": "OUTPUT_DIR_INVALID",
+                "notes": reject_reason,
+                "finishedTs": now,
+            },
+        )
+        return "failed", run
 
     sources = store.list_job_sources(uid, job["jobId"], enabled_only=True)
     fetch = fetcher if fetcher is not None else _fetch_source
@@ -1237,6 +1290,9 @@ def post_job_run(ctx: Context) -> tuple[int, dict[str, Any]]:
     outcome, run = run_job(ctx.store, ctx.uid, row, run_date=run_date, now=now)
     if outcome == "conflict":
         raise RouteError(409, "该任务同日已有一次运行进行中，请稍后再试", "RUN_CONFLICT")
+    if outcome == "failed":
+        # #272 审查修复：outputDir 越界已在运行留痕（status=failed），路由层回 400
+        raise RouteError(400, "产出目录不合法（不能是盘根、用户主目录或网关数据目录），请修改 outputDir", "OUTPUT_DIR_INVALID")
     return 200, run  # type: ignore[return-value]
 
 

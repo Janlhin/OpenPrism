@@ -18,6 +18,10 @@ from ..db import GatewayDB, now_ms
 _INITIALIZED: set[str] = set()
 _INIT_LOCK = threading.Lock()
 
+# #272 审查修复：running 行超过该阈值仍未收尾即判 stale（进程在 begin 与 finish 之间
+# 崩溃的遗留行）。调度 tick 30s、单源抓取超时 10s，正常运行远小于 30 分钟。
+STALE_RUNNING_MS = 30 * 60 * 1000
+
 _EXTENSION_SCHEMA = """
 CREATE TABLE IF NOT EXISTS gw_model_providers (
     id TEXT PRIMARY KEY,
@@ -825,14 +829,29 @@ class RouteStore:
         return [dict(r) for r in rows]
 
     def begin_job_run(self, uid: str, job_id: str, run_date: str, run_id: str, started_ts: int) -> str:
-        """#109：同一 (job_id, run_date) 处于 running 时拒绝并发执行，返回 'conflict'。"""
+        """#109：同一 (job_id, run_date) 处于 running 时拒绝并发执行，返回 'conflict'。
+
+        #272 审查修复：running 行超过 STALE_RUNNING_MS 仍未收尾（进程崩溃遗留）按
+        stale 处理——转 failed 留痕并放行新 run，避免该 (job, run_date) 永久
+        conflict、调度器每 30s tick 无限重试。
+        """
         with self.transaction() as conn:
             existing = conn.execute(
-                "SELECT run_id, status FROM gw_job_runs WHERE uid = ? AND job_id = ? AND run_date = ? ORDER BY started_ts DESC LIMIT 1",
+                "SELECT run_id, status, started_ts FROM gw_job_runs WHERE uid = ? AND job_id = ? AND run_date = ? ORDER BY started_ts DESC LIMIT 1",
                 (uid, job_id, run_date),
             ).fetchone()
             if existing is not None and existing["status"] == "running":
-                return "conflict"
+                if now_ms() - existing["started_ts"] <= STALE_RUNNING_MS:
+                    return "conflict"
+                conn.execute(
+                    "UPDATE gw_job_runs SET status = 'failed', error_code = 'STALE_RUNNING_TIMEOUT', "
+                    "finished_ts = ?, notes = ? WHERE run_id = ? AND uid = ?",
+                    (
+                        now_ms(),
+                        "running 行超时未收尾，判定为进程中断遗留，自动转 failed（#272 审查）",
+                        existing["run_id"], uid,
+                    ),
+                )
             conn.execute(
                 """INSERT INTO gw_job_runs (run_id, uid, job_id, run_date, started_ts, status)
                    VALUES (?, ?, ?, ?, ?, 'running')""",
