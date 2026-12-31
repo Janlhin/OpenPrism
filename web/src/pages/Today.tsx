@@ -1312,6 +1312,16 @@ export function Today({ onOpenExperiments }: { onOpenExperiments?: () => void } 
     );
   }
 
+  // 服务端契约被破坏（date 为空串，自 #263 起本不应发生）：按「无服务端日期」降级早退，
+  // 避免渲染 星期undefined 与残缺日期头（weekdayOf("") 返回 -1，取不到星期名）
+  if (view.date === "") {
+    return (
+      <div className="mx-auto max-w-2xl px-4 py-6">
+        <p className="text-sm text-ink3">{error ?? "服务端日期缺失，请刷新页面重试"}</p>
+      </div>
+    );
+  }
+
   // S4/S5 客户端零换算：星期与头部日期都从服务端 view.date 推导（纯日历算术），不再读本地时钟
   const weekday = ["日", "一", "二", "三", "四", "五", "六"][weekdayOf(view.date)];
 
