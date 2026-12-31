@@ -22,6 +22,9 @@ _INIT_LOCK = threading.Lock()
 
 # #272 审查修复：running 行超过该阈值仍未收尾即判 stale（进程在 begin 与 finish 之间
 # 崩溃的遗留行）。调度 tick 30s、单源抓取超时 10s，正常运行远小于 30 分钟。
+MAX_SCAN_ROWS = 20_000
+MAX_SEARCH_SCAN = 2_000
+
 STALE_RUNNING_MS = 30 * 60 * 1000
 # PR #272 评审发现：jobId 直接参与目录名与 SQL 键，必须限定为安全字符集。
 _SAFE_JOB_ID = re.compile(r"[A-Za-z0-9_-]+")
@@ -155,6 +158,26 @@ CREATE INDEX IF NOT EXISTS idx_gw_job_runs_uid ON gw_job_runs(uid, job_id, run_d
 -- 兜底并发抢占，避免 DEFERRED 事务下 SELECT-then-INSERT 的 TOCTOU。
 CREATE UNIQUE INDEX IF NOT EXISTS uq_gw_job_runs_running
 ON gw_job_runs(uid, job_id, run_date) WHERE status = 'running';
+
+CREATE TABLE IF NOT EXISTS gw_journal_entries (
+    id TEXT PRIMARY KEY,
+    uid TEXT NOT NULL,
+    date TEXT NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'note',
+    title TEXT NOT NULL DEFAULT '',
+    content TEXT NOT NULL DEFAULT '',
+    payload_json TEXT NOT NULL DEFAULT '{}',
+    created_ts INTEGER NOT NULL,
+    updated_ts INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_gw_journal_uid_date ON gw_journal_entries(uid, date);
+
+-- #273：分析/索引/搜索按 (uid, 时间范围) 过滤，避免单请求全表扫 10 万行
+CREATE INDEX IF NOT EXISTS idx_ledger_uid_kind_ts ON ledger(uid, kind, ts);
+CREATE INDEX IF NOT EXISTS idx_ledger_uid_ts ON ledger(uid, ts);
+CREATE INDEX IF NOT EXISTS idx_memory_uid_created ON memory_items(uid, created_ts);
+CREATE INDEX IF NOT EXISTS idx_conversations_uid_created ON conversations(uid, created_ts);
+CREATE INDEX IF NOT EXISTS idx_gw_notifications_uid_created ON gw_notifications(uid, created_ts);
 """
 
 _RUNNING_UNIQUE_INDEX = (
@@ -204,6 +227,21 @@ def loads(raw: str | None, default: Any = None) -> Any:
         return default if default is not None else {}
 
 
+_SEARCH_SOURCES: dict[str, tuple[str, tuple[str, ...], str, str]] = {
+    # source -> (table, like columns, order column, extra where)
+    "memory": ("memory_items", ("content", "topic"), "created_ts", ""),
+    "journal": ("gw_journal_entries", ("content", "title"), "created_ts", ""),
+    "ledger": ("ledger", ("payload_json",), "seq", "AND voided = 0"),
+    "conversations": ("conversations", ("title",), "created_ts", ""),
+    "notifications": ("gw_notifications", ("params_json", "code", "kind"), "seq", ""),
+}
+
+
+def _like_pattern(needle: str) -> str:
+    escaped = needle.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"%{escaped}%"
+
+
 class RouteStore:
     """所有 SQL 均强制带 uid 归属条件，避免跨用户串读/串写。"""
 
@@ -239,21 +277,12 @@ class RouteStore:
             )
 
     # ── 事件流水 ────────────────────────────────────────────
-    def list_events(self, uid: str, *, limit: int = 500) -> list[dict[str, Any]]:
-        with self.transaction() as conn:
-            rows = conn.execute(
-                "SELECT * FROM ledger WHERE uid = ? AND kind = 'event' ORDER BY seq ASC LIMIT ?",
-                (uid, limit),
-            ).fetchall()
-        return [
-            {
-                "seq": r["seq"],
-                "ts": r["ts"],
-                "voided": bool(r["voided"]),
-                "payload": loads(r["payload_json"]),
-            }
-            for r in rows
-        ]
+    def list_events(
+        self, uid: str, *, limit: int = 500, ts_from: int | None = None, ts_to: int | None = None
+    ) -> list[dict[str, Any]]:
+        return self.list_events_with_truncation(
+            uid, limit=limit, ts_from=ts_from, ts_to=ts_to
+        )[0]
 
     def rewrite_event_category(self, uid: str, source: str, target: str) -> int:
         """作废旧流水并追加等价新流水：账本只追加，不原地改行。"""
@@ -291,12 +320,29 @@ class RouteStore:
             "createdTs": ts,
         }
 
-    def list_notifications(self, uid: str, *, unread_only: bool = False) -> list[dict[str, Any]]:
+    def list_notifications(
+        self,
+        uid: str,
+        *,
+        unread_only: bool = False,
+        limit: int | None = None,
+        ts_from: int | None = None,
+        ts_to: int | None = None,
+    ) -> list[dict[str, Any]]:
         sql = "SELECT * FROM gw_notifications WHERE uid = ?"
         args: list[Any] = [uid]
         if unread_only:
             sql += " AND read = 0"
+        if ts_from is not None:
+            sql += " AND created_ts >= ?"
+            args.append(ts_from)
+        if ts_to is not None:
+            sql += " AND created_ts < ?"
+            args.append(ts_to)
         sql += " ORDER BY seq DESC"
+        if limit is not None:
+            sql += " LIMIT ?"
+            args.append(limit)
         with self.transaction() as conn:
             rows = conn.execute(sql, args).fetchall()
         return [
@@ -555,7 +601,14 @@ class RouteStore:
         return self._memory_view(row) if row else None
 
     def list_memory(
-        self, uid: str, *, kind: str | None = None, status: str | None = None, limit: int = 200
+        self,
+        uid: str,
+        *,
+        kind: str | None = None,
+        status: str | None = None,
+        limit: int = 200,
+        ts_from: int | None = None,
+        ts_to: int | None = None,
     ) -> list[dict[str, Any]]:
         sql = "SELECT * FROM memory_items WHERE uid = ?"
         args: list[Any] = [uid]
@@ -565,6 +618,12 @@ class RouteStore:
         if status is not None:
             sql += " AND status = ?"
             args.append(status)
+        if ts_from is not None:
+            sql += " AND created_ts >= ?"
+            args.append(ts_from)
+        if ts_to is not None:
+            sql += " AND created_ts < ?"
+            args.append(ts_to)
         sql += " ORDER BY updated_ts DESC LIMIT ?"
         args.append(limit)
         with self.transaction() as conn:
@@ -978,4 +1037,167 @@ class RouteStore:
             "model": row["model"],
             "toolCalls": row["tool_calls"],
             "tokens": row["tokens"],
+        }
+
+    def list_events_with_truncation(
+        self, uid: str, *, limit: int = 500, ts_from: int | None = None, ts_to: int | None = None
+    ) -> tuple[list[dict[str, Any]], bool]:
+        """取窗口内最新 limit 条流水并按 seq 升序返回，同时报告是否触及扫描上限。
+
+        与 list_ledger 保持同一「保留近期数据」口径：超预算时按 seq DESC 截断，
+        再回正为 seq 升序以兼容既有按时间正序处理的调用方；uid 归属仍在 SQL 层强制。
+        """
+        sql = "SELECT * FROM ledger WHERE uid = ? AND kind = 'event'"
+        args: list[Any] = [uid]
+        if ts_from is not None:
+            sql += " AND ts >= ?"
+            args.append(ts_from)
+        if ts_to is not None:
+            sql += " AND ts < ?"
+            args.append(ts_to)
+        sql += " ORDER BY seq DESC LIMIT ?"
+        args.append(limit + 1)
+        with self.transaction() as conn:
+            rows = conn.execute(sql, args).fetchall()
+        truncated = len(rows) > limit
+        if truncated:
+            rows = rows[:limit]
+        events = [
+            {
+                "seq": r["seq"],
+                "ts": r["ts"],
+                "voided": bool(r["voided"]),
+                "payload": loads(r["payload_json"]),
+            }
+            for r in rows
+        ]
+        events.reverse()
+        return events, truncated
+    def list_journal(
+        self,
+        uid: str,
+        *,
+        date: str | None = None,
+        date_from: str | None = None,
+        date_to: str | None = None,
+        kind: str | None = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> tuple[list[dict[str, Any]], int]:
+        where = "WHERE uid = ?"
+        args: list[Any] = [uid]
+        if date is not None:
+            where += " AND date = ?"
+            args.append(date)
+        if date_from is not None:
+            where += " AND date >= ?"
+            args.append(date_from)
+        if date_to is not None:
+            where += " AND date <= ?"
+            args.append(date_to)
+        if kind is not None:
+            where += " AND kind = ?"
+            args.append(kind)
+        with self.transaction() as conn:
+            total = int(conn.execute(f"SELECT COUNT(*) FROM gw_journal_entries {where}", args).fetchone()[0])
+            rows = conn.execute(
+                f"SELECT * FROM gw_journal_entries {where} ORDER BY date DESC, created_ts DESC, id LIMIT ? OFFSET ?",
+                (*args, limit, offset),
+            ).fetchall()
+        return [self._journal_view(r) for r in rows], total
+    def count_journal_by_date(self, uid: str, *, limit: int = MAX_SCAN_ROWS) -> list[tuple[str, int]]:
+        """索引页专用：只传输 (date, count)，不把 10 万行正文读进内存。"""
+        with self.transaction() as conn:
+            rows = conn.execute(
+                "SELECT date, COUNT(*) AS n FROM gw_journal_entries WHERE uid = ? "
+                "GROUP BY date ORDER BY date DESC LIMIT ?",
+                (uid, limit),
+            ).fetchall()
+        return [(str(r["date"]), int(r["n"])) for r in rows]
+    def search_source(
+        self, uid: str, source: str, needle: str, *, limit: int = MAX_SEARCH_SCAN
+    ) -> list[dict[str, Any]]:
+        """SQL LIKE 预筛（强制 uid 归属 + 扫描上限），再由调用方做精确匹配。"""
+        spec = _SEARCH_SOURCES.get(source)
+        if spec is None:
+            raise ValueError(f"unknown search source: {source}")
+        table, cols, order_col, extra_where = spec
+        pattern = _like_pattern(needle)
+        like_sql = " OR ".join(f"{col} LIKE ? ESCAPE '\\'" for col in cols)
+        sql = (
+            f"SELECT * FROM {table} WHERE uid = ? AND ({like_sql}) {extra_where} "
+            f"ORDER BY {order_col} DESC LIMIT ?"
+        )
+        args: list[Any] = [uid, *([pattern] * len(cols)), limit]
+        with self.transaction() as conn:
+            rows = conn.execute(sql, args).fetchall()
+        if source == "memory":
+            return [self._memory_view(r) for r in rows]
+        if source == "journal":
+            return [self._journal_view(r) for r in rows]
+        if source == "ledger":
+            return [
+                {"seq": r["seq"], "kind": r["kind"], "ts": r["ts"], "payload": loads(r["payload_json"])}
+                for r in rows
+            ]
+        if source == "conversations":
+            return [{"id": r["id"], "title": r["title"], "createdTs": r["created_ts"]} for r in rows]
+        return [
+            {"seq": r["seq"], "kind": r["kind"], "code": r["code"], "params": loads(r["params_json"]),
+             "createdTs": r["created_ts"]}
+            for r in rows
+        ]
+    def insert_journal(
+        self, uid: str, entry_id: str, date: str, kind: str, title: str, content: str, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        ts = now_ms()
+        with self.transaction() as conn:
+            conn.execute(
+                """INSERT INTO gw_journal_entries (id, uid, date, kind, title, content, payload_json, created_ts, updated_ts)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (entry_id, uid, date, kind, title, content, dumps(payload), ts, ts),
+            )
+        return self._journal_view(
+            {"id": entry_id, "date": date, "kind": kind, "title": title, "content": content,
+             "payload_json": dumps(payload), "created_ts": ts, "updated_ts": ts}
+        )
+    def get_journal(self, uid: str, entry_id: str) -> dict[str, Any] | None:
+        with self.transaction() as conn:
+            row = conn.execute(
+                "SELECT * FROM gw_journal_entries WHERE id = ? AND uid = ?", (entry_id, uid)
+            ).fetchone()
+        return self._journal_view(row) if row else None
+    def update_journal(self, uid: str, entry_id: str, patch: dict[str, Any]) -> bool:
+        cols: dict[str, Any] = {}
+        for key in ("date", "kind", "title", "content"):
+            if key in patch:
+                cols[key] = patch[key]
+        if "payload" in patch:
+            cols["payload_json"] = dumps(patch["payload"])
+        if not cols:
+            return True
+        cols["updated_ts"] = now_ms()
+        assignments = ", ".join(f"{k} = ?" for k in cols)
+        with self.transaction() as conn:
+            cur = conn.execute(
+                f"UPDATE gw_journal_entries SET {assignments} WHERE id = ? AND uid = ?",
+                (*cols.values(), entry_id, uid),
+            )
+        return cur.rowcount > 0
+    def delete_journal(self, uid: str, entry_id: str) -> bool:
+        with self.transaction() as conn:
+            cur = conn.execute("DELETE FROM gw_journal_entries WHERE id = ? AND uid = ?", (entry_id, uid))
+        return cur.rowcount > 0
+
+    @staticmethod
+    def _journal_view(row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "id": row["id"],
+            "date": row["date"],
+            "kind": row["kind"],
+            "title": row["title"],
+            "content": row["content"],
+            "payload": loads(row["payload_json"]),
+            "createdTs": row["created_ts"],
+            "updatedTs": row["updated_ts"],
         }

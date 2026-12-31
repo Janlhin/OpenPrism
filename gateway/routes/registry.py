@@ -21,6 +21,7 @@ from urllib.parse import unquote
 
 from ..db import GatewayDB
 from ..rtc_client import RtcContractError
+from . import growth as G
 from . import handlers as H
 from .store import RouteStore
 
@@ -112,6 +113,20 @@ ROUTES: tuple[Route, ...] = (
     _route("GET", r"/api/tzinfo", H.get_tzinfo, "tz.info"),
     _route("POST", r"/api/tzinfo/confirm", H.post_tz_confirm, "tz.confirm"),
 
+    # journal 生活志（#246/#247 回填：日志域表 + 聚合 + 分页）
+    _route("GET", r"/api/journal/index", G.get_journal_index, "journal.index"),
+    _route("GET", r"/api/journal/day", G.get_journal_day, "journal.day"),
+    _route("GET", r"/api/journal/edition", G.get_journal_edition, "journal.edition"),
+    _route("GET", r"/api/journal/entries", G.get_journal_entries, "journal.entries.list"),
+    _route("POST", r"/api/journal/entries", G.post_journal_entries, "journal.entries.create"),
+    _route("PUT", r"/api/journal/entries/" + _ID, G.put_journal_entry, "journal.entries.update"),
+    _route("DELETE", r"/api/journal/entries/" + _ID, G.delete_journal_entry, "journal.entries.delete"),
+
+    # analytics 成长面板（服务端聚合，前端零换算；不动 web/src/days.ts）
+    _route("GET", r"/api/analytics", G.get_analytics, "analytics.view"),
+
+    # search 跨域服务端搜索（journal / 记忆 / 计划 / 对话 / 通知）
+    _route("GET", r"/api/search", G.get_search, "search.query"),
     # tasks*（缝 A 回填：literal /templates、/recipes 必须先于 :id）
     _route("GET", r"/api/tasks", H.get_tasks, "tasks.list"),
     _route("POST", r"/api/tasks", H.post_tasks, "tasks.create"),

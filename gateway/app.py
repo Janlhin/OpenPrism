@@ -19,6 +19,7 @@ from . import auth, i18n
 from .conversation.engine import ConversationEngine
 from .conversation.llm import LLMClient, LLMConfig
 from .conversation.memory import MemoryStore
+from .im.persist import BoundedSeenKeyStore, DbReceiptLedger, PersistentBindingStore
 from .im.registry import ImRegistry
 from .routes import Download, crypto as route_crypto, dispatch
 from .routes.store import RouteStore
@@ -55,7 +56,8 @@ class GatewayApp:
         self.sessions = auth.SessionStore(self.db, config.session_ttl_seconds)
         self.tools = ToolRegistry(self.rtc)
         self.route_store = RouteStore(self.db)
-        self.im = ImRegistry()
+        # #247 剩余项①：回执账 / 绑定存储落 gateway.db，重启不丢
+        self.im = ImRegistry(ledger=DbReceiptLedger(self.db), bindings=PersistentBindingStore(self.db))
         self.log_dir = config.data_dir / "conversations"
         self.log_dir.mkdir(parents=True, exist_ok=True)
         # 仅在 OP_IM_CHANNELS 显式配置时登记通道适配器，避免默认发起外呼
@@ -63,7 +65,8 @@ class GatewayApp:
             name = name.strip().lower()
             if name:
                 try:
-                    self.im.register_default(name)
+                    # #158/#247：入站去重键经公开构造参数注入持久化 store，不写适配器私有属性
+                    self.im.register_default(name, seen_store=BoundedSeenKeyStore(self.db, channel=name))
                 except KeyError:
                     pass
         # 定时任务（离线回合）与定时简报由网关调度（#248：不再依赖 OP 的 JobTrigger）；

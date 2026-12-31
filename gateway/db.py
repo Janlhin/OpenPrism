@@ -283,17 +283,44 @@ class GatewayDB:
             "payload": json.loads(r["payload_json"]),
         }
 
-    def iter_ledger(self, uid: str, *, limit: int = 200) -> Iterator[dict[str, Any]]:
+    def iter_ledger(
+        self,
+        uid: str,
+        *,
+        limit: int = 200,
+        kind: str | None = None,
+        ts_from: int | None = None,
+        ts_to: int | None = None,
+    ) -> Iterator[dict[str, Any]]:
         """逐行流式产出账本（导出等大体量只读场景使用，避免 100k 行一次性驻留内存）。"""
+        sql = "SELECT * FROM ledger WHERE uid = ?"
+        args: list[Any] = [uid]
+        if kind is not None:
+            sql += " AND kind = ?"
+            args.append(kind)
+        if ts_from is not None:
+            sql += " AND ts >= ?"
+            args.append(ts_from)
+        if ts_to is not None:
+            sql += " AND ts < ?"
+            args.append(ts_to)
+        sql += " ORDER BY seq DESC LIMIT ?"
+        args.append(limit)
         with self.transaction() as conn:
-            cursor = conn.execute(
-                "SELECT * FROM ledger WHERE uid = ? ORDER BY seq DESC LIMIT ?", (uid, limit)
-            )
+            cursor = conn.execute(sql, args)
             for r in cursor:
                 yield self._ledger_row(r)
 
-    def list_ledger(self, uid: str, *, limit: int = 200) -> list[dict[str, Any]]:
-        return list(self.iter_ledger(uid, limit=limit))
+    def list_ledger(
+        self,
+        uid: str,
+        *,
+        limit: int = 200,
+        kind: str | None = None,
+        ts_from: int | None = None,
+        ts_to: int | None = None,
+    ) -> list[dict[str, Any]]:
+        return list(self.iter_ledger(uid, limit=limit, kind=kind, ts_from=ts_from, ts_to=ts_to))
 
     # ── plans（任务图结构；提醒窗口真相在 RTC） ───────────────
     def upsert_plan(self, uid: str, plan_id: str, fields: dict[str, Any]) -> dict[str, Any]:
