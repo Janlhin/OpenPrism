@@ -177,6 +177,18 @@ class RouteStore:
     def list_events(
         self, uid: str, *, limit: int = 500, ts_from: int | None = None, ts_to: int | None = None
     ) -> list[dict[str, Any]]:
+        return self.list_events_with_truncation(
+            uid, limit=limit, ts_from=ts_from, ts_to=ts_to
+        )[0]
+
+    def list_events_with_truncation(
+        self, uid: str, *, limit: int = 500, ts_from: int | None = None, ts_to: int | None = None
+    ) -> tuple[list[dict[str, Any]], bool]:
+        """取窗口内最新 limit 条流水并按 seq 升序返回，同时报告是否触及扫描上限。
+
+        与 list_ledger 保持同一「保留近期数据」口径：超预算时按 seq DESC 截断，
+        再回正为 seq 升序以兼容既有按时间正序处理的调用方；uid 归属仍在 SQL 层强制。
+        """
         sql = "SELECT * FROM ledger WHERE uid = ? AND kind = 'event'"
         args: list[Any] = [uid]
         if ts_from is not None:
@@ -185,11 +197,14 @@ class RouteStore:
         if ts_to is not None:
             sql += " AND ts < ?"
             args.append(ts_to)
-        sql += " ORDER BY seq ASC LIMIT ?"
-        args.append(limit)
+        sql += " ORDER BY seq DESC LIMIT ?"
+        args.append(limit + 1)
         with self.transaction() as conn:
             rows = conn.execute(sql, args).fetchall()
-        return [
+        truncated = len(rows) > limit
+        if truncated:
+            rows = rows[:limit]
+        events = [
             {
                 "seq": r["seq"],
                 "ts": r["ts"],
@@ -198,6 +213,8 @@ class RouteStore:
             }
             for r in rows
         ]
+        events.reverse()
+        return events, truncated
 
     def rewrite_event_category(self, uid: str, source: str, target: str) -> int:
         """作废旧流水并追加等价新流水：账本只追加，不原地改行。"""

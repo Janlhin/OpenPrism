@@ -391,6 +391,58 @@ class GrowthEndpointsTest(unittest.TestCase):
         for sec in ("memories", "journal", "conversations", "notifications"):
             self.assertLessEqual(len(res[sec]), 20)
 
+    # ── 273-1：超扫描预算时保留窗口内近期流水并显式上报截断 ──────
+    def test_analytics_keeps_recent_flows_under_scan_budget(self) -> None:
+        uid = self.uid()
+        cap = 60  # 注入较小上限，避免写入 2 万行拖慢测试（生产上限 20000）
+        recent_ts = FIXED_TS                         # 2026-12-31
+        old_ts = FIXED_TS - 10 * 86_400_000           # 2026-12-21，仍在 90 天日历窗口内
+        with patch.object(route_store, "MAX_SCAN_ROWS", cap), patch(
+            "gateway.routes.growth.MAX_SCAN_ROWS", cap
+        ):
+            # 他人更晚的流水必须被 uid 归属条件挡住，不挤占本人预算
+            self.app.db.insert_user("u_other", "u_other", "s", "h", 0)
+            with self.app.db.transaction() as conn:
+                conn.executemany(
+                    "INSERT INTO ledger (uid, kind, ts, payload_json) VALUES (?, 'event', ?, ?)",
+                    [(uid, old_ts, json.dumps({"category": "旧流水", "value": 1}, ensure_ascii=False))
+                     for _ in range(cap + 20)],
+                )
+                conn.executemany(
+                    "INSERT INTO ledger (uid, kind, ts, payload_json) VALUES (?, 'event', ?, ?)",
+                    [(uid, recent_ts, json.dumps({"category": "近期流水", "value": 3}, ensure_ascii=False))
+                     for _ in range(5)],
+                )
+                conn.executemany(
+                    "INSERT INTO ledger (uid, kind, ts, payload_json) VALUES ('u_other', 'event', ?, ?)",
+                    [(recent_ts, json.dumps({"category": "他人流水", "value": 9}, ensure_ascii=False))
+                     for _ in range(10)],
+                )
+
+            store = route_store.RouteStore(self.app.db)
+            events, truncated = store.list_events_with_truncation(
+                uid, limit=cap, ts_from=FIXED_TS - 90 * 86_400_000, ts_to=FIXED_TS + 86_400_000
+            )
+            self.assertTrue(truncated)
+            self.assertEqual(len(events), cap)
+            self.assertEqual([e["seq"] for e in events], sorted(e["seq"] for e in events))
+            categories = [e["payload"]["category"] for e in events]
+            self.assertEqual(categories[-5:], ["近期流水"] * 5)
+            self.assertNotIn("他人流水", categories)
+
+            status, view = self.req("GET", "/api/analytics?range=30d&tz=0")
+            self.assertEqual(status, 200)
+            self.assertTrue(view["overview"]["truncated"])
+            self.assertEqual(view["overview"]["totalFlows"], cap)
+            cats = {c["category"]: c["count"] for c in view["metrics"]["categories"]}
+            self.assertEqual(cats.get("近期流水"), 5)
+            self.assertEqual(cats.get("旧流水"), cap - 5)
+            self.assertNotIn("他人流水", cats)
+            cal = {b["date"]: b["flows"] for b in view["overview"]["calendar90d"]}
+            self.assertEqual(cal["2026-12-31"], 5)
+            self.assertEqual(cal["2026-12-21"], cap - 5)
+            self.assertTrue(any("扫描上限" in s for s in view["overview"]["insights"]))
+
     # ── P0-4：适配器 seen_store 公开注入 + 内存硬上限 + 重启去重 ──
     def test_adapter_seen_store_injection_memory_bound_and_restart(self) -> None:
         # 真实 GatewayApp 通过 register_default(seen_store=...) 注入，不写私有属性

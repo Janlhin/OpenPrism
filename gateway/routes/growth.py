@@ -107,9 +107,19 @@ def _parse_edition(kind: str, key: str) -> tuple[str, str, str]:
 def _load_flows(
     ctx: Context, tz: int, *, start: str | None = None, end: str | None = None
 ) -> list[dict[str, Any]]:
+    return _load_flows_with_truncation(ctx, tz, start=start, end=end)[0]
+
+
+def _load_flows_with_truncation(
+    ctx: Context, tz: int, *, start: str | None = None, end: str | None = None
+) -> tuple[list[dict[str, Any]], bool]:
+    """加载窗口内最新流水（seq 升序）并报告是否触及扫描上限，避免静默丢失近期数据。"""
     lo, hi = _date_bounds(start, end, tz) if start and end else (None, None)
+    raw, truncated = ctx.store.list_events_with_truncation(
+        ctx.uid, limit=MAX_SCAN_ROWS, ts_from=lo, ts_to=hi
+    )
     flows: list[dict[str, Any]] = []
-    for entry in ctx.store.list_events(ctx.uid, limit=MAX_SCAN_ROWS, ts_from=lo, ts_to=hi):
+    for entry in raw:
         if entry["voided"]:
             continue
         payload = entry["payload"]
@@ -126,18 +136,28 @@ def _load_flows(
             "value": value if isinstance(value, (int, float)) and not isinstance(value, bool) else None,
             "unit": payload.get("unit"),
         })
-    return flows
+    return flows, truncated
 
 
 def _load_checkins(
     ctx: Context, tz: int, *, start: str | None = None, end: str | None = None
 ) -> list[dict[str, Any]]:
+    return _load_checkins_with_truncation(ctx, tz, start=start, end=end)[0]
+
+
+def _load_checkins_with_truncation(
+    ctx: Context, tz: int, *, start: str | None = None, end: str | None = None
+) -> tuple[list[dict[str, Any]], bool]:
     lo, hi = _date_bounds(start, end, tz) if start and end else (None, None)
     titles = {p["planId"]: p["title"] for p in ctx.deps.db.list_plans(ctx.uid)}
+    rows = ctx.deps.db.list_ledger(
+        ctx.uid, limit=MAX_SCAN_ROWS + 1, kind="checkin", ts_from=lo, ts_to=hi
+    )
+    truncated = len(rows) > MAX_SCAN_ROWS
+    if truncated:
+        rows = rows[:MAX_SCAN_ROWS]
     out: list[dict[str, Any]] = []
-    for entry in ctx.deps.db.list_ledger(
-        ctx.uid, limit=MAX_SCAN_ROWS, kind="checkin", ts_from=lo, ts_to=hi
-    ):
+    for entry in rows:
         if entry["voided"]:
             continue
         payload = entry["payload"]
@@ -151,7 +171,7 @@ def _load_checkins(
             "planId": plan_id,
             "title": titles.get(plan_id, ""),
         })
-    return out
+    return out, truncated
 
 
 def _notification_text(params: dict[str, Any], code: str) -> str:
@@ -584,7 +604,8 @@ def get_analytics(ctx: Context) -> tuple[int, dict[str, Any]]:
                 "activeDays": 0, "totalCheckins": 0, "totalFlows": 0,
                 "streakDays": 0, "bestStreak": 0, "checkinStreakDays": 0,
                 "paceCheckinsDeltaPct": None, "paceFlowsDeltaPct": None,
-                "calendar90d": [], "insights": ["RTC 缝 B 不可达，聚合窗口未对齐服务端日期"],
+                "calendar90d": [], "truncated": False,
+                "insights": ["RTC 缝 B 不可达，聚合窗口未对齐服务端日期"],
             },
             "execution": {
                 "completion": completion, "planStats": [], "habitMatrix": [],
@@ -609,10 +630,11 @@ def get_analytics(ctx: Context) -> tuple[int, dict[str, Any]]:
     start = _shift_date(anchor, -(days - 1))
     prev_start = _shift_date(start, -days)
     prev_end = _shift_date(start, -1)
-    # 单次日期范围 SQL 查询 + 索引；只加载所需窗口内数据（最多 MAX_SCAN_ROWS 行）
+    # 单次日期范围 SQL 查询 + 索引；超预算时保留窗口内最新 MAX_SCAN_ROWS 行并上报 truncated
     load_start = min(prev_start, _shift_date(anchor, -89), _shift_date(week_start(anchor), -11 * 7))
-    flows = _load_flows(ctx, tz, start=load_start, end=anchor)
-    checkins = _load_checkins(ctx, tz, start=load_start, end=anchor)
+    flows, flows_truncated = _load_flows_with_truncation(ctx, tz, start=load_start, end=anchor)
+    checkins, checkins_truncated = _load_checkins_with_truncation(ctx, tz, start=load_start, end=anchor)
+    truncated = flows_truncated or checkins_truncated
     window_flows = _date_window(flows, start, anchor)
     window_checkins = _date_window(checkins, start, anchor)
     prev_flows = _date_window(flows, prev_start, prev_end)
@@ -706,6 +728,8 @@ def get_analytics(ctx: Context) -> tuple[int, dict[str, Any]]:
         insights.append(f"最活跃分类：{top['category']}（{top['count']} 笔）")
     if completion["total"] > 0:
         insights.append(f"计划完成率 {round(completion['rate'] * 100)}%（{completion['done']}/{completion['total']}）")
+    if truncated:
+        insights.append(f"流水或打卡超过单次扫描上限（{MAX_SCAN_ROWS} 条），仅统计窗口内最近数据")
 
     return 200, {
         "range": range_key,
@@ -721,6 +745,7 @@ def get_analytics(ctx: Context) -> tuple[int, dict[str, Any]]:
             "paceCheckinsDeltaPct": _delta_pct(len(window_checkins), len(prev_checkins)),
             "paceFlowsDeltaPct": _delta_pct(len(window_flows), len(prev_flows)),
             "calendar90d": calendar90d,
+            "truncated": truncated,
             "insights": insights,
         },
         "execution": {

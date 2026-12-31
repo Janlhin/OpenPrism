@@ -1149,6 +1149,7 @@ export interface AnalyticsViewLoose {
     paceCheckinsDeltaPct: number | null;
     paceFlowsDeltaPct: number | null;
     calendar90d: { date: string; flows: number; checkins: number; total: number }[];
+    truncated?: boolean;
     insights: string[];
   };
   execution: {
