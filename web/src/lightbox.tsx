@@ -1,4 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from "react";
+import { useDialogA11y } from "./dialogA11y";
 
 // 图片查看层（2026-09-19）：对话气泡、待发附件、回复里的 markdown 图片都可以点开看大图。
 // 用法：App 顶层包一层 LightboxHost；任意子组件用 useLightbox() 拿到打开函数。
@@ -25,26 +26,29 @@ export function LightboxHost({ children }: { children: ReactNode }) {
     setImage(next);
   }, []);
   const close = useCallback(() => setImage(null), []);
+  // #74：补 dialog 语义与焦点管理；Esc 由 useDialogA11y 统一处理
+  const a11y = useDialogA11y(image !== null, close);
 
   useEffect(() => {
     if (!image) return;
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") close();
-    };
-    document.addEventListener("keydown", onKey);
     const previousOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
     return () => {
-      document.removeEventListener("keydown", onKey);
       document.body.style.overflow = previousOverflow;
     };
-  }, [image, close]);
+  }, [image]);
 
   return (
     <LightboxContext.Provider value={open}>
       {children}
       {image && (
-        <div data-lightbox="" className="fixed inset-0 z-50 flex flex-col bg-black/75 backdrop-blur-sm" onClick={close}>
+        <div
+          {...a11y}
+          aria-label={image.name ? `查看图片：${image.name}` : "图片查看"}
+          data-lightbox=""
+          className="fixed inset-0 z-50 flex flex-col bg-black/75 backdrop-blur-sm"
+          onClick={close}
+        >
           <div
             className="flex items-center gap-2 px-4 pb-3 pt-[calc(0.75rem+env(safe-area-inset-top))] text-white"
             onClick={(event) => event.stopPropagation()}

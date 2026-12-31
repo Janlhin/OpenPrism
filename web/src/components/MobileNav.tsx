@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import type { View } from "../App";
+import { useDialogA11y } from "../dialogA11y";
 import { ChatIcon, CloseIcon, MenuIcon, ProgressIcon, TodayIcon } from "../icons";
 import { useI18n } from "../i18n";
 
@@ -54,12 +55,13 @@ export function BottomTabs({
   );
 }
 
-/** 左滑抽屉容器：遮罩点击关闭；内容（侧栏本体）由调用方装进来 */
+/** 左滑抽屉容器：遮罩点击 / Esc 关闭；内容（侧栏本体）由调用方装进来（#89 补 dialog 语义与焦点管理） */
 export function Drawer({ open, onClose, children }: { open: boolean; onClose: () => void; children: ReactNode }) {
   const { t } = useI18n();
+  const a11y = useDialogA11y(open, onClose);
   if (!open) return null;
   return (
-    <div className="fixed inset-0 z-40 md:hidden" data-drawer="">
+    <div {...a11y} aria-label={t("nav.menu")} className="fixed inset-0 z-40 md:hidden" data-drawer="">
       <div className="absolute inset-0 bg-black/40" onClick={onClose} />
       <div className="absolute inset-y-0 left-0 flex w-72 max-w-[85vw] flex-col bg-surface2 shadow-xl">
         <div className="flex items-center justify-between border-b border-line px-4 py-3">

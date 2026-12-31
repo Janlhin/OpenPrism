@@ -10,6 +10,7 @@ import {
   type TaskRunLoose,
   type TaskTriggerLoose,
 } from "../api";
+import { useDialogA11y } from "../dialogA11y";
 import { Toggle } from "../ui";
 
 const WEEKDAY = ["", "一", "二", "三", "四", "五", "六", "日"];
@@ -272,6 +273,8 @@ function ScheduleFields({
 }) {
   const [st, setSt] = useState<SchedState>(() => reverseMapTrigger(initial));
   const [customOpen, setCustomOpen] = useState(false);
+  // #163：自定义重复弹窗补 dialog 语义、Esc 关闭与焦点管理
+  const customA11y = useDialogA11y(customOpen, () => setCustomOpen(false));
   const update = (patch: Partial<SchedState>): void => {
     const next = { ...st, ...patch };
     setSt(next);
@@ -442,6 +445,8 @@ function ScheduleFields({
       {/* 自定义重复弹窗：每 N 天/周/月/年 + 结束条件（落 interval 触发器） */}
       {customOpen && (
         <div
+          {...customA11y}
+          aria-label="自定义重复"
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 px-4"
           onClick={() => setCustomOpen(false)}
         >
