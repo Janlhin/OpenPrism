@@ -2,23 +2,23 @@
 
 内置旧审查防御：
 - #238：注册只收 http(s)，拒绝环回/链路本地/私网/保留地址（IP 直写与 DNS 解析后都校验），
-  重定向一律拒绝，防止网关被用作内网探测代理；
+  重定向一律拒绝，防止网关被用作内网探测代理。校验逻辑收敛在 routes/netguard.py 共享模块，
+  MCP 调用前（post_mcp_tools）会复跑同一校验，防调用期 DNS rebinding TOCTOU；
 - #236：所有远端调用有界超时（探测 15s、tools/list 30s），超时收敛为 504，绝不无限期挂起；
   取消语义由超时兜底（网关侧无可取消回合管道）。
 """
 
 from __future__ import annotations
 
-import ipaddress
 import json
 import socket
-import uuid
 import urllib.error
-import urllib.parse
 import urllib.request
+import uuid
 from typing import Any
 
 from ..db import now_ms
+from . import netguard
 from .handlers import Context, RouteError
 
 PROBE_TIMEOUT_S = 15.0
@@ -31,67 +31,18 @@ class McpCallError(Exception):
         self.code = code
 
 
-# ── SSRF 防御（#238） ────────────────────────────────────────
+# ── SSRF 防御（#238，收敛到 netguard 共享模块） ──────────────
 def _resolve_host(host: str) -> list[str]:
-    """DNS 解析（可被测试替换）；失败视为不可注册。"""
-    try:
-        infos = socket.getaddrinfo(host, None)
-    except OSError as exc:
-        raise RouteError(400, f"无法解析主机：{host}", "INVALID_ARGUMENT") from exc
-    return [info[4][0] for info in infos]
+    """DNS 解析（薄封装，保持本模块可被测试替换）。"""
+    return netguard._resolve_host(host)
 
 
 def _assert_public_ip(ip_text: str) -> None:
-    try:
-        ip = ipaddress.ip_address(ip_text)
-    except ValueError:
-        return
-    if (
-        ip.is_loopback
-        or ip.is_link_local
-        or ip.is_private
-        or ip.is_reserved
-        or ip.is_multicast
-        or ip.is_unspecified
-    ):
-        raise RouteError(400, f"MCP 地址指向内网/保留地址（{ip}），已拒绝", "INVALID_ARGUMENT")
+    netguard.assert_public_ip(ip_text)
 
 
 def validate_mcp_url(url: str) -> str:
-    if not isinstance(url, str) or len(url) > 2048:
-        raise RouteError(400, "url 需为 http(s) 地址", "INVALID_ARGUMENT")
-    parsed = urllib.parse.urlsplit(url)
-    if parsed.scheme not in ("http", "https") or not parsed.netloc:
-        raise RouteError(400, "url 需为 http(s) 地址", "INVALID_ARGUMENT")
-    if parsed.username or parsed.password:
-        raise RouteError(400, "url 不允许内嵌凭据", "INVALID_ARGUMENT")
-    host = parsed.hostname or ""
-    if not host:
-        raise RouteError(400, "url 缺少主机", "INVALID_ARGUMENT")
-    host_lower = host.lower().rstrip(".")
-    if host_lower == "localhost" or host_lower.endswith(".localhost") or host_lower.endswith(".local"):
-        raise RouteError(400, "MCP 地址指向本机，已拒绝", "INVALID_ARGUMENT")
-    if urllib.parse.urlsplit(url).fragment:
-        raise RouteError(400, "url 不允许 fragment", "INVALID_ARGUMENT")
-    try:
-        ipaddress.ip_address(host)
-        ip_literal = True
-    except ValueError:
-        ip_literal = False
-    if ip_literal:
-        _assert_public_ip(host)
-    else:
-        for resolved in _resolve_host(host):
-            _assert_public_ip(resolved)  # DNS 解析后再校验（防 rebinding 初探）
-    return url
-
-
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, *args: Any, **kwargs: Any) -> None:  # noqa: ARG002
-        raise McpCallError("MCP 服务端返回重定向，已拒绝", "MCP_REDIRECT_REJECTED")
-
-
-_OPENER = urllib.request.build_opener(_NoRedirect)
+    return netguard.validate_url(url, resolve_host=_resolve_host)
 
 
 def mcp_call(url: str, method: str, params: dict[str, Any] | None = None, *, timeout_s: float = CALL_TIMEOUT_S) -> Any:
@@ -102,8 +53,10 @@ def mcp_call(url: str, method: str, params: dict[str, Any] | None = None, *, tim
         headers={"Content-Type": "application/json", "Accept": "application/json"},
     )
     try:
-        with _OPENER.open(request, timeout=timeout_s) as resp:
+        with netguard.OPENER.open(request, timeout=timeout_s) as resp:
             payload = json.loads(resp.read(4 << 20).decode("utf-8", errors="replace"))
+    except netguard.RedirectBlocked as exc:
+        raise McpCallError("MCP 服务端返回重定向，已拒绝", "MCP_REDIRECT_REJECTED") from exc
     except McpCallError:
         raise
     except urllib.error.HTTPError as exc:
@@ -162,6 +115,8 @@ def delete_mcp(ctx: Context) -> tuple[int, dict[str, Any]]:
 
 def post_mcp_tools(ctx: Context) -> tuple[int, dict[str, Any]]:
     row = _own_mcp(ctx)
+    # 调用期复检（DNS rebinding TOCTOU）：注册时合法不代表现在仍解析到公网 IP
+    validate_mcp_url(row["url"])
     try:
         result = mcp_call(row["url"], "tools/list", {}, timeout_s=CALL_TIMEOUT_S)
     except McpCallError as exc:

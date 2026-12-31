@@ -25,9 +25,10 @@ import uuid
 import zipfile
 from pathlib import Path
 from typing import Any, Iterator
-from urllib.request import Request, urlopen
+from urllib.request import Request
 
 from ..db import GatewayDB, now_ms
+from . import netguard
 from .handlers import Context, RouteError
 
 # ── 上限（缺陷 #43/#70 的防御常量） ──────────────────────────
@@ -277,7 +278,27 @@ def unpack_archive(data: bytes, dest: Path) -> list[str]:
                     continue
                 if info.file_size > MAX_FILE_BYTES:
                     raise ArchiveError(f"归档条目过大：{info.filename}")  # 展开前拒绝（#43）
-                write_member(member, zf.read(info))
+                # 分块解压限幅：绝不把条目一次性读进内存（zip bomb 防御，与 tar 分支同标准），
+                # 边解压边落盘、64KB 分块、累计超 MAX_FILE_BYTES 即拒；
+                # 伪造头/CRC 损坏统一收敛为 ArchiveError（原 BadZipFile 会逃逸成 500）
+                full = dest / member
+                full.parent.mkdir(parents=True, exist_ok=True)
+                written = 0
+                try:
+                    with zf.open(info) as src, open(full, "wb") as out:
+                        while True:
+                            chunk = src.read(64 * 1024)
+                            if not chunk:
+                                break
+                            written += len(chunk)
+                            if written > MAX_FILE_BYTES:
+                                raise ArchiveError(f"归档条目过大：{info.filename}")
+                            out.write(chunk)
+                except zipfile.BadZipFile as exc:
+                    raise ArchiveError(f"归档条目损坏：{info.filename}") from exc
+                os.chmod(full, 0o600)
+                _check_entry_limit(str(member), written, state)
+                record(full, written)
     else:
         try:
             with tarfile.open(fileobj=io.BytesIO(data), mode="r:*") as tf:
@@ -301,11 +322,12 @@ def unpack_archive(data: bytes, dest: Path) -> list[str]:
 
 
 def fetch_archive(url: str) -> bytes:
-    """受限下载：只允许 http(s)，总量 MAX_DOWNLOAD_BYTES（#43）。"""
-    if not url.startswith(("http://", "https://")):
-        raise RouteError(400, "来源需为 http(s) 直链", "INVALID_ARGUMENT")
+    """受限下载：先过共享 netguard SSRF 校验（http(s) 白名单 + 凭据/内网/本机拒绝 +
+    DNS 解析后逐 IP 校验），再经禁重定向 opener 下载，总量 MAX_DOWNLOAD_BYTES（#43）。
+    失败信息不回传底层异常细节，避免成为内网拓扑探测预言机。"""
+    url = netguard.validate_url(url)  # SSRF：内网/本机目标直接 400，不发任何请求
     try:
-        with urlopen(Request(url, headers={"User-Agent": "OpenPrismGateway"}), timeout=60) as resp:
+        with netguard.OPENER.open(Request(url, headers={"User-Agent": "OpenPrismGateway"}), timeout=60) as resp:
             chunks: list[bytes] = []
             total = 0
             while True:
@@ -318,8 +340,10 @@ def fetch_archive(url: str) -> bytes:
                 chunks.append(chunk)
     except RouteError:
         raise
-    except Exception as exc:  # noqa: BLE001 - 网络失败统一 400
-        raise RouteError(400, f"来源下载失败：{exc}", "SOURCE_UNREACHABLE") from exc
+    except netguard.RedirectBlocked as exc:
+        raise RouteError(400, "来源重定向已拒绝", "INVALID_ARGUMENT") from exc
+    except Exception:  # noqa: BLE001 - 网络失败统一 400，不外泄异常细节
+        raise RouteError(400, "来源下载失败（目标不可达或响应异常）", "SOURCE_UNREACHABLE")
     return b"".join(chunks)
 
 

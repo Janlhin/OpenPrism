@@ -220,6 +220,16 @@ def _classify_git_error(stderr: str) -> str:
     return "other"
 
 
+def _assert_safe_remote_row(row: dict[str, Any]) -> None:
+    """git 参数注入防御：远端 name/url/branch 以 ``-`` 开头会被 git 解析为选项
+    （如 ``--upload-pack=<命令>``），可达宿主机任意命令执行。入库时已拒，
+    此处对历史行兜底，任何 git 使用前都必须先过这道断言。"""
+    for field in ("name", "url", "branch"):
+        value = str(row.get(field) or "")
+        if value.startswith("-"):
+            raise RouteError(400, f"远端 {field} 不合法（不允许以 - 开头）", "INVALID_ARGUMENT")
+
+
 def _git(args: list[str], *, cwd: Path | None = None, timeout: int = GIT_TIMEOUT_S) -> str:
     exe = shutil.which("git")
     if exe is None:
@@ -325,6 +335,8 @@ def _remote_view_masked(db: GatewayDB, ctx: Context, row: dict[str, Any]) -> dic
 def _with_remote_state(row: dict[str, Any], repo: Path) -> dict[str, Any]:
     """overview 补 ahead/behind/hasUnpushed（尽力而为，失败不拖垮整个响应）。"""
     view = _remote_view(row)
+    if str(row["name"]).startswith("-") or str(row["branch"] or "").startswith("-"):
+        return view  # 不安全历史行：跳过 rev-list 探测（防 git 参数注入）
     branch = row["branch"] or "main"
     try:
         parts = _git(["rev-list", "--left-right", "--count", f"{row['name']}/{branch}...HEAD"], cwd=repo, timeout=15).split()
@@ -413,6 +425,8 @@ def post_sync_remote(ctx: Context) -> tuple[int, dict[str, Any]]:
         raise RouteError(400, "name 过长", "INVALID_ARGUMENT")
     if len(url) > 2048:
         raise RouteError(400, "url 过长", "INVALID_ARGUMENT")
+    if name.startswith("-") or url.startswith("-"):
+        raise RouteError(400, "name/url 不允许以 - 开头（防 git 参数注入）", "INVALID_ARGUMENT")
     platform = str(ctx.body.get("platform") or "github")
     if platform not in _PLATFORMS:
         raise RouteError(400, "platform 不合法", "INVALID_ARGUMENT")
@@ -503,6 +517,7 @@ def _run_remote_action(ctx: Context, args_builder) -> tuple[int, dict[str, Any]]
     row = _remote_row(ctx.deps.db, ctx.uid, ctx.params.get("id", ""))
     if row is None:
         raise RouteError(404, "远端不存在", "NOT_FOUND")
+    _assert_safe_remote_row(row)
     if not bool(row["enabled"]):
         return 200, _sync_result(False, "远端已停用", "other")
     repo = _repo_or_fail(_settings_row(ctx.deps.db, ctx.uid))
@@ -517,7 +532,8 @@ def _run_remote_action(ctx: Context, args_builder) -> tuple[int, dict[str, Any]]
 
 def post_sync_remote_test(ctx: Context) -> tuple[int, dict[str, Any]]:
     def build(row: dict[str, Any], repo: Path) -> list[str]:
-        return ["ls-remote", _authenticated_url(ctx.deps.db, ctx, row)]
+        # ``--`` 分隔符：即使历史行漏过校验，url 也不会被解析为 git 选项
+        return ["ls-remote", "--", _authenticated_url(ctx.deps.db, ctx, row)]
     return _run_remote_action(ctx, build)
 
 
@@ -530,7 +546,7 @@ def post_sync_remote_push(ctx: Context) -> tuple[int, dict[str, Any]]:
 
     def build(row: dict[str, Any], repo: Path) -> list[str]:
         head = _git(["rev-parse", "--abbrev-ref", "HEAD"], cwd=repo).strip() or "main"
-        args = ["push", _authenticated_url(ctx.deps.db, ctx, row), f"{head}:{row['branch'] or branch}"]
+        args = ["push", "--", _authenticated_url(ctx.deps.db, ctx, row), f"{head}:{row['branch'] or branch}"]
         if force:
             args.insert(1, "--force")
         return args
@@ -575,10 +591,11 @@ def post_sync_pull(ctx: Context) -> tuple[int, dict[str, Any]]:
     if row is None:
         return 200, _sync_result(False, "没有可用的启用远端", "other")
     remote = dict(row)
+    _assert_safe_remote_row(remote)
     try:
         url = _authenticated_url(ctx.deps.db, ctx, remote)
         settings_branch = settings["branch"] or "main"
-        _git(["fetch", url, remote["branch"] or settings_branch], cwd=repo, timeout=120)
+        _git(["fetch", "--", url, remote["branch"] or settings_branch], cwd=repo, timeout=120)
         _git(["merge", "FETCH_HEAD", "--ff-only"], cwd=repo, timeout=60)
     except _GitFailure as exc:
         _record_remote_result(ctx.deps.db, ctx.uid, remote["id"], False, str(exc)[:400])
