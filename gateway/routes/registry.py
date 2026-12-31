@@ -8,7 +8,8 @@ app.py 一行接入（在登录门取得 uid 之后）：
     if result is not None:
         return result
 
-未命中返回 None；命中则统一返回 (status, body)，异常已归一，不要求 app.py 追加 except 分支。
+未命中返回 None；命中则返回 (status, body) 或 Download（附件下载），异常已归一，
+不要求 app.py 追加 except 分支；Download 由 app.py 的 _send_download 以非 JSON 形态发送。
 """
 
 from __future__ import annotations
@@ -105,6 +106,8 @@ ROUTES: tuple[Route, ...] = (
 
     # export（仅本人数据）
     _route("GET", r"/api/export/data\.json", H.get_export_data, "export.dataJson"),
+    _route("GET", r"/api/export/data\.md", H.get_export_data_md, "export.dataMd"),
+    _route("GET", r"/api/memory/export", H.get_memory_export, "memory.export"),
 
     # tz 时区事实与确认（S6/S7/S8，Rules_Todo_Cron#184）
     _route("GET", r"/api/tzinfo", H.get_tzinfo, "tz.info"),
@@ -124,6 +127,23 @@ ROUTES: tuple[Route, ...] = (
 
     # search 跨域服务端搜索（journal / 记忆 / 计划 / 对话 / 通知）
     _route("GET", r"/api/search", G.get_search, "search.query"),
+    # tasks*（缝 A 回填：literal /templates、/recipes 必须先于 :id）
+    _route("GET", r"/api/tasks", H.get_tasks, "tasks.list"),
+    _route("POST", r"/api/tasks", H.post_tasks, "tasks.create"),
+    _route("GET", r"/api/tasks/templates", H.get_task_templates, "tasks.templates"),
+    _route("GET", r"/api/tasks/recipes", H.get_task_recipes, "tasks.recipes"),
+    _route("PUT", r"/api/tasks/" + _ID, H.put_task, "tasks.update"),
+    _route("DELETE", r"/api/tasks/" + _ID, H.delete_task, "tasks.delete"),
+    _route("POST", r"/api/tasks/" + _ID + r"/run", H.post_task_run, "tasks.run"),
+    _route("GET", r"/api/tasks/" + _ID + r"/runs", H.get_task_runs, "tasks.runs"),
+
+    # jobs*（定时简报：启停 / 手动跑一次 / 运行记录；含离线回合调度域）
+    _route("GET", r"/api/jobs", H.get_jobs, "jobs.list"),
+    _route("POST", r"/api/jobs/" + _ID + r"/enable", H.post_job_enable, "jobs.enable"),
+    _route("POST", r"/api/jobs/" + _ID + r"/run", H.post_job_run, "jobs.run"),
+    _route("GET", r"/api/jobs/" + _ID + r"/runs", H.get_job_runs, "jobs.runs"),
+    # ICS 导出对账（S10，Rules_Todo_Cron#184；缝 B 尚未提供对账命令，端点先透传不可用事实）
+    _route("GET", r"/api/rtc/ics-reconcile", H.get_ics_reconcile, "rtc.icsReconcile"),
 )
 
 
@@ -147,8 +167,8 @@ def dispatch(
     body: Mapping[str, Any] | None,
     uid: str | None,
     deps: Any,
-) -> tuple[int, dict[str, Any]] | None:
-    """命中扩展路由时统一返回 (status, body)；未命中返回 None。"""
+) -> tuple[int, dict[str, Any]] | H.Download | None:
+    """命中扩展路由时统一返回 (status, body) 或 Download（附件下载）；未命中返回 None。"""
     matched = match_route(method, path)
     if matched is None:
         return None

@@ -45,12 +45,15 @@ def _now_handler(payload_params: dict[str, Any], tzdb: str = "2026b"):
     return handler
 
 
-NOW_PARAMS_FULL: dict[str, Any] = {
+NOW_PAYLOAD: dict[str, Any] = {
     "date": "2026-12-31",
     "timezone": {"name": "Asia/Shanghai", "kind": "iana", "utcOffset": "+08:00"},
     "tzdata": "2026b",
     "clock": {"source": "ntp", "calibrated": True},
 }
+
+# 真实缝 B 形状：--json 类命令把核的 JSON 读数包在 params.data（rtc_http.py 统一信封）
+NOW_PARAMS_FULL: dict[str, Any] = {"events": [], "data": NOW_PAYLOAD}
 
 
 class TzInfoBaseTest(unittest.TestCase):
@@ -91,11 +94,64 @@ class GetTzInfoTest(TzInfoBaseTest):
 
     def test_missing_calibrated_flag_is_null_not_false(self) -> None:
         """旧版缝 B 响应缺 clock.calibrated：calibrated=null（透传预留，不伪造校准态）。"""
-        self.attach_rtc(params={"date": "2026-12-31", "timezone": {"name": "Asia/Shanghai"}})
+        self.attach_rtc(
+            params={
+                "events": [],
+                "data": {"date": "2026-12-31", "timezone": {"name": "Asia/Shanghai"}},
+            }
+        )
         status, body = self.call("GET", "/api/tzinfo")
         self.assertEqual(status, 200)
         self.assertIsNone(body["calibrated"])
         self.assertEqual(body["tzdbVersion"], "2026b")
+
+    def test_legacy_flat_params_still_accepted(self) -> None:
+        """兜底：顶层平铺的 timezone/clock（早期 mock 形状）也能读到，真相以 data 为准。"""
+        self.attach_rtc(
+            params={
+                "date": "2026-12-31",
+                "timezone": {"name": "Asia/Shanghai", "utcOffset": "+08:00"},
+                "clock": {"source": "ntp", "calibrated": False},
+            }
+        )
+        status, body = self.call("GET", "/api/tzinfo")
+        self.assertEqual(status, 200)
+        self.assertEqual(body["timezone"], "Asia/Shanghai")
+        self.assertIs(body["calibrated"], False)
+
+    def test_non_mapping_data_falls_back_to_flat_params(self) -> None:
+        """params.data 存在但非 Mapping（None/list/字符串）时兜底读顶层平铺字段。"""
+        flat = {
+            "timezone": {"name": "Europe/London", "utcOffset": "+00:00"},
+            "clock": {"source": "ntp", "calibrated": True},
+        }
+        for bad_data in (None, ["unexpected"], "not-a-mapping"):
+            with self.subTest(data=bad_data):
+                self.attach_rtc(params={"events": [], "data": bad_data, **flat})
+                status, body = self.call("GET", "/api/tzinfo")
+                self.assertEqual(status, 200)
+                self.assertEqual(body["timezone"], "Europe/London")
+                self.assertEqual(body["utcOffset"], "+00:00")
+                self.assertIs(body["calibrated"], True)
+
+    def test_data_wins_over_conflicting_top_level(self) -> None:
+        """真相以 params.data 为准：data 与顶层字段冲突时不得被顶层覆盖。"""
+        self.attach_rtc(
+            params={
+                "events": [],
+                "data": {
+                    "timezone": {"name": "Asia/Tokyo", "utcOffset": "+09:00"},
+                    "clock": {"source": "ntp", "calibrated": True},
+                },
+                "timezone": {"name": "UTC", "utcOffset": "+00:00"},
+                "clock": {"source": "manual", "calibrated": False},
+            }
+        )
+        status, body = self.call("GET", "/api/tzinfo")
+        self.assertEqual(status, 200)
+        self.assertEqual(body["timezone"], "Asia/Tokyo")
+        self.assertEqual(body["utcOffset"], "+09:00")
+        self.assertIs(body["calibrated"], True)
 
     def test_seam_b_unreachable_falls_back_to_profile(self) -> None:
         """缝 B 不可达：退回档案侧时区，calibrated/tzdbVersion=null，不 502 打死引导弹层。"""

@@ -7,8 +7,10 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import threading
+import uuid
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator
@@ -17,6 +19,15 @@ from ..db import GatewayDB, now_ms
 
 _INITIALIZED: set[str] = set()
 _INIT_LOCK = threading.Lock()
+
+# #272 审查修复：running 行超过该阈值仍未收尾即判 stale（进程在 begin 与 finish 之间
+# 崩溃的遗留行）。调度 tick 30s、单源抓取超时 10s，正常运行远小于 30 分钟。
+MAX_SCAN_ROWS = 20_000
+MAX_SEARCH_SCAN = 2_000
+
+STALE_RUNNING_MS = 30 * 60 * 1000
+# PR #272 评审发现：jobId 直接参与目录名与 SQL 键，必须限定为安全字符集。
+_SAFE_JOB_ID = re.compile(r"[A-Za-z0-9_-]+")
 
 _EXTENSION_SCHEMA = """
 CREATE TABLE IF NOT EXISTS gw_model_providers (
@@ -81,6 +92,73 @@ CREATE TABLE IF NOT EXISTS gw_settings (
     PRIMARY KEY (uid, key)
 );
 
+-- 缝 A 回填：任务/定时任务自管域（RTC 缝 B 无此能力，OpenPrism#246/#248）
+CREATE TABLE IF NOT EXISTS gw_task_meta (
+    id TEXT PRIMARY KEY,
+    uid TEXT NOT NULL,
+    agent_id TEXT,
+    tz_offset_minutes INTEGER NOT NULL DEFAULT 0,
+    builtin TEXT,
+    customized INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_gw_task_meta_uid ON gw_task_meta(uid);
+
+CREATE TABLE IF NOT EXISTS gw_task_runs (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    uid TEXT NOT NULL,
+    task_id TEXT NOT NULL,
+    ts INTEGER NOT NULL,
+    status TEXT NOT NULL,
+    detail TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_gw_task_runs_uid ON gw_task_runs(uid, task_id, seq);
+
+CREATE TABLE IF NOT EXISTS gw_jobs (
+    job_id TEXT PRIMARY KEY,
+    uid TEXT NOT NULL,
+    title TEXT NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    routine_id TEXT,
+    prompt_template TEXT NOT NULL DEFAULT '',
+    tool_allowlist_json TEXT NOT NULL DEFAULT '[]',
+    output_dir TEXT NOT NULL DEFAULT '',
+    require_review INTEGER NOT NULL DEFAULT 0,
+    cron TEXT,
+    created_ts INTEGER NOT NULL,
+    updated_ts INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_gw_jobs_uid ON gw_jobs(uid);
+
+CREATE TABLE IF NOT EXISTS gw_job_sources (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    uid TEXT NOT NULL,
+    job_id TEXT NOT NULL,
+    url TEXT NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1
+);
+CREATE INDEX IF NOT EXISTS idx_gw_job_sources_job ON gw_job_sources(uid, job_id);
+
+CREATE TABLE IF NOT EXISTS gw_job_runs (
+    run_id TEXT PRIMARY KEY,
+    uid TEXT NOT NULL,
+    job_id TEXT NOT NULL,
+    run_date TEXT NOT NULL,
+    started_ts INTEGER NOT NULL,
+    finished_ts INTEGER,
+    status TEXT NOT NULL DEFAULT 'running',
+    error_code TEXT,
+    output_path TEXT,
+    model TEXT,
+    tool_calls INTEGER NOT NULL DEFAULT 0,
+    tokens INTEGER NOT NULL DEFAULT 0,
+    notes TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_gw_job_runs_uid ON gw_job_runs(uid, job_id, run_date);
+-- PR #272 评审发现：同 (uid, job_id, run_date) 只允许一条 running 行，由唯一索引
+-- 兜底并发抢占，避免 DEFERRED 事务下 SELECT-then-INSERT 的 TOCTOU。
+CREATE UNIQUE INDEX IF NOT EXISTS uq_gw_job_runs_running
+ON gw_job_runs(uid, job_id, run_date) WHERE status = 'running';
+
 CREATE TABLE IF NOT EXISTS gw_journal_entries (
     id TEXT PRIMARY KEY,
     uid TEXT NOT NULL,
@@ -102,9 +180,52 @@ CREATE INDEX IF NOT EXISTS idx_conversations_uid_created ON conversations(uid, c
 CREATE INDEX IF NOT EXISTS idx_gw_notifications_uid_created ON gw_notifications(uid, created_ts);
 """
 
-# 单请求单数据源扫描上限（防 CPU/内存耗尽）；SQL LIKE 预筛后再做精确大小写折叠校验
-MAX_SCAN_ROWS = 20_000
-MAX_SEARCH_SCAN = 2_000
+_RUNNING_UNIQUE_INDEX = (
+    "CREATE UNIQUE INDEX IF NOT EXISTS uq_gw_job_runs_running "
+    "ON gw_job_runs(uid, job_id, run_date) WHERE status = 'running'"
+)
+
+# 清理旧库可能残留的同键重复 running 行，保证唯一索引可幂等建立。
+_RESOLVE_DUP_RUNNING_SQL = """
+UPDATE gw_job_runs
+SET status = 'failed', error_code = 'STALE_RUNNING_TIMEOUT',
+    finished_ts = ?, notes = '同键重复 running 行，迁移时判定为遗留并转 failed'
+WHERE status = 'running' AND run_id IN (
+    SELECT run_id FROM (
+        SELECT run_id, ROW_NUMBER() OVER (
+            PARTITION BY uid, job_id, run_date ORDER BY started_ts DESC, rowid DESC
+        ) AS rn FROM gw_job_runs WHERE status = 'running'
+    ) WHERE rn > 1
+)
+"""
+
+
+def ensure_schema(db: GatewayDB | Path | str) -> None:
+    gateway = db if isinstance(db, GatewayDB) else GatewayDB(db)
+    marker = str(gateway.path.resolve())
+    with _INIT_LOCK:
+        if marker not in _INITIALIZED:
+            with gateway.transaction() as conn:
+                conn.executescript(_EXTENSION_SCHEMA)
+            _INITIALIZED.add(marker)
+        # 幂等补建唯一索引（覆盖在索引引入前已初始化的旧库）
+        with gateway.write_transaction() as conn:
+            conn.execute(_RESOLVE_DUP_RUNNING_SQL, (now_ms(),))
+            conn.execute(_RUNNING_UNIQUE_INDEX)
+
+
+def dumps(value: Any) -> str:
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+
+def loads(raw: str | None, default: Any = None) -> Any:
+    if not raw:
+        return default if default is not None else {}
+    try:
+        return json.loads(raw)
+    except (ValueError, TypeError):
+        return default if default is not None else {}
+
 
 _SEARCH_SOURCES: dict[str, tuple[str, tuple[str, ...], str, str]] = {
     # source -> (table, like columns, order column, extra where)
@@ -121,30 +242,6 @@ def _like_pattern(needle: str) -> str:
     return f"%{escaped}%"
 
 
-def ensure_schema(db: GatewayDB | Path | str) -> None:
-    gateway = db if isinstance(db, GatewayDB) else GatewayDB(db)
-    marker = str(gateway.path.resolve())
-    with _INIT_LOCK:
-        if marker in _INITIALIZED:
-            return
-        with gateway.transaction() as conn:
-            conn.executescript(_EXTENSION_SCHEMA)
-        _INITIALIZED.add(marker)
-
-
-def dumps(value: Any) -> str:
-    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
-
-
-def loads(raw: str | None, default: Any = None) -> Any:
-    if not raw:
-        return default if default is not None else {}
-    try:
-        return json.loads(raw)
-    except (ValueError, TypeError):
-        return default if default is not None else {}
-
-
 class RouteStore:
     """所有 SQL 均强制带 uid 归属条件，避免跨用户串读/串写。"""
 
@@ -155,6 +252,12 @@ class RouteStore:
     @contextmanager
     def transaction(self) -> Iterator[sqlite3.Connection]:
         with self.db.transaction() as conn:
+            yield conn
+
+    @contextmanager
+    def write_transaction(self) -> Iterator[sqlite3.Connection]:
+        """先拿写锁的事务，供「先判后写」路径使用。"""
+        with self.db.write_transaction() as conn:
             yield conn
 
     # ── 通用设置 ────────────────────────────────────────────
@@ -180,41 +283,6 @@ class RouteStore:
         return self.list_events_with_truncation(
             uid, limit=limit, ts_from=ts_from, ts_to=ts_to
         )[0]
-
-    def list_events_with_truncation(
-        self, uid: str, *, limit: int = 500, ts_from: int | None = None, ts_to: int | None = None
-    ) -> tuple[list[dict[str, Any]], bool]:
-        """取窗口内最新 limit 条流水并按 seq 升序返回，同时报告是否触及扫描上限。
-
-        与 list_ledger 保持同一「保留近期数据」口径：超预算时按 seq DESC 截断，
-        再回正为 seq 升序以兼容既有按时间正序处理的调用方；uid 归属仍在 SQL 层强制。
-        """
-        sql = "SELECT * FROM ledger WHERE uid = ? AND kind = 'event'"
-        args: list[Any] = [uid]
-        if ts_from is not None:
-            sql += " AND ts >= ?"
-            args.append(ts_from)
-        if ts_to is not None:
-            sql += " AND ts < ?"
-            args.append(ts_to)
-        sql += " ORDER BY seq DESC LIMIT ?"
-        args.append(limit + 1)
-        with self.transaction() as conn:
-            rows = conn.execute(sql, args).fetchall()
-        truncated = len(rows) > limit
-        if truncated:
-            rows = rows[:limit]
-        events = [
-            {
-                "seq": r["seq"],
-                "ts": r["ts"],
-                "voided": bool(r["voided"]),
-                "payload": loads(r["payload_json"]),
-            }
-            for r in rows
-        ]
-        events.reverse()
-        return events, truncated
 
     def rewrite_event_category(self, uid: str, source: str, target: str) -> int:
         """作废旧流水并追加等价新流水：账本只追加，不原地改行。"""
@@ -630,7 +698,381 @@ class RouteStore:
             )
         return cur.rowcount > 0
 
-    # ── 生活志条目（gw_journal_entries；列表一律分页，旧 #73 教训） ──
+    # ── 任务（tasks 基础表 + gw_task_meta 扩展） ──────────────
+    def get_task_full(self, uid: str, task_id: str) -> dict[str, Any] | None:
+        """基础 tasks 行 + gw_task_meta 扩展列（均按 uid 归属过滤）。"""
+        with self.transaction() as conn:
+            row = conn.execute(
+                "SELECT t.*, m.agent_id, m.tz_offset_minutes, m.builtin, m.customized "
+                "FROM tasks t LEFT JOIN gw_task_meta m ON m.id = t.id "
+                "WHERE t.id = ? AND t.uid = ?",
+                (task_id, uid),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def list_tasks_full(self, uid: str) -> list[dict[str, Any]]:
+        with self.transaction() as conn:
+            rows = conn.execute(
+                "SELECT t.*, m.agent_id, m.tz_offset_minutes, m.builtin, m.customized "
+                "FROM tasks t LEFT JOIN gw_task_meta m ON m.id = t.id "
+                "WHERE t.uid = ? ORDER BY t.created_ts, t.id",
+                (uid,),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def list_enabled_tasks(self) -> list[dict[str, Any]]:
+        """调度器全量扫描用：跨 uid 的启用任务（含扩展列）。"""
+        with self.transaction() as conn:
+            rows = conn.execute(
+                "SELECT t.*, m.agent_id, m.tz_offset_minutes, m.builtin, m.customized, u.tz_offset_minutes AS user_tz "
+                "FROM tasks t LEFT JOIN gw_task_meta m ON m.id = t.id "
+                "LEFT JOIN users u ON u.uid = t.uid "
+                "WHERE t.enabled = 1"
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def update_task(self, uid: str, task_id: str, patch: dict[str, Any]) -> bool:
+        cols: dict[str, Any] = {}
+        for key in ("title", "instruction", "notify_channel"):
+            if key in patch:
+                cols[key] = patch[key]
+        if "trigger" in patch:
+            cols["trigger_json"] = dumps(patch["trigger"])
+        if "enabled" in patch:
+            cols["enabled"] = 1 if patch["enabled"] else 0
+        if "last_run_ts" in patch:
+            cols["last_run_ts"] = patch["last_run_ts"]
+        if not cols:
+            return True
+        cols["updated_ts"] = now_ms()
+        assignments = ", ".join(f"{k} = ?" for k in cols)
+        with self.transaction() as conn:
+            cur = conn.execute(
+                f"UPDATE tasks SET {assignments} WHERE id = ? AND uid = ?",
+                (*cols.values(), task_id, uid),
+            )
+        return cur.rowcount > 0
+
+    def delete_task(self, uid: str, task_id: str) -> bool:
+        with self.transaction() as conn:
+            cur = conn.execute("DELETE FROM tasks WHERE id = ? AND uid = ?", (task_id, uid))
+            conn.execute("DELETE FROM gw_task_meta WHERE id = ? AND uid = ?", (task_id, uid))
+            conn.execute("DELETE FROM gw_task_runs WHERE task_id = ? AND uid = ?", (task_id, uid))
+        return cur.rowcount > 0
+
+    def put_task_meta(
+        self,
+        uid: str,
+        task_id: str,
+        *,
+        agent_id: str | None = None,
+        tz_offset_minutes: int = 0,
+        builtin: str | None = None,
+        customized: bool = False,
+    ) -> None:
+        with self.transaction() as conn:
+            conn.execute(
+                """INSERT INTO gw_task_meta (id, uid, agent_id, tz_offset_minutes, builtin, customized)
+                   VALUES (?, ?, ?, ?, ?, ?)
+                   ON CONFLICT(id) DO UPDATE SET
+                     agent_id = COALESCE(excluded.agent_id, gw_task_meta.agent_id),
+                     tz_offset_minutes = excluded.tz_offset_minutes,
+                     builtin = COALESCE(excluded.builtin, gw_task_meta.builtin),
+                     customized = excluded.customized""",
+                (task_id, uid, agent_id, tz_offset_minutes, builtin, 1 if customized else 0),
+            )
+
+    def insert_task_run(
+        self, uid: str, task_id: str, status: str, detail: str | None = None, *, ts: int | None = None
+    ) -> dict[str, Any]:
+        ts = now_ms() if ts is None else ts
+        with self.transaction() as conn:
+            cur = conn.execute(
+                "INSERT INTO gw_task_runs (uid, task_id, ts, status, detail) VALUES (?, ?, ?, ?, ?)",
+                (uid, task_id, ts, status, detail),
+            )
+            seq = int(cur.lastrowid)
+        return {"seq": seq, "ts": ts, "status": status, "detail": detail}
+
+    def list_task_runs(self, uid: str, task_id: str, *, limit: int = 100) -> list[dict[str, Any]]:
+        with self.transaction() as conn:
+            rows = conn.execute(
+                "SELECT * FROM gw_task_runs WHERE uid = ? AND task_id = ? ORDER BY seq ASC LIMIT ?",
+                (uid, task_id, limit),
+            ).fetchall()
+        return [
+            {"ts": r["ts"], "status": r["status"], "detail": r["detail"]}
+            for r in rows
+        ]
+
+    def last_task_run(self, uid: str, task_id: str) -> dict[str, Any] | None:
+        with self.transaction() as conn:
+            row = conn.execute(
+                "SELECT * FROM gw_task_runs WHERE uid = ? AND task_id = ? ORDER BY seq DESC LIMIT 1",
+                (uid, task_id),
+            ).fetchone()
+        return {"ts": row["ts"], "status": row["status"], "detail": row["detail"]} if row else None
+
+    # ── 定时简报（jobs 自管域） ──────────────────────────────
+    def insert_job(self, uid: str, job_id: str, record: dict[str, Any]) -> dict[str, Any]:
+        if not _SAFE_JOB_ID.fullmatch(job_id):
+            raise ValueError("jobId 仅允许字母、数字、下划线与连字符")
+        ts = now_ms()
+        with self.transaction() as conn:
+            conn.execute(
+                """INSERT INTO gw_jobs (job_id, uid, title, enabled, routine_id, prompt_template,
+                   tool_allowlist_json, output_dir, require_review, cron, created_ts, updated_ts)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    job_id, uid, record["title"], 1 if record.get("enabled", True) else 0,
+                    record.get("routineId"), record.get("promptTemplate", ""),
+                    dumps(record.get("toolAllowlist", [])), record.get("outputDir", ""),
+                    1 if record.get("requireReview") else 0, record.get("cron"), ts, ts,
+                ),
+            )
+        for src in record.get("sources", []):
+            self.insert_job_source(uid, job_id, src)
+        return self.get_job(uid, job_id)  # type: ignore[return-value]
+
+    def get_job(self, uid: str, job_id: str) -> dict[str, Any] | None:
+        with self.transaction() as conn:
+            row = conn.execute(
+                "SELECT * FROM gw_jobs WHERE job_id = ? AND uid = ?", (job_id, uid)
+            ).fetchone()
+        return self._job_view(dict(row)) if row else None
+
+    def list_jobs(self, uid: str) -> list[dict[str, Any]]:
+        with self.transaction() as conn:
+            rows = conn.execute(
+                "SELECT * FROM gw_jobs WHERE uid = ? ORDER BY created_ts, job_id", (uid,)
+            ).fetchall()
+        return [self._job_view(dict(r)) for r in rows]
+
+    def list_enabled_jobs(self) -> list[dict[str, Any]]:
+        with self.transaction() as conn:
+            rows = conn.execute(
+                "SELECT j.*, u.tz_offset_minutes AS user_tz FROM gw_jobs j "
+                "LEFT JOIN users u ON u.uid = j.uid WHERE j.enabled = 1"
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def update_job(self, uid: str, job_id: str, patch: dict[str, Any]) -> bool:
+        cols: dict[str, Any] = {}
+        mapping = {
+            "title": "title",
+            "routineId": "routine_id",
+            "promptTemplate": "prompt_template",
+            "outputDir": "output_dir",
+            "cron": "cron",
+        }
+        for key, col in mapping.items():
+            if key in patch:
+                cols[col] = patch[key]
+        if "enabled" in patch:
+            cols["enabled"] = 1 if patch["enabled"] else 0
+        if "requireReview" in patch:
+            cols["require_review"] = 1 if patch["requireReview"] else 0
+        if "toolAllowlist" in patch:
+            cols["tool_allowlist_json"] = dumps(patch["toolAllowlist"])
+        if not cols:
+            return True
+        cols["updated_ts"] = now_ms()
+        assignments = ", ".join(f"{k} = ?" for k in cols)
+        with self.transaction() as conn:
+            cur = conn.execute(
+                f"UPDATE gw_jobs SET {assignments} WHERE job_id = ? AND uid = ?",
+                (*cols.values(), job_id, uid),
+            )
+        return cur.rowcount > 0
+
+    def delete_job(self, uid: str, job_id: str) -> bool:
+        with self.transaction() as conn:
+            cur = conn.execute("DELETE FROM gw_jobs WHERE job_id = ? AND uid = ?", (job_id, uid))
+            conn.execute("DELETE FROM gw_job_sources WHERE job_id = ? AND uid = ?", (job_id, uid))
+            conn.execute("DELETE FROM gw_job_runs WHERE job_id = ? AND uid = ?", (job_id, uid))
+        return cur.rowcount > 0
+
+    @staticmethod
+    def _job_view(row: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "jobId": row["job_id"],
+            "uid": row["uid"],
+            "title": row["title"],
+            "enabled": bool(row["enabled"]),
+            "routineId": row["routine_id"],
+            "promptTemplate": row["prompt_template"],
+            "toolAllowlist": loads(row["tool_allowlist_json"], []),
+            "outputDir": row["output_dir"],
+            "requireReview": bool(row["require_review"]),
+            "cron": row["cron"],
+            "createdTs": row["created_ts"],
+            "updatedTs": row["updated_ts"],
+        }
+
+    def insert_job_source(self, uid: str, job_id: str, url: str, *, enabled: bool = True) -> None:
+        if not _SAFE_JOB_ID.fullmatch(job_id):
+            raise ValueError("jobId 仅允许字母、数字、下划线与连字符")
+        with self.transaction() as conn:
+            conn.execute(
+                "INSERT INTO gw_job_sources (uid, job_id, url, enabled) VALUES (?, ?, ?, ?)",
+                (uid, job_id, url, 1 if enabled else 0),
+            )
+
+    def list_job_sources(self, uid: str, job_id: str, *, enabled_only: bool = False) -> list[dict[str, Any]]:
+        sql = "SELECT * FROM gw_job_sources WHERE uid = ? AND job_id = ?"
+        if enabled_only:
+            sql += " AND enabled = 1"  # #113：禁用源不进入抓取，也不计入 partial 判定
+        sql += " ORDER BY seq"
+        with self.transaction() as conn:
+            rows = conn.execute(sql, (uid, job_id)).fetchall()
+        return [dict(r) for r in rows]
+
+    def begin_job_run(self, uid: str, job_id: str, run_date: str, run_id: str, started_ts: int) -> str:
+        """#109：同一 (job_id, run_date) 处于 running 时拒绝并发执行，返回 'conflict'。
+
+        #272 审查修复：running 行超过 STALE_RUNNING_MS 仍未收尾（进程崩溃遗留）按
+        stale 处理——转 failed 留痕并放行新 run，避免该 (job, run_date) 永久
+        conflict、调度器每 30s tick 无限重试。
+        """
+        # PR #272 评审发现：DEFERRED 事务下 SELECT-then-INSERT 并发会升级写锁失败
+        # （SQLITE_BUSY/500）或重复执行；改 BEGIN IMMEDIATE 串行化，并由部分唯一
+        # 索引 uq_gw_job_runs_running 兜底冲突。
+        with self.write_transaction() as conn:
+            existing = conn.execute(
+                "SELECT run_id, status, started_ts FROM gw_job_runs WHERE uid = ? AND job_id = ? AND run_date = ? ORDER BY started_ts DESC LIMIT 1",
+                (uid, job_id, run_date),
+            ).fetchone()
+            if existing is not None and existing["status"] == "running":
+                if now_ms() - existing["started_ts"] <= STALE_RUNNING_MS:
+                    return "conflict"
+                conn.execute(
+                    "UPDATE gw_job_runs SET status = 'failed', error_code = 'STALE_RUNNING_TIMEOUT', "
+                    "finished_ts = ?, notes = ? WHERE run_id = ? AND uid = ?",
+                    (
+                        now_ms(),
+                        "running 行超时未收尾，判定为进程中断遗留，自动转 failed（PR #272 评审发现）",
+                        existing["run_id"], uid,
+                    ),
+                )
+            try:
+                conn.execute(
+                    """INSERT INTO gw_job_runs (run_id, uid, job_id, run_date, started_ts, status)
+                       VALUES (?, ?, ?, ?, ?, 'running')""",
+                    (run_id, uid, job_id, run_date, started_ts),
+                )
+            except sqlite3.IntegrityError:
+                return "conflict"
+        return "created"
+
+    def finish_job_run(self, uid: str, run_id: str, patch: dict[str, Any]) -> dict[str, Any] | None:
+        with self.transaction() as conn:
+            row = conn.execute(
+                "SELECT * FROM gw_job_runs WHERE run_id = ? AND uid = ?", (run_id, uid)
+            ).fetchone()
+            if row is None:
+                return None
+            merged = dict(row)
+            for key, col in (
+                ("status", "status"), ("errorCode", "error_code"), ("outputPath", "output_path"),
+                ("model", "model"), ("toolCalls", "tool_calls"), ("tokens", "tokens"), ("notes", "notes"),
+            ):
+                if key in patch:
+                    merged[col] = patch[key]
+            merged["finished_ts"] = patch.get("finishedTs", now_ms())
+            conn.execute(
+                """UPDATE gw_job_runs SET finished_ts = ?, status = ?, error_code = ?, output_path = ?,
+                   model = ?, tool_calls = ?, tokens = ?, notes = ? WHERE run_id = ? AND uid = ?""",
+                (
+                    merged["finished_ts"], merged["status"], merged["error_code"], merged["output_path"],
+                    merged["model"], merged["tool_calls"], merged["tokens"], merged["notes"], run_id, uid,
+                ),
+            )
+        return self.get_job_run(uid, run_id)
+
+    def get_job_run(self, uid: str, run_id: str) -> dict[str, Any] | None:
+        with self.transaction() as conn:
+            row = conn.execute(
+                "SELECT * FROM gw_job_runs WHERE run_id = ? AND uid = ?", (run_id, uid)
+            ).fetchone()
+        return self._job_run_view(dict(row)) if row else None
+
+    def list_job_runs(self, uid: str, job_id: str, *, limit: int = 50) -> list[dict[str, Any]]:
+        with self.transaction() as conn:
+            rows = conn.execute(
+                "SELECT * FROM gw_job_runs WHERE uid = ? AND job_id = ? ORDER BY started_ts ASC LIMIT ?",
+                (uid, job_id, limit),
+            ).fetchall()
+        return [self._job_run_view(dict(r)) for r in rows]
+
+    def insert_skipped_job_run(
+        self, uid: str, job_id: str, run_date: str, now: int, notes: str
+    ) -> None:
+        """补跑窗口外错过的一次触发：只留 skipped 记录，不写产出文件。"""
+        with self.write_transaction() as conn:
+            conn.execute(
+                """INSERT INTO gw_job_runs
+                   (run_id, uid, job_id, run_date, started_ts, finished_ts, status, notes)
+                   VALUES (?, ?, ?, ?, ?, ?, 'skipped', ?)""",
+                (uuid.uuid4().hex, uid, job_id, run_date, now, now, notes),
+            )
+
+    def last_job_run_ts(self, uid: str, job_id: str) -> int | None:
+        with self.transaction() as conn:
+            row = conn.execute(
+                "SELECT MAX(started_ts) AS ts FROM gw_job_runs WHERE uid = ? AND job_id = ?", (uid, job_id)
+            ).fetchone()
+        return row["ts"] if row is not None and row["ts"] is not None else None
+
+    @staticmethod
+    def _job_run_view(row: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "runId": row["run_id"],
+            "jobId": row["job_id"],
+            "runDate": row["run_date"],
+            "startedTs": row["started_ts"],
+            "finishedTs": row["finished_ts"],
+            "status": row["status"],
+            "errorCode": row["error_code"],
+            "outputPath": row["output_path"],
+            "model": row["model"],
+            "toolCalls": row["tool_calls"],
+            "tokens": row["tokens"],
+        }
+
+    def list_events_with_truncation(
+        self, uid: str, *, limit: int = 500, ts_from: int | None = None, ts_to: int | None = None
+    ) -> tuple[list[dict[str, Any]], bool]:
+        """取窗口内最新 limit 条流水并按 seq 升序返回，同时报告是否触及扫描上限。
+
+        与 list_ledger 保持同一「保留近期数据」口径：超预算时按 seq DESC 截断，
+        再回正为 seq 升序以兼容既有按时间正序处理的调用方；uid 归属仍在 SQL 层强制。
+        """
+        sql = "SELECT * FROM ledger WHERE uid = ? AND kind = 'event'"
+        args: list[Any] = [uid]
+        if ts_from is not None:
+            sql += " AND ts >= ?"
+            args.append(ts_from)
+        if ts_to is not None:
+            sql += " AND ts < ?"
+            args.append(ts_to)
+        sql += " ORDER BY seq DESC LIMIT ?"
+        args.append(limit + 1)
+        with self.transaction() as conn:
+            rows = conn.execute(sql, args).fetchall()
+        truncated = len(rows) > limit
+        if truncated:
+            rows = rows[:limit]
+        events = [
+            {
+                "seq": r["seq"],
+                "ts": r["ts"],
+                "voided": bool(r["voided"]),
+                "payload": loads(r["payload_json"]),
+            }
+            for r in rows
+        ]
+        events.reverse()
+        return events, truncated
     def list_journal(
         self,
         uid: str,
@@ -663,7 +1105,6 @@ class RouteStore:
                 (*args, limit, offset),
             ).fetchall()
         return [self._journal_view(r) for r in rows], total
-
     def count_journal_by_date(self, uid: str, *, limit: int = MAX_SCAN_ROWS) -> list[tuple[str, int]]:
         """索引页专用：只传输 (date, count)，不把 10 万行正文读进内存。"""
         with self.transaction() as conn:
@@ -673,7 +1114,6 @@ class RouteStore:
                 (uid, limit),
             ).fetchall()
         return [(str(r["date"]), int(r["n"])) for r in rows]
-
     def search_source(
         self, uid: str, source: str, needle: str, *, limit: int = MAX_SEARCH_SCAN
     ) -> list[dict[str, Any]]:
@@ -707,7 +1147,6 @@ class RouteStore:
              "createdTs": r["created_ts"]}
             for r in rows
         ]
-
     def insert_journal(
         self, uid: str, entry_id: str, date: str, kind: str, title: str, content: str, payload: dict[str, Any]
     ) -> dict[str, Any]:
@@ -722,14 +1161,12 @@ class RouteStore:
             {"id": entry_id, "date": date, "kind": kind, "title": title, "content": content,
              "payload_json": dumps(payload), "created_ts": ts, "updated_ts": ts}
         )
-
     def get_journal(self, uid: str, entry_id: str) -> dict[str, Any] | None:
         with self.transaction() as conn:
             row = conn.execute(
                 "SELECT * FROM gw_journal_entries WHERE id = ? AND uid = ?", (entry_id, uid)
             ).fetchone()
         return self._journal_view(row) if row else None
-
     def update_journal(self, uid: str, entry_id: str, patch: dict[str, Any]) -> bool:
         cols: dict[str, Any] = {}
         for key in ("date", "kind", "title", "content"):
@@ -747,7 +1184,6 @@ class RouteStore:
                 (*cols.values(), entry_id, uid),
             )
         return cur.rowcount > 0
-
     def delete_journal(self, uid: str, entry_id: str) -> bool:
         with self.transaction() as conn:
             cur = conn.execute("DELETE FROM gw_journal_entries WHERE id = ? AND uid = ?", (entry_id, uid))

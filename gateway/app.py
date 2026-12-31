@@ -21,11 +21,12 @@ from .conversation.llm import LLMClient, LLMConfig
 from .conversation.memory import MemoryStore
 from .im.persist import BoundedSeenKeyStore, DbReceiptLedger, PersistentBindingStore
 from .im.registry import ImRegistry
-from .routes import crypto as route_crypto, dispatch
+from .routes import Download, crypto as route_crypto, dispatch
 from .routes.store import RouteStore
 from .config import GatewayConfig
 from .db import GatewayDB, now_ms
 from .rtc_client import RtcClient, RtcCommand, RtcContractError
+from .scheduler import Scheduler
 from .tools import ToolRegistry
 
 BODY_LIMIT = 1024 * 1024
@@ -68,6 +69,11 @@ class GatewayApp:
                     self.im.register_default(name, seen_store=BoundedSeenKeyStore(self.db, channel=name))
                 except KeyError:
                     pass
+        # 定时任务（离线回合）与定时简报由网关调度（#248：不再依赖 OP 的 JobTrigger）；
+        # OP_SCHEDULER_DISABLED=1 时跳过后台线程（测试确定性用，tick 仍可手动驱动）
+        self.scheduler = Scheduler(self.db)
+        if os.environ.get("OP_SCHEDULER_DISABLED") != "1":
+            self.scheduler.start()
 
     def make_server(self) -> ThreadingHTTPServer:
         app = self
@@ -347,6 +353,16 @@ class GatewayHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(raw)
 
+    def _send_download(self, download: Download) -> None:
+        raw = download.text.encode("utf-8")
+        self.send_response(download.status)
+        self.send_header("Content-Type", download.content_type)
+        self.send_header("Content-Disposition", f'attachment; filename="{download.filename}"')
+        self.send_header("Content-Length", str(len(raw)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(raw)
+
     def _read_json(self) -> dict[str, Any]:
         length = int(self.headers.get("Content-Length") or 0)
         if length > BODY_LIMIT:
@@ -381,6 +397,9 @@ class GatewayHandler(BaseHTTPRequestHandler):
                 self._serve_static(method, path)
                 return
             result = self._route(method, path, query)
+            if isinstance(result, Download):
+                self._send_download(result)
+                return
             if isinstance(result, tuple):
                 status, body, cookie = result
             else:
@@ -506,9 +525,11 @@ class GatewayHandler(BaseHTTPRequestHandler):
                 "steps": result.steps,
             }
 
-        # 扩展路由（缝 A）：命中返回 (status, body)，未命中返回 None
+        # 扩展路由（缝 A）：命中返回 (status, body) 或 Download，未命中返回 None
         ext = dispatch(method, path, query, self._read_json(), uid, {"db": app.db, "rtc": app.rtc, "config": app.config})
         if ext is not None:
+            if isinstance(ext, Download):
+                return ext
             status, body = ext
             return status, body, None
 
