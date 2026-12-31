@@ -14,7 +14,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 _MIGRATIONS: dict[int, str] = {
     1: """
@@ -113,6 +113,12 @@ _MIGRATIONS: dict[int, str] = {
     );
     CREATE INDEX IF NOT EXISTS idx_conversations_uid ON conversations(uid);
     """,
+
+    # 2: S6/S7/S8 时区引导（#184）：档案存 IANA 时区名 + 用户是否确认过时区
+    2: """
+    ALTER TABLE users ADD COLUMN timezone TEXT;
+    ALTER TABLE users ADD COLUMN tz_confirmed INTEGER;
+    """,
 }
 
 
@@ -170,7 +176,7 @@ class GatewayDB:
             return conn.execute("SELECT * FROM users WHERE uid = ?", (uid,)).fetchone()
 
     def update_user_profile(self, uid: str, patch: dict[str, Any]) -> sqlite3.Row | None:
-        allowed = {"avatar", "emoji", "color", "tz_offset_minutes"}
+        allowed = {"avatar", "emoji", "color", "tz_offset_minutes", "timezone", "tz_confirmed"}
         fields = [k for k in patch if k in allowed]
         if not fields:
             return self.get_user_by_uid(uid)

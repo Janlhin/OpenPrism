@@ -104,6 +104,10 @@ ROUTES: tuple[Route, ...] = (
 
     # export（仅本人数据）
     _route("GET", r"/api/export/data\.json", H.get_export_data, "export.dataJson"),
+
+    # tz 时区事实与确认（S6/S7/S8，Rules_Todo_Cron#184）
+    _route("GET", r"/api/tzinfo", H.get_tzinfo, "tz.info"),
+    _route("POST", r"/api/tzinfo/confirm", H.post_tz_confirm, "tz.confirm"),
 )
 
 

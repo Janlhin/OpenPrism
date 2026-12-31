@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { api, api2, type ModelProvider } from "../api";
+import { api, api2, type ModelProvider, type TzInfo } from "../api";
 import { InfoIcon } from "../icons";
 import { SyncPanel } from "./SyncPanel";
 
@@ -210,6 +210,8 @@ export function Settings() {
     interestThreshold: 3,
     embeddingProviderId: null,
   });
+  // S7/S8（Rules_Todo_Cron#184）：时区权威事实卡（时区名 / tzdb 版本 / NTP 校准态）
+  const [tzInfo, setTzInfo] = useState<TzInfo | null>(null);
 
   const reload = () => {
     api
@@ -222,6 +224,10 @@ export function Settings() {
         if (overview.config) setMemoryConfig(overview.config);
       })
       .catch(() => undefined);
+    api
+      .getTzInfo()
+      .then(setTzInfo)
+      .catch(() => setTzInfo(null));
   };
 
   useEffect(reload, []);
@@ -394,6 +400,31 @@ export function Settings() {
           Key 由你自己提供，只发往你配置的 baseURL，永不进日志、永不上传。数据存在你自己的设备上。
         </p>
       </div>
+
+      {/* 时区事实卡（S7 tzdb 版本展示 + S8 未校准标识，Rules_Todo_Cron#184） */}
+      {tzInfo && (
+        <div className="mb-5 rounded-xl border border-line bg-surface p-4">
+          <div className="flex items-center justify-between gap-3">
+            <div className="text-sm font-semibold text-ink">时区</div>
+            {tzInfo.calibrated === false && (
+              <span className="rounded-full bg-warm/15 px-2 py-0.5 text-[11px] font-medium text-warm">未校准</span>
+            )}
+          </div>
+          <p className="mt-1.5 font-mono text-sm text-ink">
+            {tzInfo.timezone ?? "未探测到（缝 B 不可达）"}
+            {tzInfo.utcOffset ? ` · UTC${tzInfo.utcOffset}` : ""}
+            {tzInfo.tzdbVersion ? ` · tzdb ${tzInfo.tzdbVersion}` : ""}
+          </p>
+          <p className="mt-1.5 text-xs leading-relaxed text-ink3">
+            {tzInfo.calibrated === true
+              ? "外部 NTP 校准正常；tzdb 版本决定历史换算（含 1986–1991 中国夏令时）。"
+              : tzInfo.calibrated === false
+                ? "外部 NTP 不可用，已降级用本机时钟，时间可能与权威时间有偏差；请检查网络后重试，或在 RTC 侧跑 clock 同步恢复可信时间。"
+                : "缝 B 未回传校准标志，无法判断 NTP 校准态（待 RTC 仓契约推进后自动显示）。"}
+            {!tzInfo.tzConfirmed && <span>时区尚未确认过，下次打开会弹一次引导。</span>}
+          </p>
+        </div>
+      )}
 
       {/* 已接入模型（平级列表；用哪个在会话右上角选） */}
       <div className="mb-4 space-y-2">

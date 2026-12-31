@@ -186,6 +186,19 @@ export interface MeLoose {
   face: FaceLoose;
   /** 用户档案时区（分钟；缺省 = 未上报，前端静默补报） */
   tzOffsetMinutes?: number;
+  /** 用户档案 IANA 时区名（S6 引导确认后落库；缺省 = 未确认过） */
+  timezone?: string;
+  /** 用户是否确认过时区（S6 首启引导的判据之一） */
+  tzConfirmed?: boolean;
+}
+
+/** GET /api/tzinfo（S6/S7/S8）：时区权威事实来自缝 B `now`；calibrated=null = 缝 B 未带校准标志（预留） */
+export interface TzInfo {
+  timezone: string | null;
+  tzdbVersion: string | null;
+  calibrated: boolean | null;
+  tzConfirmed: boolean;
+  utcOffset?: string | null;
 }
 
 /** 一条待发附件（浏览器加工后的形态） */
@@ -339,8 +352,21 @@ export const api = {
     }),
   logout: () => request<{ ok: boolean }>("/api/auth/logout", { method: "POST" }),
   me: () => request<MeLoose>("/api/auth/me"),
-  updateProfile: (patch: { avatar?: string; emoji?: string; color?: string; tzOffsetMinutes?: number }) =>
-    request<MeLoose>("/api/auth/profile", { method: "PUT", body: JSON.stringify(patch) }),
+  updateProfile: (patch: {
+    avatar?: string;
+    emoji?: string;
+    color?: string;
+    tzOffsetMinutes?: number;
+    timezone?: string;
+  }) => request<MeLoose>("/api/auth/profile", { method: "PUT", body: JSON.stringify(patch) }),
+
+  // ── 时区（S6/S7/S8，Rules_Todo_Cron#184） ─────────────────
+  getTzInfo: () => request<TzInfo>("/api/tzinfo"),
+  confirmTz: (input?: { timezone?: string }) =>
+    request<{ ok: boolean; timezone: string | null; tzConfirmed: boolean }>("/api/tzinfo/confirm", {
+      method: "POST",
+      body: JSON.stringify(input ?? {}),
+    }),
 
   // ── 模型接入（BYOK 多供应商） ──────────────────────────
   getModels: () => request<{ activeId: string | null; providers: ModelProvider[] }>("/api/models"),

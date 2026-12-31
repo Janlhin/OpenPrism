@@ -12,6 +12,8 @@ from typing import Mapping
 
 from .db import GatewayDB, now_ms
 
+TIMEZONE_RE = re.compile(r"^[A-Za-z0-9_+\-/]{1,64}(/[A-Za-z0-9_+\-]{1,64}){1,3}$|^(UTC|GMT|Etc/UTC|Etc/GMT)$")
+
 COOKIE_NAME = "op_session"
 SCRYPT_N = 16384
 SCRYPT_R = 8
@@ -59,6 +61,32 @@ def validate_password(password: str) -> str:
     if len(password) < 6:
         raise AuthError("password 至少 6 位", 400, "INVALID_PASSWORD")
     return password
+
+
+def validate_timezone(value: str) -> str:
+    """IANA 时区名校验（S6，Rules_Todo_Cron#184）：拒绝偏移量写法（如 +08:00）静默引导。
+
+    ZoneInfo 加载校验尽力而为：环境装了 tzdata 就强校验；纯正则合法但加载环境不支持时放行，
+    由 RTC 侧 install.py / ZoneInfo 兜底拒绝。
+    """
+    tz = value.strip()
+    if not TIMEZONE_RE.match(tz):
+        raise AuthError("timezone 需为 IANA 名（如 Asia/Shanghai），不接受 +08:00 这类偏移写法", 400, "INVALID_TZ")
+    try:
+        from zoneinfo import ZoneInfo
+
+        ZoneInfo(tz)
+    except Exception as exc:  # noqa: BLE001 - 尽力而为强校验，见下
+        # 环境完全无 tz 数据（如裸 Windows）时 UTC 也加载不了 → 放行，交 RTC install.py 校验；
+        # 只有「UTC 能加载而目标名加载不了」才判定为非法 IANA 名。
+        try:
+            from zoneinfo import ZoneInfo as _Z
+
+            _Z("UTC")
+        except Exception:  # noqa: BLE001
+            return tz
+        raise AuthError(f"timezone 不是可加载的 IANA 名: {tz}", 400, "INVALID_TZ") from exc
+    return tz
 
 
 def cookie_token(headers: Mapping[str, str]) -> str | None:
@@ -155,6 +183,10 @@ def user_me(db: GatewayDB, uid: str) -> dict[str, object]:
     }
     if row["tz_offset_minutes"] is not None:
         view["tzOffsetMinutes"] = row["tz_offset_minutes"]
+    # S6/S7（Rules_Todo_Cron#184）：档案 IANA 时区与「用户已确认过时区」标记
+    if row["timezone"] is not None:
+        view["timezone"] = row["timezone"]
+    view["tzConfirmed"] = bool(row["tz_confirmed"])
     return view
 
 
@@ -171,7 +203,20 @@ def update_profile(db: GatewayDB, uid: str, patch: Mapping[str, object]) -> dict
         if isinstance(raw, bool) or not isinstance(raw, int) or abs(raw) > 840:
             raise AuthError("tzOffsetMinutes 需为不超过 ±840 的整数（分钟）", 400, "INVALID_TZ")
         allowed["tz_offset_minutes"] = raw
-    col_map = {"avatar": "avatar", "emoji": "emoji", "color": "color"}
+    if patch.get("timezone") is not None:
+        allowed["timezone"] = validate_timezone(str(patch["timezone"]))
+    if "tzConfirmed" in patch and patch["tzConfirmed"] is not None:
+        raw_confirm = patch["tzConfirmed"]
+        if not isinstance(raw_confirm, bool):
+            raise AuthError("tzConfirmed 需为布尔值", 400, "INVALID_PROFILE")
+        allowed["tz_confirmed"] = 1 if raw_confirm else 0
+    col_map = {
+        "avatar": "avatar",
+        "emoji": "emoji",
+        "color": "color",
+        "timezone": "timezone",
+        "tz_confirmed": "tz_confirmed",
+    }
     db_fields = {col_map.get(k, k): v for k, v in allowed.items()}
     row = db.update_user_profile(uid, db_fields)
     if row is None:
