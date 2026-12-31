@@ -17,11 +17,14 @@ import time
 import urllib.error
 import urllib.request
 from abc import ABC, abstractmethod
+from collections import deque
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Callable, Mapping
 
 from .. import i18n
+
+SEEN_MEM_LIMIT = 4096  # #158：内存去重集合硬上限（无持久化 store 时兜底）
 
 
 class DeliveryState(str, Enum):
@@ -482,6 +485,7 @@ class ImChannelAdapter(ABC):
         clock: Callable[[], float] | None = None,
         http_timeout: float = 10.0,
         chunk_limit: int | None = None,
+        seen_store: Any = None,
     ) -> None:
         self._urlopen = urlopen or urllib.request.urlopen
         if chunk_limit is not None:
@@ -493,6 +497,8 @@ class ImChannelAdapter(ABC):
         self.http_timeout = http_timeout
         self._cursor: Any = None
         self._seen: set[str] = set()
+        self._seen_order: deque[str] = deque()
+        self._seen_store = seen_store
         self._pending: list[dict[str, Any]] = []
         self.last_bind_error: str | None = None
 
@@ -713,6 +719,23 @@ class ImChannelAdapter(ABC):
                     return f"{key}:{value[key]}"
         return ""
 
+    # ── 入站去重（#158：内存集合有硬上限，持久化 store 可选） ────
+    def _seen_has(self, key: str) -> bool:
+        if self._seen_store is not None and self._seen_store.contains(key):
+            return True
+        return key in self._seen
+
+    def _seen_remember(self, keys: list[str]) -> None:
+        for key in keys:
+            if not key:
+                continue
+            self._seen.add(key)
+            self._seen_order.append(key)
+            if self._seen_store is not None:
+                self._seen_store.add(key)
+        while len(self._seen_order) > SEEN_MEM_LIMIT:
+            self._seen.discard(self._seen_order.popleft())
+
     def drain_inbound(
         self,
         on_message: Callable[[InboundMessage], Any],
@@ -728,7 +751,7 @@ class ImChannelAdapter(ABC):
             pending_seen: list[str] = []
             for raw in batch:
                 key = self._message_key(raw) if isinstance(raw, Mapping) else ""
-                if key and key in self._seen:
+                if key and self._seen_has(key):
                     continue
                 payload = raw.get("payload") if isinstance(raw, Mapping) and "payload" in raw else raw
                 headers = raw.get("headers") if isinstance(raw, Mapping) and "headers" in raw else {}
@@ -740,7 +763,7 @@ class ImChannelAdapter(ABC):
                 if key:
                     pending_seen.append(key)
             # 只有循环完整结束才标记 seen 并推进游标
-            self._seen.update(pending_seen)
+            self._seen_remember(pending_seen)
             self.commit_cursor(cursor)
         return handled
 

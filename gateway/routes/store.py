@@ -80,6 +80,19 @@ CREATE TABLE IF NOT EXISTS gw_settings (
     value_json TEXT NOT NULL DEFAULT '{}',
     PRIMARY KEY (uid, key)
 );
+
+CREATE TABLE IF NOT EXISTS gw_journal_entries (
+    id TEXT PRIMARY KEY,
+    uid TEXT NOT NULL,
+    date TEXT NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'note',
+    title TEXT NOT NULL DEFAULT '',
+    content TEXT NOT NULL DEFAULT '',
+    payload_json TEXT NOT NULL DEFAULT '{}',
+    created_ts INTEGER NOT NULL,
+    updated_ts INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_gw_journal_uid_date ON gw_journal_entries(uid, date);
 """
 
 
@@ -535,3 +548,87 @@ class RouteStore:
                 "DELETE FROM containers WHERE container_id = ? AND uid = ?", (container_id, uid)
             )
         return cur.rowcount > 0
+
+    # ── 生活志条目（gw_journal_entries；列表一律分页，旧 #73 教训） ──
+    def list_journal(
+        self,
+        uid: str,
+        *,
+        date: str | None = None,
+        kind: str | None = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> tuple[list[dict[str, Any]], int]:
+        where = "WHERE uid = ?"
+        args: list[Any] = [uid]
+        if date is not None:
+            where += " AND date = ?"
+            args.append(date)
+        if kind is not None:
+            where += " AND kind = ?"
+            args.append(kind)
+        with self.transaction() as conn:
+            total = int(conn.execute(f"SELECT COUNT(*) FROM gw_journal_entries {where}", args).fetchone()[0])
+            rows = conn.execute(
+                f"SELECT * FROM gw_journal_entries {where} ORDER BY date DESC, created_ts DESC, id LIMIT ? OFFSET ?",
+                (*args, limit, offset),
+            ).fetchall()
+        return [self._journal_view(r) for r in rows], total
+
+    def insert_journal(
+        self, uid: str, entry_id: str, date: str, kind: str, title: str, content: str, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        ts = now_ms()
+        with self.transaction() as conn:
+            conn.execute(
+                """INSERT INTO gw_journal_entries (id, uid, date, kind, title, content, payload_json, created_ts, updated_ts)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (entry_id, uid, date, kind, title, content, dumps(payload), ts, ts),
+            )
+        return self._journal_view(
+            {"id": entry_id, "date": date, "kind": kind, "title": title, "content": content,
+             "payload_json": dumps(payload), "created_ts": ts, "updated_ts": ts}
+        )
+
+    def get_journal(self, uid: str, entry_id: str) -> dict[str, Any] | None:
+        with self.transaction() as conn:
+            row = conn.execute(
+                "SELECT * FROM gw_journal_entries WHERE id = ? AND uid = ?", (entry_id, uid)
+            ).fetchone()
+        return self._journal_view(row) if row else None
+
+    def update_journal(self, uid: str, entry_id: str, patch: dict[str, Any]) -> bool:
+        cols: dict[str, Any] = {}
+        for key in ("date", "kind", "title", "content"):
+            if key in patch:
+                cols[key] = patch[key]
+        if "payload" in patch:
+            cols["payload_json"] = dumps(patch["payload"])
+        if not cols:
+            return True
+        cols["updated_ts"] = now_ms()
+        assignments = ", ".join(f"{k} = ?" for k in cols)
+        with self.transaction() as conn:
+            cur = conn.execute(
+                f"UPDATE gw_journal_entries SET {assignments} WHERE id = ? AND uid = ?",
+                (*cols.values(), entry_id, uid),
+            )
+        return cur.rowcount > 0
+
+    def delete_journal(self, uid: str, entry_id: str) -> bool:
+        with self.transaction() as conn:
+            cur = conn.execute("DELETE FROM gw_journal_entries WHERE id = ? AND uid = ?", (entry_id, uid))
+        return cur.rowcount > 0
+
+    @staticmethod
+    def _journal_view(row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "id": row["id"],
+            "date": row["date"],
+            "kind": row["kind"],
+            "title": row["title"],
+            "content": row["content"],
+            "payload": loads(row["payload_json"]),
+            "createdTs": row["created_ts"],
+            "updatedTs": row["updated_ts"],
+        }

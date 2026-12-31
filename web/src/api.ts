@@ -1294,6 +1294,23 @@ export interface ArtifactsViewLoose {
   planGuides: { planId: string; title: string; scope: string; details: string; ts: number }[];
 }
 
+export interface JournalEntryLoose {
+  id: string;
+  date: string;
+  kind: "note" | "highlight" | "milestone";
+  title: string;
+  content: string;
+  payload?: Record<string, unknown>;
+  createdTs: number;
+  updatedTs: number;
+}
+export interface JournalEntriesPageLoose {
+  items: JournalEntryLoose[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
 export const apiJournal = {
   index: () => request<JournalIndexLoose>(`/api/journal/index?tz=${browserTzOffsetMinutes()}`),
   day: (date: string) =>
@@ -1303,6 +1320,29 @@ export const apiJournal = {
       `/api/journal/edition?kind=${encodeURIComponent(kind)}&key=${encodeURIComponent(key)}&tz=${browserTzOffsetMinutes()}`,
     ),
   artifacts: () => request<ArtifactsViewLoose>("/api/artifacts"),
+  entries: (input: { date?: string; kind?: string; limit?: number; offset?: number }) => {
+    const params = new URLSearchParams({ tz: String(browserTzOffsetMinutes()) });
+    if (input.date) params.set("date", input.date);
+    if (input.kind) params.set("kind", input.kind);
+    if (input.limit !== undefined) params.set("limit", String(input.limit));
+    if (input.offset !== undefined) params.set("offset", String(input.offset));
+    return request<JournalEntriesPageLoose>(`/api/journal/entries?${params.toString()}`);
+  },
+  createEntry: (input: { date: string; kind?: JournalEntryLoose["kind"]; title?: string; content: string }) =>
+    request<{ entry: JournalEntryLoose }>("/api/journal/entries", {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+  updateEntry: (
+    id: string,
+    input: { date?: string; kind?: JournalEntryLoose["kind"]; title?: string; content?: string },
+  ) =>
+    request<{ entry: JournalEntryLoose }>(`/api/journal/entries/${encodeURIComponent(id)}`, {
+      method: "PUT",
+      body: JSON.stringify(input),
+    }),
+  deleteEntry: (id: string) =>
+    request<{ ok: boolean }>(`/api/journal/entries/${encodeURIComponent(id)}`, { method: "DELETE" }),
 };
 
 // ── P3: 7 天实验 & 跨四域全局搜索 ──────────────────────────────────
@@ -1336,6 +1376,8 @@ export interface GlobalSearchResultLoose {
   query: string;
   memories: { id: string; kind: string; content: string; date: string; route: string }[];
   ledger: { seq: number; kind: "event" | "plan"; title: string; snippet: string; date: string; route: string }[];
+  /** 缝 A 回填（#246/#249）：生活志条目命中 */
+  journal?: { id: string; title: string; content: string; date: string; route: string }[];
   conversations: { cid: string; title: string; snippet: string; date: string; route: string }[];
   notifications: { seq: number; snippet: string; date: string; route: string }[];
 }
