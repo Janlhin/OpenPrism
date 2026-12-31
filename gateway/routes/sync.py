@@ -22,6 +22,7 @@ import re
 import shutil
 import sqlite3
 import subprocess
+import sys
 import threading
 import urllib.parse
 import uuid
@@ -29,7 +30,7 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from ..db import GatewayDB, now_ms
-from . import crypto
+from . import crypto, netguard
 from .handlers import Context, RouteError
 
 DEV_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
@@ -254,6 +255,8 @@ def _assert_safe_remote_url(url: str) -> None:
     parsed = urllib.parse.urlsplit(url)
     if parsed.scheme not in ALLOWED_GIT_SCHEMES or not parsed.netloc or parsed.username or parsed.password:
         raise RouteError(400, "url 仅允许不含凭据的 http(s) 地址", "INVALID_ARGUMENT")
+    # git ls-remote/fetch/push 由服务端代发请求：必须过共享 netguard（含 DNS 全解析与 IP pinning 口径）
+    netguard.validate_url(url)
 
 
 def _git(
@@ -864,6 +867,8 @@ def post_sync_apply(ctx: Context) -> tuple[int, dict[str, Any]]:
     except RouteError:
         raise
     except sqlite3.IntegrityError as exc:
-        raise RouteError(400, f"回灌数据违反约束，已整体回滚：{exc}", "INVALID_ARGUMENT") from exc
+        # 原始约束错误含表名/唯一键等内部结构，只写服务端日志；用户仅见固定文案与稳定错误码
+        sys.stderr.write(f"[gateway] sync apply integrity error: {exc!r}\n")
+        raise RouteError(400, "回灌数据违反约束，已整体回滚（SYNC_APPLY_CONSTRAINT）", "SYNC_APPLY_CONSTRAINT") from exc
     _save_settings(ctx.deps.db, ctx.uid, {"last_sync_ts": now_ms()})
     return 200, {"ok": True, "imported": imported}

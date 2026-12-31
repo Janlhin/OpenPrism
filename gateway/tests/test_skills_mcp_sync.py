@@ -17,6 +17,7 @@ import os
 import queue
 import re
 import socket
+import sqlite3
 import struct
 import subprocess
 import tarfile
@@ -65,8 +66,12 @@ class SyncRoutesBaseTest(unittest.TestCase):
         for uid, name in ((UID1, "alice"), (UID2, "bob")):
             salt = hashlib.sha256(uid.encode()).hexdigest()[:32]
             self.db.insert_user(uid, name, salt, "hash", 1700000000000)
+        # Git 远端 URL 也走 netguard.validate_url（含 DNS 校验）；单测固定公网解析，避免依赖外网 DNS
+        self._dns_patch = mock.patch.object(netguard, "_resolve_host", lambda host: ["140.82.114.4"])
+        self._dns_patch.start()
 
     def tearDown(self) -> None:
+        self._dns_patch.stop()
         self.mock.__exit__(None, None, None)
         if self._prev_docker_env is None:
             os.environ.pop("OP_SKILLS_DOCKER", None)
@@ -435,7 +440,11 @@ class GitSyncTest(SyncRoutesBaseTest):
         self.assertEqual(status, 200)
         status, overview = self.call("GET", "/api/sync/overview")
         self.assertEqual(status, 200)
-        self.assertEqual(overview["repoDir"], str(self.make_repo()))
+        expected = self.make_repo()
+        # Windows CI 的 temp 目录可能是 8.3 短路径（RUNNER~1），设置落库时已 resolve() 成长路径；
+        # 参照 #270 范式验证两者指向同一文件，而非路径字符串全等。
+        self.assertEqual(Path(overview["repoDir"]).resolve(), expected.resolve())
+        self.assertTrue(os.path.samefile(overview["repoDir"], expected))
         self.assertFalse(overview["dirty"])
 
     def test_remote_crud_and_token_masking(self) -> None:
@@ -577,7 +586,8 @@ class SkillsDockerPipelineTest(SyncRoutesBaseTest):
         stages = [list(args) for args, _ in calls]
         self.assertEqual(stages, [
             ["image", "inspect", SK._BASE_IMAGE],
-            ["run", "-d", "--name", mock.ANY, SK._BASE_IMAGE, "sleep", "600"],
+            ["run", "-d", "--name", mock.ANY, "--network=none", "--memory=512m", "--pids-limit=256",
+             SK._BASE_IMAGE, "sleep", "600"],
             ["cp", mock.ANY, mock.ANY],
             ["exec", mock.ANY, "python", "-c", mock.ANY],
             ["commit", mock.ANY, mock.ANY],
@@ -598,7 +608,8 @@ class SkillsDockerPipelineTest(SyncRoutesBaseTest):
         stages = [list(args) for args, _ in calls]
         self.assertEqual(stages, [
             ["image", "inspect", SK._BASE_IMAGE],
-            ["run", "-d", "--name", mock.ANY, SK._BASE_IMAGE, "sleep", "600"],
+            ["run", "-d", "--name", mock.ANY, "--network=none", "--memory=512m", "--pids-limit=256",
+             SK._BASE_IMAGE, "sleep", "600"],
             ["cp", mock.ANY, mock.ANY],
             ["rm", "-f", mock.ANY],  # 失败容器独立清理
         ])
@@ -606,7 +617,11 @@ class SkillsDockerPipelineTest(SyncRoutesBaseTest):
         with self.db.transaction() as conn:
             row = conn.execute("SELECT status, install_error FROM gw_skills WHERE id = ?", (sid,)).fetchone()
         self.assertEqual(row["status"], "failed")
-        self.assertIn("超时", row["install_error"])  # 保留原始错误
+        self.assertIn("SKILL_DOCKER_TIMEOUT", row["install_error"])
+        self.assertIn("超时", row["install_error"])
+        self.assertNotIn("docker ", row["install_error"])
+        events = SK.HUB.snapshot(f"{UID1}/{sid}")
+        self.assertEqual(events[-1].get("code"), "SKILL_DOCKER_TIMEOUT")
 
     def test_docker_exec_failure_preserves_error_and_cleans(self) -> None:
         calls: list[tuple[list[str], int]] = []
@@ -617,17 +632,44 @@ class SkillsDockerPipelineTest(SyncRoutesBaseTest):
         with self.db.transaction() as conn:
             row = conn.execute("SELECT status, install_error FROM gw_skills WHERE id = ?", (sid,)).fetchone()
         self.assertEqual(row["status"], "failed")
-        self.assertIn("容器内验证未通过", row["install_error"])
+        self.assertEqual(SK.HUB.snapshot(f"{UID1}/{sid}")[-1].get("code"), "SKILL_INSTALL_FAILED")
+        self.assertIn("SKILL_INSTALL_FAILED", row["install_error"])
+        self.assertNotIn("容器内验证未通过", row["install_error"])
 
     def test_docker_base_image_missing_fails_without_cleanup(self) -> None:
         calls: list[tuple[list[str], int]] = []
-        sid = self.run_pipeline(self.fake_docker(calls, fail_stage="image"))
+        stderr = io.StringIO()
+        with mock.patch("sys.stderr", stderr):
+            sid = self.run_pipeline(self.fake_docker(calls, fail_stage="image"))
         self.assertEqual([list(args) for args, _ in calls], [["image", "inspect", SK._BASE_IMAGE]])
         self.assertFalse(any(a[0] == "rm" for a, _ in calls))  # 容器未启动：无清理
         with self.db.transaction() as conn:
             row = conn.execute("SELECT status, install_error FROM gw_skills WHERE id = ?", (sid,)).fetchone()
         self.assertEqual(row["status"], "failed")
-        self.assertIn("基础镜像", row["install_error"])
+        self.assertIn("SKILL_BASE_IMAGE_MISSING", row["install_error"])
+        self.assertNotIn("deploy/skill-base.Dockerfile", row["install_error"])
+        self.assertIn("deploy/skill-base.Dockerfile", stderr.getvalue())  # 原始错误只写服务端日志
+
+    def test_install_error_converges_to_readable_summary(self) -> None:
+        """InstallError 分支的 OSError/内部路径只写 stderr，SSE 与落库只给稳定码 + 中文摘要。"""
+        raw = "docker 调用失败：[Errno 2] No such file or directory: '/srv/app/deploy/skill-base.Dockerfile'"
+
+        def fake(args: list[str], *, timeout: int, input_bytes: bytes | None = None):
+            raise SK.InstallError(raw)
+
+        stderr = io.StringIO()
+        with mock.patch("sys.stderr", stderr):
+            sid = self.run_pipeline(fake)
+        with self.db.transaction() as conn:
+            row = conn.execute("SELECT status, install_error FROM gw_skills WHERE id = ?", (sid,)).fetchone()
+        self.assertEqual(row["status"], "failed")
+        self.assertIn("SKILL_DOCKER_UNAVAILABLE", row["install_error"])
+        self.assertNotIn("Dockerfile", row["install_error"])
+        self.assertNotIn("Errno", row["install_error"])
+        events = SK.HUB.snapshot(f"{UID1}/{sid}")
+        self.assertEqual(events[-1].get("code"), "SKILL_DOCKER_UNAVAILABLE")
+        self.assertNotIn("/srv/app", json.dumps(events, ensure_ascii=False))
+        self.assertIn(raw, stderr.getvalue())
 
 
 class NetGuardSecurityTest(SyncRoutesBaseTest):
@@ -682,6 +724,25 @@ class NetGuardSecurityTest(SyncRoutesBaseTest):
             SK.install_zip_upload(UID1, make_multipart(bytes(raw)),
                                   "multipart/form-data; boundary=x", self.ctx())
         self.assertEqual(caught.exception.status, 400)
+
+    def test_non_global_and_special_ips_rejected_across_mcp_and_skill_paths(self) -> None:
+        """100.64.0.1 / 192.0.0.9 / 192.88.99.1 非 is_private/is_reserved，须由 is_global + 特殊段守住。"""
+        class _Boom:
+            def open(self, *a: Any, **kw: Any) -> Any:
+                raise AssertionError("校验失败不应发起任何网络请求")
+
+        for ip in ("100.64.0.1", "192.0.0.9", "192.88.99.1"):
+            with self.assertRaises(H.RouteError) as caught:
+                netguard.assert_public_ip(ip)
+            self.assertEqual(caught.exception.status, 400, ip)
+            status, _ = self.call("POST", "/api/mcps", {"name": "bad", "url": f"http://{ip}/mcp"})
+            self.assertEqual(status, 400, ip)
+            with mock.patch.object(netguard, "_resolve_host", lambda host, _ip=ip: [_ip]):
+                status, _ = self.call("POST", "/api/mcps", {"name": "bad", "url": "https://rebind.example/mcp"})
+            self.assertEqual(status, 400, ip)
+            with mock.patch.object(netguard, "OPENER", _Boom()):
+                with self.assertRaises(H.RouteError):
+                    SK.fetch_archive(f"http://{ip}/pack.zip")
 
     def test_zip_chunked_read_rejects_over_limit_member(self) -> None:
         # 收紧单文件上限，验证超大成员解压被拒且收敛为 400（上限回归）
@@ -802,6 +863,25 @@ class SyncApplyOwnershipTest(SyncRoutesBaseTest):
         (repo / "openprism-sync.json").write_bytes(b"x" * (SYNC.MAX_APPLY_BUNDLE_BYTES + 1))
         status, body = self.call("POST", "/api/sync/apply")
         self.assertEqual((status, body.get("code")), (400, "ARCHIVE_TOO_LARGE"))
+
+    def test_integrity_error_converges_to_fixed_message_and_logs_original(self) -> None:
+        repo = SYNC._allowed_repo_root(self.data, UID1) / "repo"
+        repo.mkdir(parents=True, exist_ok=True)
+        self.call("PUT", "/api/sync/settings", {"repoDir": str(repo)})
+        (repo / "openprism-sync.json").write_text(
+            json.dumps({"uid": UID1, "data": {"conversations": [{"id": "c-own", "title": "新标题"}]}}),
+            encoding="utf-8",
+        )
+        raw = "UNIQUE constraint failed: conversations.id"
+        stderr = io.StringIO()
+        with mock.patch("sys.stderr", stderr), \
+                mock.patch.object(SYNC, "_upsert_owned", side_effect=sqlite3.IntegrityError(raw)):
+            status, body = self.call("POST", "/api/sync/apply")
+        self.assertEqual((status, body.get("code")), (400, "SYNC_APPLY_CONSTRAINT"))
+        self.assertNotIn("UNIQUE", body["error"])
+        self.assertNotIn("conversations.id", body["error"])
+        self.assertNotIn("sqlite3", body["error"])
+        self.assertIn(raw, stderr.getvalue())
 
 
 class NetGuardPinningTest(SyncRoutesBaseTest):
@@ -933,6 +1013,43 @@ class GitHardeningTest(SyncRoutesBaseTest):
                 "name": "origin", "url": url, "enabled": False, "platform": "github", "repoType": "",
             })
             self.assertEqual(status, 400, url)
+
+    def test_remote_rejects_internal_loopback_and_non_global_urls(self) -> None:
+        for url in (
+            "http://127.0.0.1:8080/a.git",
+            "http://169.254.169.254/latest/meta-data",
+            "http://10.0.0.5/a.git",
+            "http://100.64.0.1/a.git",
+            "http://192.0.0.9/a.git",
+            "http://192.88.99.1/a.git",
+            "http://localhost/a.git",
+        ):
+            status, body = self.call("POST", "/api/sync/remotes", {
+                "name": "origin", "url": url, "enabled": False, "platform": "github", "repoType": "",
+            })
+            self.assertEqual((status, body.get("code")), (400, "INVALID_ARGUMENT"), url)
+        # DNS 解析到内网地址的自托管 Git 同样被拒
+        with mock.patch.object(netguard, "_resolve_host", lambda host: ["192.168.1.10"]):
+            status, _ = self.call("POST", "/api/sync/remotes", {
+                "name": "origin", "url": "https://git.internal.example/a.git",
+                "enabled": False, "platform": "github", "repoType": "",
+            })
+        self.assertEqual(status, 400)
+        with self.db.transaction() as conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM gw_sync_remotes WHERE uid = ?", (UID1,)).fetchone()[0], 0)
+
+    def test_legacy_internal_remote_row_blocked_before_git(self) -> None:
+        with self.db.transaction() as conn:
+            conn.execute(
+                "INSERT INTO gw_sync_remotes (id, uid, name, url, branch, auth_user, token_enc, enabled,"
+                " platform, repo_type, created_ts, updated_ts)"
+                " VALUES ('r-ssrf', ?, 'origin', 'http://169.254.169.254/latest/meta-data', 'main', '', '', 1,"
+                " 'github', '', 1, 1)",
+                (UID1,),
+            )
+        with mock.patch.object(SYNC, "_git", side_effect=AssertionError("内网远端不应调用 git")):
+            status, body = self.call("POST", "/api/sync/remotes/r-ssrf/test")
+        self.assertEqual((status, body.get("code")), (400, "INVALID_ARGUMENT"))
 
     def test_credentials_via_extra_header_not_url(self) -> None:
         rid = self.create_remote()

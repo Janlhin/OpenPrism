@@ -4,7 +4,7 @@
 必须先过 `validate_url`，且实际连接必须经 `OPENER`**：
 - 仅允许 http(s) scheme、拒绝内嵌凭据、拒绝 fragment、拒绝 localhost/.localhost/.local 主机；
 - IP 直写目标与 DNS 解析后的每个结果 IP 都要过 `assert_public_ip`
-  （拒环回/链路本地/私网/保留/组播/未指定地址）；
+  （要求 `is_global`，并拒环回/链路本地/私网/保留/组播/未指定地址及 IANA 特殊用途段）；
 - `OPENER` 在每次连接时重新解析并校验，**直接连接已验证 IP**（保留原始 Host 与 TLS SNI，
   从而消除「先校验 DNS、再由 urllib 二次解析」的 DNS rebinding TOCTOU）；
 - 显式 `ProxyHandler` 禁用：代理会自行解析目标，使 IP pinning 失效；
@@ -41,18 +41,41 @@ def _resolve_host(host: str) -> list[str]:
     return [info[4][0] for info in infos]
 
 
+# IANA 特殊用途地址段：不同 Python 版本对 `is_global`/`is_private` 的分类存在差异
+# （如 CGNAT 100.64.0.0/10、192.0.0.9/32、192.88.99.0/24），显式拒绝以免 SSRF 绕过。
+_DENY_SPECIAL_NETWORKS = tuple(ipaddress.ip_network(cidr) for cidr in (
+    "0.0.0.0/8",
+    "100.64.0.0/10",      # CGNAT / 共享地址空间
+    "169.254.0.0/16",     # 链路本地 / 云元数据
+    "192.0.0.0/24",       # IETF 协议分配（含 192.0.0.9/10 任播）
+    "192.0.2.0/24",       # TEST-NET-1
+    "192.88.99.0/24",     # 6to4 中继任播（已弃用）
+    "198.18.0.0/15",      # 基准测试
+    "198.51.100.0/24",    # TEST-NET-2
+    "203.0.113.0/24",     # TEST-NET-3
+    "240.0.0.0/4",        # 保留
+    "::/128",             # IPv6 未指定
+    "fc00::/7",           # IPv6 唯一本地
+    "fe80::/10",          # IPv6 链路本地
+    "ff00::/8",           # IPv6 组播
+    "2001:db8::/32",      # IPv6 文档
+))
+
+
 def assert_public_ip(ip_text: str) -> None:
     try:
         ip = ipaddress.ip_address(ip_text)
     except ValueError:
         return
     if (
-        ip.is_loopback
+        not ip.is_global
+        or ip.is_loopback
         or ip.is_link_local
         or ip.is_private
         or ip.is_reserved
         or ip.is_multicast
         or ip.is_unspecified
+        or any(ip in net for net in _DENY_SPECIAL_NETWORKS)
     ):
         raise RouteError(400, f"目标地址指向内网/保留地址（{ip}），已拒绝", "INVALID_ARGUMENT")
 

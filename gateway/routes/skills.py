@@ -6,7 +6,8 @@
 - #43：下载与解压流式限幅——下载字节总量、单文件/总量/条目数上限在展开前逐条检查；
 - #44：任何归档校验失败都以异常收敛为 400，不逃逸成未捕获异常；
 - #70：产物扫描有数量/单文件/总字节上限；
-- #77 / #32：所有 docker CLI 调用带超时，失败容器用独立短超时 `rm -f` 清理并保留原始错误；
+- #77 / #32：所有 docker CLI 调用带超时，失败容器用独立短超时 `rm -f` 清理；原始错误只写服务端日志，
+  对用户仅给可读中文摘要 + 稳定错误码，不泄漏路径/子进程输出；
 - #205：SSE 客户端断连（BrokenPipe/ConnectionReset）立即终止推送并注销订阅者，另带心跳。
 """
 
@@ -272,12 +273,16 @@ def parse_frontmatter(content: str) -> tuple[dict[str, str], str]:
     return meta, body
 
 
-def _emit(uid: str, sid: str, phase: str, percent: int, message: str = "", error: str = "") -> None:
+def _emit(
+    uid: str, sid: str, phase: str, percent: int, message: str = "", error: str = "", *, code: str = ""
+) -> None:
     event: dict[str, Any] = {"phase": phase, "percent": percent}
     if message:
         event["message"] = message
     if error:
         event["error"] = error
+    if code:
+        event["code"] = code
     HUB.emit(f"{uid}/{sid}", event)
 
 
@@ -483,6 +488,18 @@ def _docker(args: list[str], *, timeout: int, input_bytes: bytes | None = None) 
         raise InstallError(f"docker 调用失败：{exc}") from exc
 
 
+def _install_error_summary(exc: InstallError) -> tuple[str, str]:
+    """InstallError → (稳定错误码, 可读中文摘要)；原始异常绝不回传用户。"""
+    text = str(exc)
+    if "超时" in text:
+        return "SKILL_DOCKER_TIMEOUT", "安装环境执行超时，请稍后重试"
+    if "基础镜像" in text:
+        return "SKILL_BASE_IMAGE_MISSING", "安装环境未就绪，请联系管理员配置基础镜像"
+    if "docker 调用失败" in text:
+        return "SKILL_DOCKER_UNAVAILABLE", "安装环境不可用，请稍后重试"
+    return "SKILL_INSTALL_FAILED", "技能安装失败，请稍后重试"
+
+
 def run_install_pipeline(job: _Job) -> None:
     uid, sid = job.uid, job.sid
     root = skill_dir(job.data_dir, uid, sid)
@@ -516,7 +533,11 @@ def run_install_pipeline(job: _Job) -> None:
         exists = _docker(["image", "inspect", _BASE_IMAGE], timeout=_DOCKER_TIMEOUTS["exists"])
         if exists is None or exists.returncode != 0:
             raise InstallError(f"基础镜像 {_BASE_IMAGE} 不存在，请先构建 deploy/skill-base.Dockerfile")
-        started = _docker(["run", "-d", "--name", cid, _BASE_IMAGE, "sleep", "600"], timeout=_DOCKER_TIMEOUTS["run"])
+        started = _docker(
+            ["run", "-d", "--name", cid, "--network=none", "--memory=512m", "--pids-limit=256",
+             _BASE_IMAGE, "sleep", "600"],
+            timeout=_DOCKER_TIMEOUTS["run"],
+        )
         if started is None or started.returncode != 0:
             raise InstallError("安装容器启动失败")
         container_up = True
@@ -542,11 +563,15 @@ def run_install_pipeline(job: _Job) -> None:
         })
         _emit(uid, sid, "done", 100, "安装完成（沙箱镜像已固化）")
     except InstallError as exc:
-        _mark_failed(job.db, uid, sid, str(exc))
-        _emit(uid, sid, "failed", 100, error=str(exc))
+        # 详细异常只写服务端日志（#77）；对用户只给可读摘要 + 稳定错误码，不泄漏路径/子进程输出
+        sys.stderr.write(f"[gateway] skill install failed: {exc!r}\n")
+        code, summary = _install_error_summary(exc)
+        message = f"{summary}（{code}）"
+        _mark_failed(job.db, uid, sid, message)
+        _emit(uid, sid, "failed", 100, error=message, code=code)
     finally:
         if container_up:
-            # 独立短超时清理（#32）；保留原始失败信息（#77）
+            # 独立短超时清理（#32）；原始失败信息仅写 stderr
             try:
                 _docker(["rm", "-f", cid], timeout=_DOCKER_TIMEOUTS["cleanup"])
             except InstallError:
