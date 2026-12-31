@@ -109,7 +109,7 @@ class SeamAApiTest(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(today["date"], "2026-12-31")  # 来自缝 B，非网关本地计算
         self.assertEqual(today["plansSource"], "projection")
-        self.assertEqual(self.mock.last_body["command"], "status")
+        self.assertEqual(self.mock.last_body["command"], "now")
         self.assertEqual(self.mock.last_body["params"], {})  # tz 属 RTC 权威，不透传
         self.assertEqual(self.mock.last_body["workspace"], str((self.data.resolve() / "rtc" / uid)))
 

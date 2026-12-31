@@ -62,6 +62,7 @@ class RtcCommand:
     """缝 B 命令名（与语言无关的字符串，不绑定任何 RTC Python 实现）。"""
 
     STATUS = "status"
+    NOW = "now"
     SCHEDULE = "schedule"
     HISTORY = "history"
     DUE = "due"
@@ -92,8 +93,8 @@ def workspace_for_uid(uid: str, data_dir: Path | str) -> Path:
 # 只把与提醒相关的字段按核参数名映射过去；日期/时间判定全在 RTC 核内。
 _RTC_ALLOWED: dict[str, frozenset[str]] = {
     "status": frozenset({"context", "now"}),
-    "schedule": frozenset({"date", "from", "days", "month", "json"}),
-    "history": frozenset({"date", "month", "range", "json"}),
+    "schedule": frozenset({"date", "month", "query", "kind", "json"}),
+    "history": frozenset({"date", "month", "range", "query", "kind", "json"}),
     "due": frozenset({"now", "dry_run", "bootstrap", "dryRun"}),
     "plan": frozenset({"force", "reset_ringing", "for_date", "dry_run", "preview", "now", "dryRun"}),
     "create": frozenset({"title", "when", "start", "end", "rrule", "owner", "deadline", "pre_remind", "ddl_ladder", "snooze", "uid"}),
@@ -103,6 +104,7 @@ _RTC_ALLOWED: dict[str, frozenset[str]] = {
     "postpone": frozenset({"window", "to", "days", "deadline", "windowId"}),
     "cancel": frozenset({"window", "uid", "alias", "date", "undo", "windowId", "taskId"}),
     "simulate": frozenset({"date", "now"}),
+    "now": frozenset({"json", "caller"}),
 }
 
 def translate_params(command: str, params: Mapping[str, Any]) -> dict[str, Any]:

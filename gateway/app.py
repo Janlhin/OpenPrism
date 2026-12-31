@@ -113,10 +113,11 @@ class GatewayApp:
             raise ApiError(400, "tz 需为不超过 ±840 的整数（分钟）", "INVALID_TZ")
         try:
             # 日期由 RTC 权威给出；网关不自己算日期时间。
-            resp = self.rtc.call_for_uid(uid, RtcCommand.STATUS, {"tz": tz})
+            resp = self.rtc.call_for_uid(uid, RtcCommand.NOW)
         except RtcContractError as exc:
             raise self.rtc_error(exc) from exc
-        date = str(resp.params.get("date") or "")
+        data = resp.params.get("data") or {}
+        date = str(resp.params.get("date") or (data.get("date") if isinstance(data, dict) else "") or "")
         plans = [
             {
                 "planId": p["planId"],
