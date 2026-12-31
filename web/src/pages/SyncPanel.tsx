@@ -173,10 +173,10 @@ export function SyncPanel() {
         });
       }
     } catch (e) {
-      // 网关尚未实现 /api/sync/*：明确禁用并给出 {error, code}，绝不留在「加载中…」
+      // 网关不可达时禁用并展示 {error, code}，绝不留在「加载中…」
       const text = seamErrorText(e);
       setUnready(text);
-      setSettingsMsg({ ok: false, text: `${t("im.qq.gatewayDown")} · 后端未就绪：${text}` });
+      setSettingsMsg({ ok: false, text: `${t("im.qq.gatewayDown")} · 网关暂不可达或服务异常：${text}` });
     }
   }, [t]);
 
@@ -459,7 +459,7 @@ export function SyncPanel() {
     <section className="mt-6 space-y-4">
       {unready !== null && (
         <div className="rounded-xl border border-warm bg-surface p-4 text-sm text-warm">
-          {t("im.qq.gatewayDown")} · 后端未就绪：Python 网关尚未实现 /api/sync/*（{unready}）。
+          {t("im.qq.gatewayDown")} · 网关暂不可达或服务异常：{unready}。
           同步设置、远端管理与推送/拉取已禁用。
         </div>
       )}
