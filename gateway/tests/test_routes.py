@@ -282,9 +282,34 @@ class RouteDispatchTest(RoutesBaseTest):
         self.assertEqual(status, 200)
         self.assertEqual(view["date"], "2026-12-31")
         self.assertEqual(view["plans"][0]["title"], "甘特项")
-        self.assertEqual(self.mock.last_body["command"], "schedule")
+        # 日期权威来自 RTC now（不再向 schedule 传不支持的 days/tz/offset）
+        self.assertEqual(self.mock.last_body["command"], "now")
+        self.assertEqual(self.mock.last_body["params"], {})
         status, _ = self.call("GET", "/api/plans/gantt", query={"weeks": ["999"]})
         self.assertEqual(status, 400)
+
+    def test_gantt_panels_widgets_degrade_when_rtc_rejects_read_anchor(self) -> None:
+        """真实 RTC 的 status 不返回 date，schedule/history 参数不匹配时整页不得 502。"""
+        from gateway.tests.helpers import MockRtcServer
+
+        def handler(body):
+            return 404, {"isError": True, "code": "E_NO_MATCH", "message": "unsupported"}
+
+        with MockRtcServer(handler) as mock:
+            deps = dict(self.deps, rtc=RtcClient(mock.url, data_dir=self.data / "rtc"))
+            self.db.upsert_plan(UID1, "plan-g", {"title": "甘特项", "scope": "day"})
+            for path in ("/api/plans/gantt", "/api/panels/overview", "/api/widgets"):
+                status, _ = dispatch("GET", path, {}, None, UID1, deps)
+                self.assertEqual(status, 200, path)
+
+    def test_rtc_date_reads_now_data_date(self) -> None:
+        from gateway.routes import handlers as H
+
+        self.assertEqual(
+            H._rtc_date({"params": {"data": {"date": "2026-12-31"}}}), "2026-12-31"
+        )
+        self.assertEqual(H._rtc_date({"params": {"date": "2027-01-01"}}), "2027-01-01")
+        self.assertEqual(H._rtc_date(None), "")
 
     def test_export_data_json_only_own_data_and_no_secrets(self) -> None:
         self.call("POST", "/api/flows", {"category": "餐饮", "value": 12})

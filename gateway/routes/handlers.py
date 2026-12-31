@@ -174,6 +174,27 @@ def _rtc_anchor(ctx: Context, command: str = RtcCommand.STATUS, params: Mapping[
     }
 
 
+def _rtc_date(anchor: Mapping[str, Any] | None) -> str:
+    """RTC 权威日期：status 的 date 或 now 的 data.date（网关不自行算日期）。"""
+    if not anchor:
+        return ""
+    params = anchor.get("params") or {}
+    data = params.get("data") if isinstance(params.get("data"), Mapping) else {}
+    return str(params.get("date") or data.get("date") or "")
+
+
+def _rtc_anchor_safe(
+    ctx: Context, command: str = RtcCommand.STATUS, params: Mapping[str, Any] | None = None
+) -> dict[str, Any] | None:
+    """只读锚点：RTC 不支持该查询时降级为 None，不让整页 502。"""
+    try:
+        return _rtc_anchor(ctx, command, params)
+    except RouteError as exc:
+        if exc.status >= 500:
+            return None
+        raise
+
+
 # ── flows / void ────────────────────────────────────────────
 def post_flows(ctx: Context) -> tuple[int, dict[str, Any]]:
     category = _require_str(ctx.body, "category", max_len=128)
@@ -237,7 +258,7 @@ def get_panels_overview(ctx: Context) -> tuple[int, dict[str, Any]]:
     if period not in PERIODS:
         raise RouteError(400, "period 需为 today | week | month | year", "INVALID_ARGUMENT")
     _query_int(ctx, "tz", 0, lo=-840, hi=840)
-    anchor = _rtc_anchor(ctx, RtcCommand.HISTORY, {"range": period})
+    anchor = _rtc_anchor_safe(ctx, RtcCommand.NOW) or {}
     categories, archived = _panel_categories(ctx)
     flows = [
         {"seq": e["seq"], "ts": e["ts"], **e["payload"]}
@@ -250,11 +271,11 @@ def get_panels_overview(ctx: Context) -> tuple[int, dict[str, Any]]:
         "activeCategories": len(categories),
         "archived": archived,
         "categories": categories,
-        "daily": anchor["params"].get("daily", []),
+        "daily": (anchor.get("params") or {}).get("daily", []),
         "flows": flows,
-        "lastPeriod": anchor["params"].get("lastPeriod", {"count": 0}),
-        "unitGroups": anchor["params"].get("unitGroups", []),
-        "rtc": {k: anchor[k] for k in ("code", "params", "rev", "seq")},
+        "lastPeriod": (anchor.get("params") or {}).get("lastPeriod", {"count": 0}),
+        "unitGroups": (anchor.get("params") or {}).get("unitGroups", []),
+        "rtc": {k: anchor.get(k) for k in ("code", "params", "rev", "seq")},
     }
 
 
@@ -281,7 +302,7 @@ def get_panels_category(ctx: Context) -> tuple[int, dict[str, Any]]:
         "daily": anchor["params"].get("daily", []),
         "flows": flows,
         "lastPeriod": anchor["params"].get("lastPeriod", {"count": 0, "total": 0}),
-        "rtc": {k: anchor[k] for k in ("code", "params", "rev", "seq")},
+        "rtc": {k: anchor.get(k) for k in ("code", "params", "rev", "seq")},
     }
 
 
@@ -306,7 +327,7 @@ def get_panels_progress(ctx: Context) -> tuple[int, dict[str, Any]]:
         "topCategory": {"category": top["category"], "count": top["count"]} if top else None,
         "voidedFlows": voided,
         "insights": [],
-        "rtc": {k: anchor[k] for k in ("code", "params", "rev", "seq")},
+        "rtc": {k: anchor.get(k) for k in ("code", "params", "rev", "seq")},
     }
 
 
@@ -483,11 +504,11 @@ def post_model_test_draft(ctx: Context) -> tuple[int, dict[str, Any]]:
 # ── widgets ─────────────────────────────────────────────────
 def get_widgets(ctx: Context) -> tuple[int, dict[str, Any]]:
     _query_int(ctx, "tz", 0, lo=-840, hi=840)
-    anchor = _rtc_anchor(ctx)
+    anchor = _rtc_anchor_safe(ctx) or {}
     widgets = ctx.store.list_widgets(ctx.uid)
     for widget in widgets:
         if widget["kind"] in ("metric", "habit_grid"):
-            widget["computed"] = anchor["params"]
+            widget["computed"] = anchor.get("params") or {}
     return 200, widgets
 
 
@@ -658,7 +679,7 @@ def get_plans_gantt(ctx: Context) -> tuple[int, dict[str, Any]]:
     offset = _query_int(ctx, "offset", 0, lo=-520, hi=520)
     weeks = _query_int(ctx, "weeks", 4, lo=1, hi=52)
     # 日期窗口完全由 RTC 给出；网关不做日期换算，只按 uid 拼装任务图标题/状态。
-    anchor = _rtc_anchor(ctx, RtcCommand.SCHEDULE, {"days": weeks, "tz": tz, "offset": offset})
+    anchor = _rtc_anchor_safe(ctx, RtcCommand.NOW) or _rtc_anchor_safe(ctx) or {}
     plans = [
         {
             "planId": p["planId"], "title": p["title"], "status": p["status"],
@@ -667,13 +688,13 @@ def get_plans_gantt(ctx: Context) -> tuple[int, dict[str, Any]]:
         for p in ctx.deps.db.list_plans(ctx.uid)
     ]
     return 200, {
-        "date": anchor["date"],
+        "date": _rtc_date(anchor),
         "tz": tz,
         "offset": offset,
         "weeks": weeks,
-        "items": anchor["params"].get("items", plans),
+        "items": (anchor.get("params") or {}).get("items", plans),
         "plans": plans,
-        "rtc": {k: anchor[k] for k in ("code", "params", "rev", "seq")},
+        "rtc": {k: anchor.get(k) for k in ("code", "params", "rev", "seq")},
     }
 
 
