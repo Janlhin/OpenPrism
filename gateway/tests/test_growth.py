@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import http.cookiejar
 import json
+import os
 import tempfile
 import threading
 import unittest
@@ -15,18 +16,23 @@ import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 from urllib.parse import quote
 
 from gateway.app import GatewayApp
 from gateway.config import GatewayConfig
+from gateway.conversation.engine import ConversationEngine
 from gateway.db import GatewayDB
-from gateway.im.base import DeliveryReceipt, DeliveryState
+from gateway.im.base import SEEN_MEM_LIMIT, DeliveryReceipt, DeliveryState
 from gateway.im.persist import (
     BoundedSeenKeyStore,
     DbReceiptLedger,
     PersistentBindingStore,
 )
+from gateway.im.registry import ImRegistry
+from gateway.routes import store as route_store
 from gateway.routes.growth import _safe_log_name
+from gateway.rtc_client import RtcClient
 from gateway.tests.helpers import MockRtcServer
 
 # 2026-12-31T10:00:00Z（mock 缝 B 权威日期 2026-12-31 当天，tz=0 桶内）
@@ -325,6 +331,127 @@ class GrowthEndpointsTest(unittest.TestCase):
         # 通道隔离
         other = BoundedSeenKeyStore(db, channel="whatsapp", max_keys=10)
         self.assertFalse(other.contains("message_id:24"))
+
+    # ── P0-5：RTC 不可达时 analytics 降级为空窗口，不伪造日期 ──
+    def test_analytics_degrades_when_rtc_unreachable(self) -> None:
+        self.seed_flow()
+        self.app.rtc = RtcClient("http://127.0.0.1:1", timeout=0.5, data_dir=self.data)
+        status, view = self.req("GET", "/api/analytics?range=week&tz=0")
+        self.assertEqual(status, 200)
+        self.assertEqual(view["overview"]["calendar90d"], [])
+        self.assertEqual(view["overview"]["activeDays"], 0)
+        self.assertEqual(view["metrics"]["categories"], [])
+        self.assertIn("RTC 缝 B 不可达", view["overview"]["insights"][0])
+        # 不伪造日期桶（mock 缝 B 的权威日期不得出现在降级响应中）
+        self.assertNotIn("2026-12-31", json.dumps(view, ensure_ascii=False))
+
+    # ── 非法 edition key / 日历日期一律 400，不得 500 ──────────
+    def test_invalid_edition_keys_and_calendar_dates_return_400(self) -> None:
+        for kind, key in (
+            ("month", "2026-00"), ("month", "2026-13"), ("month", "2026-1"),
+            ("week", "2026-W00"), ("week", "2026-W54"),
+            ("week", "2021-W53"), ("month", "bad"),
+        ):
+            status, body = self.req("GET", f"/api/journal/edition?kind={kind}&key={key}&tz=0")
+            self.assertEqual(status, 400, (kind, key, body))
+            self.assertEqual(body["code"], "INVALID_ARGUMENT")
+        for path, body in (
+            ("/api/journal/day?date=2026-02-30&tz=0", None),
+        ):
+            status, _ = self.req("GET", path, body)
+            self.assertEqual(status, 400)
+        status, _ = self.req("POST", "/api/journal/entries", {"date": "2026-02-30", "content": "x"})
+        self.assertEqual(status, 400)
+        entry_id = self.req("POST", "/api/journal/entries", {"date": "2026-12-31", "content": "x"})[1]["entry"]["id"]
+        status, _ = self.req("PUT", f"/api/journal/entries/{entry_id}", {"date": "2026-13-01"})
+        self.assertEqual(status, 400)
+
+    # ── 全量加载上限与搜索 LIKE 扫描预算 ────────────────────────
+    def test_scan_budget_caps_and_sql_like_search(self) -> None:
+        uid = self.uid()
+        cap = route_store.MAX_SCAN_ROWS
+        # 直接批量写入超过单请求扫描上限的流水，验证分析不会加载全部行
+        with self.app.db.transaction() as conn:
+            conn.executemany(
+                "INSERT INTO ledger (uid, kind, ts, payload_json) VALUES (?, 'event', ?, ?)",
+                [(uid, FIXED_TS, json.dumps({"category": "预算测试", "value": i}, ensure_ascii=False))
+                 for i in range(cap + 50)],
+            )
+        status, view = self.req("GET", "/api/analytics?range=week&tz=0")
+        self.assertEqual(status, 200)
+        self.assertLessEqual(view["overview"]["totalFlows"], cap)
+        self.assertEqual(view["overview"]["totalFlows"], cap)
+        status, res = self.req("GET", "/api/search?q=%E9%A2%84%E7%AE%97%E6%B5%8B%E8%AF%95&limit=5&tz=0")
+        self.assertEqual(status, 200)
+        self.assertEqual(len(res["ledger"]), 5)
+        # LIKE 通配符按字面量处理，不放大匹配面
+        status, res = self.req("GET", "/api/search?q=%25&tz=0")
+        self.assertEqual(status, 200)
+        self.assertEqual(res["ledger"], [])
+        for sec in ("memories", "journal", "conversations", "notifications"):
+            self.assertLessEqual(len(res[sec]), 20)
+
+    # ── P0-4：适配器 seen_store 公开注入 + 内存硬上限 + 重启去重 ──
+    def test_adapter_seen_store_injection_memory_bound_and_restart(self) -> None:
+        # 真实 GatewayApp 通过 register_default(seen_store=...) 注入，不写私有属性
+        with patch.dict(os.environ, {"OP_IM_CHANNELS": "qq"}):
+            app2 = GatewayApp(self.config)
+        adapter = app2.im.get("qq")
+        self.assertIsInstance(adapter._seen_store, BoundedSeenKeyStore)
+        self.assertEqual(adapter._seen_store.channel, "qq")
+        keys = [f"message_id:{i}" for i in range(SEEN_MEM_LIMIT + 200)]
+        adapter._seen_remember(keys)
+        self.assertLessEqual(len(adapter._seen_order), SEEN_MEM_LIMIT)
+        self.assertTrue(adapter._seen_has(keys[-1]))
+        self.assertTrue(adapter._seen_store.contains(keys[-1]))
+
+        # 适配器 drain_inbound → _seen_has/_seen_remember → DB，重启后重复消息不重投
+        class _Resp:
+            status = 200
+
+            def __init__(self, body: bytes) -> None:
+                self._body = body
+
+            def read(self) -> bytes:
+                return self._body
+
+            def __enter__(self) -> "_Resp":
+                return self
+
+            def __exit__(self, *args: object) -> bool:
+                return False
+
+        update = {
+            "update_id": 777,
+            "message": {"message_id": 1, "chat": {"id": 1}, "from": {"id": 99},
+                        "text": "重启去重", "date": 1767160000},
+        }
+        payload = json.dumps({"ok": True, "result": [update]}, ensure_ascii=False).encode("utf-8")
+
+        def build_adapter() -> Any:
+            reg = ImRegistry()
+            store = BoundedSeenKeyStore(self.app.db, channel="telegram", max_keys=10)
+            a = reg.register_default(
+                "telegram", token="123456:ABC-def", seen_store=store,
+                urlopen=lambda req, timeout=10.0: _Resp(payload),
+            )
+            reg.bind("telegram", "1", "u-t")
+            return a
+
+        handled: list[str] = []
+        first = build_adapter()
+        self.assertEqual(first.drain_inbound(lambda m: handled.append(m.msg_id)), 1)
+        self.assertEqual(handled, ["777"])
+        restarted = build_adapter()
+        self.assertEqual(restarted.drain_inbound(lambda m: handled.append(m.msg_id)), 0)
+        self.assertEqual(handled, ["777"])
+        self.assertTrue(restarted._seen_store.contains("update_id:777"))
+
+    # ── P1：_safe_log_name 与引擎 _log_for 文件名映射一致 ─────────
+    def test_safe_log_name_matches_engine_log_for(self) -> None:
+        engine = ConversationEngine(tools=self.app.tools, llm=None, log_dir=self.data / "conversations")
+        for cid in ("simple-cid", "中文/会话?001", "a" * 80):
+            self.assertEqual(_safe_log_name(cid), engine._log_for(cid).path.name[: -len(".jsonl")])
 
 
 if __name__ == "__main__":

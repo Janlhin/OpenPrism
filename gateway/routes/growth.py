@@ -22,6 +22,7 @@ from typing import Any
 from ..rtc_client import RtcCommand
 from . import handlers as H
 from .handlers import Context, RouteError
+from .store import MAX_SCAN_ROWS, MAX_SEARCH_SCAN
 
 ANALYTICS_RANGES = {"week": 7, "month": 30, "30d": 30, "90d": 90, "year": 365}
 JOURNAL_KINDS = frozenset({"note", "highlight", "milestone"})
@@ -30,6 +31,8 @@ WEEK_KEY_RE = re.compile(r"^\d{4}-W\d{2}$")
 MONTH_KEY_RE = re.compile(r"^\d{4}-\d{2}$")
 
 WEEKDAY_LABELS = ("一", "二", "三", "四", "五", "六", "日")  # 0=周一 … 6=周日
+MAX_CONVERSATION_BYTES = 4 * 1024 * 1024  # 单次请求的会话日志总读取预算
+MAX_CONVERSATION_LINES = 20_000           # 单会话最多读取行数
 
 
 # ── 只读聚合工具 ─────────────────────────────────────────────
@@ -53,27 +56,60 @@ def _week_key(date: str) -> str:
     return f"{iso[0]}-W{iso[1]:02d}"
 
 
+def _valid_date(date: str) -> str:
+    """校验 YYYY-MM-DD 且是真实日历日期（避免 2026-02-30 入库）。"""
+    if not DATE_RE.fullmatch(date):
+        raise RouteError(400, "date 需为 YYYY-MM-DD", "INVALID_ARGUMENT")
+    try:
+        date_cls.fromisoformat(date)
+    except ValueError as exc:
+        raise RouteError(400, "date 非法", "INVALID_ARGUMENT") from exc
+    return date
+
+
+def _date_bounds(start: str, end: str, tz_minutes: int) -> tuple[int, int]:
+    """展示用日期区间 [start, end] → UTC 毫秒区间 [lo, hi)（SQL 侧日期过滤）。"""
+    tzinfo = timezone(timedelta(minutes=tz_minutes))
+    lo = int(datetime.strptime(start, "%Y-%m-%d").replace(tzinfo=tzinfo).timestamp() * 1000)
+    hi = int((datetime.strptime(end, "%Y-%m-%d") + timedelta(days=1)).replace(tzinfo=tzinfo).timestamp() * 1000)
+    return lo, hi
+
+
 def _parse_edition(kind: str, key: str) -> tuple[str, str, str]:
-    """key → (startDate, endDate, periodLabel)；非法 key 抛 400。"""
+    """key → (startDate, endDate, periodLabel)；非法 key 抛 400（不泄漏 ValueError→500）。"""
     if kind == "month":
         if not MONTH_KEY_RE.fullmatch(key):
             raise RouteError(400, "month key 需为 YYYY-MM", "INVALID_ARGUMENT")
         year, month = int(key[:4]), int(key[5:7])
-        start = date_cls(year, month, 1)
-        end_next = date_cls(year + (month == 12), (month % 12) + 1, 1)
+        if not 1 <= month <= 12:
+            raise RouteError(400, "month key 月份需在 01-12", "INVALID_ARGUMENT")
+        try:
+            start = date_cls(year, month, 1)
+            end_next = date_cls(year + (month == 12), (month % 12) + 1, 1)
+        except ValueError as exc:
+            raise RouteError(400, "month key 非法", "INVALID_ARGUMENT") from exc
         end = date_cls.fromordinal(end_next.toordinal() - 1)
         return start.isoformat(), end.isoformat(), f"{year} 年 {month} 月"
     if kind == "week":
         if not WEEK_KEY_RE.fullmatch(key):
             raise RouteError(400, "week key 需为 YYYY-Www（ISO 周）", "INVALID_ARGUMENT")
-        monday = datetime.strptime(f"{key}-1", "%G-W%V-%u").date()
-        return monday.isoformat(), (monday + timedelta(days=6)).isoformat(), f"{key[:4]} 年第 {int(key[6:8])} 周"
+        week = int(key[6:8])
+        if not 1 <= week <= 53:
+            raise RouteError(400, "week key 周数需在 01-53", "INVALID_ARGUMENT")
+        try:
+            monday = datetime.strptime(f"{key}-1", "%G-W%V-%u").date()
+        except ValueError as exc:
+            raise RouteError(400, "week key 非法", "INVALID_ARGUMENT") from exc
+        return monday.isoformat(), (monday + timedelta(days=6)).isoformat(), f"{key[:4]} 年第 {week} 周"
     raise RouteError(400, "kind 需为 week | month", "INVALID_ARGUMENT")
 
 
-def _load_flows(ctx: Context, tz: int) -> list[dict[str, Any]]:
+def _load_flows(
+    ctx: Context, tz: int, *, start: str | None = None, end: str | None = None
+) -> list[dict[str, Any]]:
+    lo, hi = _date_bounds(start, end, tz) if start and end else (None, None)
     flows: list[dict[str, Any]] = []
-    for entry in ctx.store.list_events(ctx.uid, limit=100_000):
+    for entry in ctx.store.list_events(ctx.uid, limit=MAX_SCAN_ROWS, ts_from=lo, ts_to=hi):
         if entry["voided"]:
             continue
         payload = entry["payload"]
@@ -93,11 +129,16 @@ def _load_flows(ctx: Context, tz: int) -> list[dict[str, Any]]:
     return flows
 
 
-def _load_checkins(ctx: Context, tz: int) -> list[dict[str, Any]]:
+def _load_checkins(
+    ctx: Context, tz: int, *, start: str | None = None, end: str | None = None
+) -> list[dict[str, Any]]:
+    lo, hi = _date_bounds(start, end, tz) if start and end else (None, None)
     titles = {p["planId"]: p["title"] for p in ctx.deps.db.list_plans(ctx.uid)}
     out: list[dict[str, Any]] = []
-    for entry in ctx.deps.db.list_ledger(ctx.uid, limit=100_000):
-        if entry["kind"] != "checkin" or entry["voided"]:
+    for entry in ctx.deps.db.list_ledger(
+        ctx.uid, limit=MAX_SCAN_ROWS, kind="checkin", ts_from=lo, ts_to=hi
+    ):
+        if entry["voided"]:
             continue
         payload = entry["payload"]
         if payload.get("done") is False:
@@ -121,16 +162,26 @@ def _notification_text(params: dict[str, Any], code: str) -> str:
     return code
 
 
-def _load_memories(ctx: Context) -> list[dict[str, Any]]:
-    return ctx.store.list_memory(ctx.uid, limit=100_000)
+def _load_memories(
+    ctx: Context, *, tz: int = 0, start: str | None = None, end: str | None = None
+) -> list[dict[str, Any]]:
+    lo, hi = _date_bounds(start, end, tz) if start and end else (None, None)
+    return ctx.store.list_memory(ctx.uid, limit=MAX_SCAN_ROWS, ts_from=lo, ts_to=hi)
 
 
-def _load_notifications(ctx: Context) -> list[dict[str, Any]]:
-    return ctx.store.list_notifications(ctx.uid)
+def _load_notifications(
+    ctx: Context, *, tz: int = 0, start: str | None = None, end: str | None = None
+) -> list[dict[str, Any]]:
+    lo, hi = _date_bounds(start, end, tz) if start and end else (None, None)
+    return ctx.store.list_notifications(ctx.uid, limit=MAX_SCAN_ROWS, ts_from=lo, ts_to=hi)
 
 
 def _safe_log_name(cid: str) -> str:
-    """与 ConversationEngine._log_for 的文件名归一同款，用于把 JSONL 文件映射回会话。"""
+    """与 ConversationEngine._log_for 的文件名归一同款，用于把 JSONL 文件映射回会话。
+
+    注：本分支尚未包含 #270 的 gateway/conversation/log.py:log_path_for；合并后应收敛为
+    log_path_for(...).name[:-len('.jsonl')] 以维持单一真相源。
+    """
     raw = str(cid)
     safe = re.sub(r"[^A-Za-z0-9_-]", "_", raw)[:64] or "conv"
     if safe != raw:
@@ -138,8 +189,10 @@ def _safe_log_name(cid: str) -> str:
     return safe
 
 
-def _conversation_events(ctx: Context, tz: int) -> list[dict[str, Any]]:
-    """扫描会话 JSONL 日志的 turn.start / turn.end，产出带日期桶的对话事件（只读）。"""
+def _conversation_events(
+    ctx: Context, tz: int, *, date: str | None = None
+) -> list[dict[str, Any]]:
+    """扫描会话 JSONL 日志的 turn.start / turn.end，产出带日期桶的对话事件（只读、带字节预算）。"""
     data_dir = getattr(ctx.deps.config, "data_dir", None) if ctx.deps.config else None
     if data_dir is None:
         return []
@@ -151,39 +204,52 @@ def _conversation_events(ctx: Context, tz: int) -> list[dict[str, Any]]:
     # 不在白名单内的一律跳过，防止跨 uid 会话正文泄漏（对齐 #270 导出端点的 uid 隔离）。
     title_by_file = {f"{_safe_log_name(c['id'])}.jsonl": c["title"] for c in ctx.deps.db.list_conversations(ctx.uid)}
     events: list[dict[str, Any]] = []
+    budget = MAX_CONVERSATION_BYTES
     for path in sorted(folder.glob("*.jsonl")):
         if path.name not in title_by_file:
             continue
         try:
-            lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+            size = path.stat().st_size
         except OSError:
             continue
+        if size > budget:
+            break
+        budget -= size
         cid_base = path.name[: -len(".jsonl")] if path.name.endswith(".jsonl") else path.name
-        for line in lines[:20000]:
-            try:
-                obj = json.loads(line)
-            except ValueError:
-                continue
-            if not isinstance(obj, dict) or obj.get("type") not in ("turn.start", "turn.end"):
-                continue
-            payload = obj.get("payload") or {}
-            ts = int(obj.get("ts") or 0)
-            if ts <= 0:
-                continue
-            if obj["type"] == "turn.start":
-                role, text = "user", str(payload.get("userText") or "")
-            else:
-                role, text = "assistant", str(payload.get("text") or "")
-            if not text:
-                continue
-            events.append({
-                "cid": cid_base,
-                "convTitle": title_by_file.get(path.name, "对话"),
-                "ts": ts,
-                "date": _bucket_date(ts, tz),
-                "role": role,
-                "text": text[:200],
-            })
+        try:
+            with path.open("r", encoding="utf-8", errors="replace") as fh:
+                for idx, line in enumerate(fh):
+                    if idx >= MAX_CONVERSATION_LINES:
+                        break
+                    try:
+                        obj = json.loads(line)
+                    except ValueError:
+                        continue
+                    if not isinstance(obj, dict) or obj.get("type") not in ("turn.start", "turn.end"):
+                        continue
+                    payload = obj.get("payload") or {}
+                    ts = int(obj.get("ts") or 0)
+                    if ts <= 0:
+                        continue
+                    bucket = _bucket_date(ts, tz)
+                    if date is not None and bucket != date:
+                        continue
+                    if obj["type"] == "turn.start":
+                        role, text = "user", str(payload.get("userText") or "")
+                    else:
+                        role, text = "assistant", str(payload.get("text") or "")
+                    if not text:
+                        continue
+                    events.append({
+                        "cid": cid_base,
+                        "convTitle": title_by_file.get(path.name, "对话"),
+                        "ts": ts,
+                        "date": bucket,
+                        "role": role,
+                        "text": text[:200],
+                    })
+        except OSError:
+            continue
     events.sort(key=lambda e: -e["ts"])
     return events
 
@@ -204,28 +270,27 @@ def get_journal_day(ctx: Context) -> tuple[int, dict[str, Any]]:
     date = ctx.q("date", "").strip()
     if not date:
         date = H._rtc_date(H._rtc_anchor_safe(ctx, RtcCommand.NOW))
-    if not DATE_RE.fullmatch(date):
-        raise RouteError(400, "date 需为 YYYY-MM-DD", "INVALID_ARGUMENT")
+    date = _valid_date(date)
     flows = [
         {"seq": f["seq"], "time": f["ts"], "category": f["category"], "value": f["value"], "unit": f["unit"],
          **({"note": f["note"]} if f["note"] else {})}
-        for f in _load_flows(ctx, tz) if f["date"] == date
+        for f in _load_flows(ctx, tz, start=date, end=date)
     ]
     checkins = [
         {"seq": c["seq"], "planId": c["planId"], "title": c["title"], "at": c["ts"]}
-        for c in _load_checkins(ctx, tz) if c["date"] == date
+        for c in _load_checkins(ctx, tz, start=date, end=date)
     ]
     memories = [
         {"id": m["id"], "kind": m["kind"], "content": m["content"], "validFrom": m["createdTs"]}
-        for m in _load_memories(ctx) if _bucket_date(m["createdTs"], tz) == date
+        for m in _load_memories(ctx, tz=tz, start=date, end=date)
     ]
     notifications = [
         {"seq": n["seq"], "ts": n["createdTs"], "kind": n["kind"], "text": _notification_text(n["params"], n["code"])}
-        for n in _load_notifications(ctx) if _bucket_date(n["createdTs"], tz) == date
+        for n in _load_notifications(ctx, tz=tz, start=date, end=date)
     ]
     highlights = [
         {"cid": e["cid"], "convTitle": e["convTitle"], "role": e["role"], "ts": e["ts"], "snippet": e["text"]}
-        for e in _conversation_events(ctx, tz) if e["date"] == date
+        for e in _conversation_events(ctx, tz, date=date)
     ][:20]
     entries, _ = ctx.store.list_journal(ctx.uid, date=date, limit=100)
     return 200, {
@@ -253,16 +318,15 @@ def get_journal_index(ctx: Context) -> tuple[int, dict[str, Any]]:
         bucket(f["date"])["flows"] += 1
     for c in _load_checkins(ctx, tz):
         bucket(c["date"])["checkins"] += 1
-    for m in _load_memories(ctx):
+    for m in _load_memories(ctx, tz=tz):
         bucket(_bucket_date(m["createdTs"], tz))
-    for n in _load_notifications(ctx):
+    for n in _load_notifications(ctx, tz=tz):
         bucket(_bucket_date(n["createdTs"], tz))
     for e in _conversation_events(ctx, tz):
         if e["role"] == "user":
             bucket(e["date"])["messages"] += 1
-    entry_dates, _total = ctx.store.list_journal(ctx.uid, limit=100_000, offset=0)
-    for entry in entry_dates:
-        bucket(entry["date"])["entries"] += 1
+    for entry_date, count in ctx.store.count_journal_by_date(ctx.uid):
+        bucket(entry_date)["entries"] += count
 
     ordered = sorted(counts.values(), key=lambda b: b["date"], reverse=True)
     page = ordered[offset : offset + limit]
@@ -278,14 +342,12 @@ def get_journal_edition(ctx: Context) -> tuple[int, dict[str, Any]]:
     start, end, label = _parse_edition(kind, key)
     total_days = (datetime.strptime(end, "%Y-%m-%d") - datetime.strptime(start, "%Y-%m-%d")).days + 1
 
-    flows = _date_window(_load_flows(ctx, tz), start, end)
-    checkins = _date_window(_load_checkins(ctx, tz), start, end)
-    memories = [
-        m for m in _load_memories(ctx)
-        if start <= _bucket_date(m["createdTs"], tz) <= end
-    ]
-    entries, _ = ctx.store.list_journal(ctx.uid, limit=100_000)
-    entries_in = [e for e in entries if start <= e["date"] <= end]
+    flows = _load_flows(ctx, tz, start=start, end=end)
+    checkins = _load_checkins(ctx, tz, start=start, end=end)
+    memories = _load_memories(ctx, tz=tz, start=start, end=end)
+    entries_in, _ = ctx.store.list_journal(
+        ctx.uid, date_from=start, date_to=end, limit=MAX_SCAN_ROWS
+    )
 
     by_cat: dict[str, dict[str, Any]] = {}
     for f in flows:
@@ -361,9 +423,7 @@ def get_journal_entries(ctx: Context) -> tuple[int, dict[str, Any]]:
 
 
 def post_journal_entries(ctx: Context) -> tuple[int, dict[str, Any]]:
-    date = H._require_str(ctx.body, "date", max_len=10)
-    if not DATE_RE.fullmatch(date):
-        raise RouteError(400, "date 需为 YYYY-MM-DD", "INVALID_ARGUMENT")
+    date = _valid_date(H._require_str(ctx.body, "date", max_len=10))
     kind = "note"
     if "kind" in ctx.body:
         kind = H._require_str(ctx.body, "kind", max_len=32)
@@ -382,10 +442,7 @@ def put_journal_entry(ctx: Context) -> tuple[int, dict[str, Any]]:
         raise RouteError(404, "生活志条目不存在", "NOT_FOUND")
     patch: dict[str, Any] = {}
     if "date" in ctx.body:
-        date = H._require_str(ctx.body, "date", max_len=10)
-        if not DATE_RE.fullmatch(date):
-            raise RouteError(400, "date 需为 YYYY-MM-DD", "INVALID_ARGUMENT")
-        patch["date"] = date
+        patch["date"] = _valid_date(H._require_str(ctx.body, "date", max_len=10))
     if "kind" in ctx.body:
         kind = H._require_str(ctx.body, "kind", max_len=32)
         if kind not in JOURNAL_KINDS:
@@ -415,15 +472,37 @@ def _empty_weekday_rhythm() -> list[dict[str, Any]]:
     ]
 
 
+def _calendar_buckets(
+    flows: list[dict[str, Any]], checkins: list[dict[str, Any]], anchor: str, days: int = 90
+) -> list[dict[str, Any]]:
+    """单次遍历 O(N) 生成日历桶（旧实现 90 次全扫 = O(90N)）。"""
+    dates = [_shift_date(anchor, -(days - 1 - i)) for i in range(days)]
+    index = {d: i for i, d in enumerate(dates)}
+    out = [{"date": d, "flows": 0, "checkins": 0, "total": 0} for d in dates]
+    for f in flows:
+        i = index.get(f["date"])
+        if i is not None:
+            out[i]["flows"] += 1
+            out[i]["total"] += 1
+    for c in checkins:
+        i = index.get(c["date"])
+        if i is not None:
+            out[i]["checkins"] += 1
+            out[i]["total"] += 1
+    return out
+
+
 def _analytics_categories(window_flows: list[dict[str, Any]], prev_flows: list[dict[str, Any]], anchor: str) -> list[dict[str, Any]]:
     def collect(rows: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
         out: dict[str, dict[str, Any]] = {}
         for f in rows:
             b = out.setdefault(f["category"], {
                 "category": f["category"], "count": 0, "total": 0.0, "values": [],
-                "lastTs": 0, "latest": None, "units": set(),
+                "lastTs": 0, "latest": None, "units": set(), "daily": {},
             })
             b["count"] += 1
+            day = f["date"]
+            b["daily"][day] = b["daily"].get(day, 0) + 1
             if f["value"] is not None:
                 b["total"] += f["value"]
                 b["values"].append(f["value"])
@@ -445,17 +524,17 @@ def _analytics_categories(window_flows: list[dict[str, Any]], prev_flows: list[d
         unit = next(iter(units)) if len(units) == 1 else None
         values = b["values"]
         mode = "cumulative" if values else "count"
-        daily_counts = {f["date"]: 0 for f in window_flows if f["category"] == name}
-        for f in window_flows:
-            if f["category"] == name:
-                daily_counts[f["date"]] = daily_counts.get(f["date"], 0) + 1
+        daily = b.pop("daily")
         series = []
+        rolling = 0
         for idx, d in enumerate(signal_dates):
-            series.append({"date": d, "value": daily_counts.get(d, 0), "count": daily_counts.get(d, 0)})
-        for idx, pt in enumerate(series):
-            win = series[max(0, idx - 6) : idx + 1]
-            pt["ma7"] = sum(x["value"] for x in win) / len(win)
-            pt["isOutlier"] = False
+            v = daily.get(d, 0)
+            series.append({"date": d, "value": v, "count": v})
+            rolling += v
+            if idx >= 7:
+                rolling -= series[idx - 7]["value"]
+            series[idx]["ma7"] = rolling / min(idx + 1, 7)
+            series[idx]["isOutlier"] = False
         total, prev_total = b["total"], p["total"]
         delta = _delta_pct(total, prev_total) if values else _delta_pct(b["count"], p["count"])
         categories.append({
@@ -486,8 +565,6 @@ def get_analytics(ctx: Context) -> tuple[int, dict[str, Any]]:
     if days is None:
         raise RouteError(400, "range 需为 week | month | 30d | 90d | year", "INVALID_ARGUMENT")
 
-    flows = _load_flows(ctx, tz)
-    checkins = _load_checkins(ctx, tz)
     plans = ctx.deps.db.list_plans(ctx.uid)
     anchor = H._rtc_date(H._rtc_anchor_safe(ctx, RtcCommand.NOW))
     range_label = f"近 {days} 天 · 服务端聚合"
@@ -521,25 +598,29 @@ def get_analytics(ctx: Context) -> tuple[int, dict[str, Any]]:
             },
         }
 
+    week_cache: dict[str, str] = {}
+
+    def week_start(d: str) -> str:
+        if d not in week_cache:
+            dt = datetime.strptime(d, "%Y-%m-%d").date()
+            week_cache[d] = (dt - timedelta(days=dt.weekday())).isoformat()
+        return week_cache[d]
+
     start = _shift_date(anchor, -(days - 1))
+    prev_start = _shift_date(start, -days)
+    prev_end = _shift_date(start, -1)
+    # 单次日期范围 SQL 查询 + 索引；只加载所需窗口内数据（最多 MAX_SCAN_ROWS 行）
+    load_start = min(prev_start, _shift_date(anchor, -89), _shift_date(week_start(anchor), -11 * 7))
+    flows = _load_flows(ctx, tz, start=load_start, end=anchor)
+    checkins = _load_checkins(ctx, tz, start=load_start, end=anchor)
     window_flows = _date_window(flows, start, anchor)
     window_checkins = _date_window(checkins, start, anchor)
-    prev_start = _shift_date(start, -days)
-    prev_flows = _date_window(flows, prev_start, _shift_date(start, -1))
-    prev_checkins = _date_window(checkins, prev_start, _shift_date(start, -1))
+    prev_flows = _date_window(flows, prev_start, prev_end)
+    prev_checkins = _date_window(checkins, prev_start, prev_end)
 
     active_dates = {f["date"] for f in window_flows} | {c["date"] for c in window_checkins}
 
-    calendar90d = []
-    for i in range(90):
-        d = _shift_date(anchor, -(89 - i))
-        n_flows = sum(1 for f in flows if f["date"] == d)
-        n_checkins = sum(1 for c in checkins if c["date"] == d)
-        calendar90d.append({"date": d, "flows": n_flows, "checkins": n_checkins, "total": n_flows + n_checkins})
-
-    def week_start(d: str) -> str:
-        dt = datetime.strptime(d, "%Y-%m-%d").date()
-        return (dt - timedelta(days=dt.weekday())).isoformat()
+    calendar90d = _calendar_buckets(flows, checkins, anchor, 90)
 
     weekly: dict[str, dict[str, int]] = {}
     for i in range(12):
@@ -672,31 +753,41 @@ def _payload_hit(payload: dict[str, Any], needle: str) -> bool:
 
 def get_search(ctx: Context) -> tuple[int, dict[str, Any]]:
     tz = H._query_int(ctx, "tz", 0, lo=-840, hi=840)
-    needle = ctx.q("q", "").strip().lower()
+    raw_query = ctx.q("q", "").strip()
+    needle = raw_query.lower()
     if not needle:
         raise RouteError(400, "q 必填", "INVALID_ARGUMENT")
     if len(needle) > 256:
         raise RouteError(400, "q 过长", "INVALID_ARGUMENT")
     limit = H._query_int(ctx, "limit", 20, lo=1, hi=50)
 
-    memories = [
-        {"id": m["id"], "kind": m["kind"], "content": m["content"], "date": _bucket_date(m["createdTs"], tz), "route": "/memory"}
-        for m in _load_memories(ctx)
-        if needle in m["content"].lower() or needle in m["topic"].lower()
-    ][:limit]
+    # SQL LIKE 预筛（按 uid 归属 + 最多 MAX_SEARCH_SCAN 行），再精确匹配与截断响应预算；
+    # 不再对 10 万行逐行 json.dumps，也不加载会话 JSONL 正文（uid 白名单隔离不退化）。
+    memories = []
+    for m in ctx.store.search_source(ctx.uid, "memory", raw_query, limit=MAX_SEARCH_SCAN):
+        if needle in m["content"].lower() or needle in m["topic"].lower():
+            memories.append({
+                "id": m["id"], "kind": m["kind"], "content": m["content"],
+                "date": _bucket_date(m["createdTs"], tz), "route": "/memory",
+            })
+            if len(memories) >= limit:
+                break
 
-    entries, _total = ctx.store.list_journal(ctx.uid, limit=100_000)
-    journal = [
-        {"id": e["id"], "title": e["title"], "content": e["content"], "date": e["date"], "route": "/journal"}
-        for e in entries
-        if needle in e["content"].lower() or needle in e["title"].lower()
-    ][:limit]
+    journal = []
+    for e in ctx.store.search_source(ctx.uid, "journal", raw_query, limit=MAX_SEARCH_SCAN):
+        if needle in e["content"].lower() or needle in e["title"].lower():
+            journal.append({
+                "id": e["id"], "title": e["title"], "content": e["content"],
+                "date": e["date"], "route": "/journal",
+            })
+            if len(journal) >= limit:
+                break
 
     ledger = []
-    for e in ctx.deps.db.list_ledger(ctx.uid, limit=100_000):
-        if e["voided"] or not _payload_hit(e["payload"], needle):
-            continue
+    for e in ctx.store.search_source(ctx.uid, "ledger", raw_query, limit=MAX_SEARCH_SCAN):
         payload = e["payload"]
+        if not _payload_hit(payload, needle):
+            continue
         title = str(payload.get("title") or payload.get("category") or payload.get("planId") or e["kind"])
         ledger.append({
             "seq": e["seq"],
@@ -709,18 +800,25 @@ def get_search(ctx: Context) -> tuple[int, dict[str, Any]]:
         if len(ledger) >= limit:
             break
 
-    conversations = [
-        {"cid": c["id"], "title": c["title"], "snippet": "对话记录", "date": _bucket_date(c["createdTs"], tz),
-         "route": f"/chat?cid={c['id']}"}
-        for c in ctx.deps.db.list_conversations(ctx.uid)
-        if needle in c["title"].lower()
-    ][:limit]
+    conversations = []
+    for c in ctx.store.search_source(ctx.uid, "conversations", raw_query, limit=MAX_SEARCH_SCAN):
+        if needle in c["title"].lower():
+            conversations.append({
+                "cid": c["id"], "title": c["title"], "snippet": "对话记录",
+                "date": _bucket_date(c["createdTs"], tz), "route": f"/chat?cid={c['id']}",
+            })
+            if len(conversations) >= limit:
+                break
 
-    notifications = [
-        {"seq": n["seq"], "snippet": _notification_text(n["params"], n["code"]), "date": _bucket_date(n["createdTs"], tz), "route": "/task"}
-        for n in _load_notifications(ctx)
-        if needle in json.dumps({"params": n["params"], "kind": n["kind"], "code": n["code"]}, ensure_ascii=False).lower()
-    ][:limit]
+    notifications = []
+    for n in ctx.store.search_source(ctx.uid, "notifications", raw_query, limit=MAX_SEARCH_SCAN):
+        if needle in json.dumps({"params": n["params"], "kind": n["kind"], "code": n["code"]}, ensure_ascii=False).lower():
+            notifications.append({
+                "seq": n["seq"], "snippet": _notification_text(n["params"], n["code"]),
+                "date": _bucket_date(n["createdTs"], tz), "route": "/task",
+            })
+            if len(notifications) >= limit:
+                break
 
     return 200, {
         "query": needle,

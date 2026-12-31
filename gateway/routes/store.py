@@ -93,7 +93,32 @@ CREATE TABLE IF NOT EXISTS gw_journal_entries (
     updated_ts INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_gw_journal_uid_date ON gw_journal_entries(uid, date);
+
+-- #273：分析/索引/搜索按 (uid, 时间范围) 过滤，避免单请求全表扫 10 万行
+CREATE INDEX IF NOT EXISTS idx_ledger_uid_kind_ts ON ledger(uid, kind, ts);
+CREATE INDEX IF NOT EXISTS idx_ledger_uid_ts ON ledger(uid, ts);
+CREATE INDEX IF NOT EXISTS idx_memory_uid_created ON memory_items(uid, created_ts);
+CREATE INDEX IF NOT EXISTS idx_conversations_uid_created ON conversations(uid, created_ts);
+CREATE INDEX IF NOT EXISTS idx_gw_notifications_uid_created ON gw_notifications(uid, created_ts);
 """
+
+# 单请求单数据源扫描上限（防 CPU/内存耗尽）；SQL LIKE 预筛后再做精确大小写折叠校验
+MAX_SCAN_ROWS = 20_000
+MAX_SEARCH_SCAN = 2_000
+
+_SEARCH_SOURCES: dict[str, tuple[str, tuple[str, ...], str, str]] = {
+    # source -> (table, like columns, order column, extra where)
+    "memory": ("memory_items", ("content", "topic"), "created_ts", ""),
+    "journal": ("gw_journal_entries", ("content", "title"), "created_ts", ""),
+    "ledger": ("ledger", ("payload_json",), "seq", "AND voided = 0"),
+    "conversations": ("conversations", ("title",), "created_ts", ""),
+    "notifications": ("gw_notifications", ("params_json", "code", "kind"), "seq", ""),
+}
+
+
+def _like_pattern(needle: str) -> str:
+    escaped = needle.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"%{escaped}%"
 
 
 def ensure_schema(db: GatewayDB | Path | str) -> None:
@@ -149,12 +174,21 @@ class RouteStore:
             )
 
     # ── 事件流水 ────────────────────────────────────────────
-    def list_events(self, uid: str, *, limit: int = 500) -> list[dict[str, Any]]:
+    def list_events(
+        self, uid: str, *, limit: int = 500, ts_from: int | None = None, ts_to: int | None = None
+    ) -> list[dict[str, Any]]:
+        sql = "SELECT * FROM ledger WHERE uid = ? AND kind = 'event'"
+        args: list[Any] = [uid]
+        if ts_from is not None:
+            sql += " AND ts >= ?"
+            args.append(ts_from)
+        if ts_to is not None:
+            sql += " AND ts < ?"
+            args.append(ts_to)
+        sql += " ORDER BY seq ASC LIMIT ?"
+        args.append(limit)
         with self.transaction() as conn:
-            rows = conn.execute(
-                "SELECT * FROM ledger WHERE uid = ? AND kind = 'event' ORDER BY seq ASC LIMIT ?",
-                (uid, limit),
-            ).fetchall()
+            rows = conn.execute(sql, args).fetchall()
         return [
             {
                 "seq": r["seq"],
@@ -201,12 +235,29 @@ class RouteStore:
             "createdTs": ts,
         }
 
-    def list_notifications(self, uid: str, *, unread_only: bool = False) -> list[dict[str, Any]]:
+    def list_notifications(
+        self,
+        uid: str,
+        *,
+        unread_only: bool = False,
+        limit: int | None = None,
+        ts_from: int | None = None,
+        ts_to: int | None = None,
+    ) -> list[dict[str, Any]]:
         sql = "SELECT * FROM gw_notifications WHERE uid = ?"
         args: list[Any] = [uid]
         if unread_only:
             sql += " AND read = 0"
+        if ts_from is not None:
+            sql += " AND created_ts >= ?"
+            args.append(ts_from)
+        if ts_to is not None:
+            sql += " AND created_ts < ?"
+            args.append(ts_to)
         sql += " ORDER BY seq DESC"
+        if limit is not None:
+            sql += " LIMIT ?"
+            args.append(limit)
         with self.transaction() as conn:
             rows = conn.execute(sql, args).fetchall()
         return [
@@ -465,7 +516,14 @@ class RouteStore:
         return self._memory_view(row) if row else None
 
     def list_memory(
-        self, uid: str, *, kind: str | None = None, status: str | None = None, limit: int = 200
+        self,
+        uid: str,
+        *,
+        kind: str | None = None,
+        status: str | None = None,
+        limit: int = 200,
+        ts_from: int | None = None,
+        ts_to: int | None = None,
     ) -> list[dict[str, Any]]:
         sql = "SELECT * FROM memory_items WHERE uid = ?"
         args: list[Any] = [uid]
@@ -475,6 +533,12 @@ class RouteStore:
         if status is not None:
             sql += " AND status = ?"
             args.append(status)
+        if ts_from is not None:
+            sql += " AND created_ts >= ?"
+            args.append(ts_from)
+        if ts_to is not None:
+            sql += " AND created_ts < ?"
+            args.append(ts_to)
         sql += " ORDER BY updated_ts DESC LIMIT ?"
         args.append(limit)
         with self.transaction() as conn:
@@ -555,6 +619,8 @@ class RouteStore:
         uid: str,
         *,
         date: str | None = None,
+        date_from: str | None = None,
+        date_to: str | None = None,
         kind: str | None = None,
         limit: int = 50,
         offset: int = 0,
@@ -564,6 +630,12 @@ class RouteStore:
         if date is not None:
             where += " AND date = ?"
             args.append(date)
+        if date_from is not None:
+            where += " AND date >= ?"
+            args.append(date_from)
+        if date_to is not None:
+            where += " AND date <= ?"
+            args.append(date_to)
         if kind is not None:
             where += " AND kind = ?"
             args.append(kind)
@@ -574,6 +646,50 @@ class RouteStore:
                 (*args, limit, offset),
             ).fetchall()
         return [self._journal_view(r) for r in rows], total
+
+    def count_journal_by_date(self, uid: str, *, limit: int = MAX_SCAN_ROWS) -> list[tuple[str, int]]:
+        """索引页专用：只传输 (date, count)，不把 10 万行正文读进内存。"""
+        with self.transaction() as conn:
+            rows = conn.execute(
+                "SELECT date, COUNT(*) AS n FROM gw_journal_entries WHERE uid = ? "
+                "GROUP BY date ORDER BY date DESC LIMIT ?",
+                (uid, limit),
+            ).fetchall()
+        return [(str(r["date"]), int(r["n"])) for r in rows]
+
+    def search_source(
+        self, uid: str, source: str, needle: str, *, limit: int = MAX_SEARCH_SCAN
+    ) -> list[dict[str, Any]]:
+        """SQL LIKE 预筛（强制 uid 归属 + 扫描上限），再由调用方做精确匹配。"""
+        spec = _SEARCH_SOURCES.get(source)
+        if spec is None:
+            raise ValueError(f"unknown search source: {source}")
+        table, cols, order_col, extra_where = spec
+        pattern = _like_pattern(needle)
+        like_sql = " OR ".join(f"{col} LIKE ? ESCAPE '\\'" for col in cols)
+        sql = (
+            f"SELECT * FROM {table} WHERE uid = ? AND ({like_sql}) {extra_where} "
+            f"ORDER BY {order_col} DESC LIMIT ?"
+        )
+        args: list[Any] = [uid, *([pattern] * len(cols)), limit]
+        with self.transaction() as conn:
+            rows = conn.execute(sql, args).fetchall()
+        if source == "memory":
+            return [self._memory_view(r) for r in rows]
+        if source == "journal":
+            return [self._journal_view(r) for r in rows]
+        if source == "ledger":
+            return [
+                {"seq": r["seq"], "kind": r["kind"], "ts": r["ts"], "payload": loads(r["payload_json"])}
+                for r in rows
+            ]
+        if source == "conversations":
+            return [{"id": r["id"], "title": r["title"], "createdTs": r["created_ts"]} for r in rows]
+        return [
+            {"seq": r["seq"], "kind": r["kind"], "code": r["code"], "params": loads(r["params_json"]),
+             "createdTs": r["created_ts"]}
+            for r in rows
+        ]
 
     def insert_journal(
         self, uid: str, entry_id: str, date: str, kind: str, title: str, content: str, payload: dict[str, Any]

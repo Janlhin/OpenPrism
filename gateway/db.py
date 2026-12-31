@@ -240,11 +240,30 @@ class GatewayDB:
             conn.execute("UPDATE ledger SET voided = 1 WHERE seq = ?", (target_seq,))
             return True
 
-    def list_ledger(self, uid: str, *, limit: int = 200) -> list[dict[str, Any]]:
+    def list_ledger(
+        self,
+        uid: str,
+        *,
+        limit: int = 200,
+        kind: str | None = None,
+        ts_from: int | None = None,
+        ts_to: int | None = None,
+    ) -> list[dict[str, Any]]:
+        sql = "SELECT * FROM ledger WHERE uid = ?"
+        args: list[Any] = [uid]
+        if kind is not None:
+            sql += " AND kind = ?"
+            args.append(kind)
+        if ts_from is not None:
+            sql += " AND ts >= ?"
+            args.append(ts_from)
+        if ts_to is not None:
+            sql += " AND ts < ?"
+            args.append(ts_to)
+        sql += " ORDER BY seq DESC LIMIT ?"
+        args.append(limit)
         with self.transaction() as conn:
-            rows = conn.execute(
-                "SELECT * FROM ledger WHERE uid = ? ORDER BY seq DESC LIMIT ?", (uid, limit)
-            ).fetchall()
+            rows = conn.execute(sql, args).fetchall()
         return [
             {
                 "seq": r["seq"],

@@ -99,8 +99,12 @@ class ImRegistry:
             raise ValueError(f"IM channel already registered: {name}")
         self._adapters[name] = adapter
 
-    def register_default(self, channel: str, **kwargs: Any) -> ImChannelAdapter:
-        """按通道名用共享绑定/绑定码/频控存储构造并登记适配器。"""
+    def register_default(self, channel: str, *, seen_store: Any = None, **kwargs: Any) -> ImChannelAdapter:
+        """按通道名用共享绑定/绑定码/频控存储构造并登记适配器。
+
+        seen_store 为公开注入点（#158 持久化去重键，#247 由 app.py 注入），
+        避免调用方直接写适配器私有属性。
+        """
         cls = CHANNEL_CLASSES.get(channel)
         if cls is None:
             raise KeyError(f"unknown IM channel: {channel}")
@@ -109,6 +113,7 @@ class ImRegistry:
             bindings=self.bindings,
             codes=self.codes,
             rate_limiter=self.rate_limiter,
+            seen_store=seen_store,
             **kwargs,
         )
         self.register(adapter, replace=True)

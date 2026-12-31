@@ -13,7 +13,7 @@
 from __future__ import annotations
 
 import json
-from typing import Any
+from typing import Any, Iterable
 
 from ..db import GatewayDB, now_ms
 from .base import BindingRecord, BindingStore, DeliveryReceipt, DeliveryState
@@ -266,19 +266,29 @@ class BoundedSeenKeyStore:
         return row is not None
 
     def add(self, key: str) -> None:
-        if not key:
+        self.add_many((key,))
+
+    def add_many(self, keys: Iterable[str]) -> None:
+        """单事务批量写入；仅在超过 max_keys*1.2 时批量剪枝，避免逐条 O(batch×max_keys)。"""
+        unique = [k for k in dict.fromkeys(keys) if k]
+        if not unique:
             return
+        ts = now_ms()
         with self.db.transaction() as conn:
-            conn.execute(
+            conn.executemany(
                 "INSERT OR IGNORE INTO gw_im_seen_keys (channel, msg_key, ts) VALUES (?, ?, ?)",
-                (self.channel, key, now_ms()),
+                [(self.channel, key, ts) for key in unique],
             )
-            conn.execute(
-                """DELETE FROM gw_im_seen_keys WHERE channel = ? AND seq NOT IN (
-                       SELECT seq FROM gw_im_seen_keys WHERE channel = ? ORDER BY seq DESC LIMIT ?
-                   )""",
-                (self.channel, self.channel, self.max_keys),
-            )
+            count = conn.execute(
+                "SELECT COUNT(*) FROM gw_im_seen_keys WHERE channel = ?", (self.channel,)
+            ).fetchone()[0]
+            if count > self.max_keys * 1.2:
+                conn.execute(
+                    """DELETE FROM gw_im_seen_keys WHERE channel = ? AND seq NOT IN (
+                           SELECT seq FROM gw_im_seen_keys WHERE channel = ? ORDER BY seq DESC LIMIT ?
+                       )""",
+                    (self.channel, self.channel, self.max_keys),
+                )
 
 
 __all__ = [

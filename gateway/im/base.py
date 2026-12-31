@@ -726,15 +726,21 @@ class ImChannelAdapter(ABC):
         return key in self._seen
 
     def _seen_remember(self, keys: list[str]) -> None:
-        for key in keys:
-            if not key:
-                continue
+        valid = [key for key in keys if key]
+        if not valid:
+            return
+        for key in valid:
             self._seen.add(key)
             self._seen_order.append(key)
-            if self._seen_store is not None:
-                self._seen_store.add(key)
         while len(self._seen_order) > SEEN_MEM_LIMIT:
             self._seen.discard(self._seen_order.popleft())
+        if self._seen_store is not None:
+            add_many = getattr(self._seen_store, "add_many", None)
+            if callable(add_many):
+                add_many(valid)
+            else:
+                for key in valid:
+                    self._seen_store.add(key)
 
     def drain_inbound(
         self,

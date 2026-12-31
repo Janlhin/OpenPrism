@@ -64,9 +64,8 @@ class GatewayApp:
             name = name.strip().lower()
             if name:
                 try:
-                    adapter = self.im.register_default(name)
-                    # #158：入站去重键持久化且带硬上限，不再是无上限内存集合
-                    adapter._seen_store = BoundedSeenKeyStore(self.db, channel=name)
+                    # #158/#247：入站去重键经公开构造参数注入持久化 store，不写适配器私有属性
+                    self.im.register_default(name, seen_store=BoundedSeenKeyStore(self.db, channel=name))
                 except KeyError:
                     pass
 
