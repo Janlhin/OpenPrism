@@ -2,15 +2,21 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  api,
   api2,
-  apiAnalytics,
+  api4,
   apiExperiments,
   type AnalyticsCategoryLoose,
   type AnalyticsRangeLoose,
   type AnalyticsViewLoose,
+  type CategoryStatLoose,
   type ExperimentViewLoose,
   type MemoryItemLoose,
   type MemoryTopicLoose,
+  type PanelsOverviewLoose,
+  type ProgressLoose,
+  type TodayFlowView,
+  type TodayView,
 } from "../api";
 import { CalendarHeatmap } from "../charts/CalendarHeatmap";
 import { DonutBreakdown } from "../charts/DonutBreakdown";
@@ -38,6 +44,196 @@ const TABS: { key: InsightsTab; label: string }[] = [
   { key: "metrics", label: "指标" },
   { key: "rhythm", label: "节律与我" },
 ];
+
+const RANGE_DAYS: Record<AnalyticsRangeLoose, number> = {
+  week: 7,
+  month: 30,
+  "30d": 30,
+  "90d": 90,
+  year: 365,
+};
+
+function localYmd(ts: number): string {
+  const d = new Date(ts);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+function asArray<T>(v: unknown): T[] {
+  return Array.isArray(v) ? (v as T[]) : [];
+}
+
+function gwMessage(e: unknown): string {
+  return String((e as Error).message ?? e);
+}
+
+/** 网关流水用 ts 字段；统一投影到前端 TodayFlowView */
+function normalizeFlows(raw: unknown): TodayFlowView[] {
+  return asArray<{
+    seq?: number;
+    ts?: number;
+    time?: number;
+    category?: string;
+    note?: string;
+    value?: number;
+    unit?: string;
+  }>(raw)
+    .map((f, i) => ({
+      seq: typeof f.seq === "number" ? f.seq : i,
+      time: typeof f.time === "number" ? f.time : typeof f.ts === "number" ? f.ts : 0,
+      category: f.category ?? "",
+      ...(f.note !== undefined ? { note: f.note } : {}),
+      ...(typeof f.value === "number" ? { value: f.value } : {}),
+      ...(f.unit !== undefined ? { unit: f.unit } : {}),
+    }))
+    .filter((f) => f.time > 0);
+}
+
+/** 网关无 /api/analytics：用已实现的 /api/today + /api/panels* 投影出前端分析视图 */
+function buildAnalytics(
+  range: AnalyticsRangeLoose,
+  today: TodayView,
+  panels: { categories: (CategoryStatLoose & { total?: number; avg?: number | null })[] },
+  overview: PanelsOverviewLoose,
+  progress: ProgressLoose | null,
+): AnalyticsViewLoose {
+  const anchorDate = today.date || localYmd(Date.now());
+  const anchorTs = new Date(`${anchorDate}T00:00:00`).getTime();
+  const fromTs = anchorTs - (RANGE_DAYS[range] - 1) * 86400000;
+  const flowsAll = normalizeFlows(overview.flows);
+  const flows = flowsAll.filter((f) => f.time >= fromTs);
+  const plans = today.plans ?? [];
+  const donePlans = plans.filter((p) => p.done);
+  const activeDates = new Set<string>(flows.map((f) => localYmd(f.time)));
+  for (const p of donePlans) {
+    const at = p.doneAt ?? (typeof p.checkinTs === "number" ? p.checkinTs : undefined);
+    if (at !== undefined) activeDates.add(localYmd(at));
+  }
+  const activeDays = Array.from(activeDates).filter((d) => {
+    const ts = new Date(`${d}T00:00:00`).getTime();
+    return ts >= fromTs && ts <= anchorTs;
+  }).length;
+
+  const calendar90d = Array.from({ length: 90 }, (_, i) => {
+    const date = localYmd(anchorTs - (89 - i) * 86400000);
+    const n = flowsAll.filter((f) => localYmd(f.time) === date).length;
+    return { date, flows: n, checkins: 0, total: n };
+  });
+
+  const completion = progress?.completion ?? {
+    done: donePlans.length,
+    total: plans.length,
+    rate: plans.length > 0 ? donePlans.length / plans.length : 0,
+  };
+
+  // 分类日粒度信号（近 30 天 + MA7）
+  const seriesByCat = (category: string): AnalyticsCategoryLoose["signalSeries"] => {
+    const catFlows = flows.filter((f) => f.category === category);
+    return Array.from({ length: 30 }, (_, i) => {
+      const date = localYmd(anchorTs - (29 - i) * 86400000);
+      const day = catFlows.filter((f) => localYmd(f.time) === date);
+      return { date, value: day.length, count: day.length, ma7: null as number | null, isOutlier: false };
+    }).map((pt, idx, arr) => {
+      const from = Math.max(0, idx - 6);
+      const win = arr.slice(from, idx + 1);
+      return { ...pt, ma7: win.reduce((s, x) => s + x.value, 0) / win.length };
+    });
+  };
+
+  const categories: AnalyticsCategoryLoose[] = asArray<CategoryStatLoose & { total?: number; avg?: number | null }>(
+    panels.categories,
+  ).map((c) => ({
+    category: c.category,
+    metricMode: "count",
+    mixedUnits: false,
+    count: c.count,
+    total: typeof c.total === "number" ? c.total : 0,
+    avg: typeof c.avg === "number" ? c.avg : null,
+    min: null,
+    max: null,
+    latest: null,
+    lastPeriodTotal: 0,
+    lastPeriodAvg: null,
+    lastPeriodCount: 0,
+    deltaPct: null,
+    paceCurve: null,
+    signalSeries: seriesByCat(c.category),
+  }));
+
+  const weekdayRhythm = Array.from({ length: 7 }, (_, i) => {
+    const weekday = (i + 1) % 7; // 0=周一 … 6=周日
+    const n = flows.filter((f) => (new Date(f.time).getDay() + 6) % 7 === weekday).length;
+    const label = ["一", "二", "三", "四", "五", "六", "日"][weekday]!;
+    return { weekday, label, flows: n, checkins: 0, total: n };
+  });
+
+  const punchcardMap = new Map<string, AnalyticsViewLoose["rhythm"]["punchcard"][number]>();
+  for (const f of flows) {
+    const d = new Date(f.time);
+    const weekday = (d.getDay() + 6) % 7;
+    const slot = d.getHours();
+    const key = `${weekday}-${slot}`;
+    const prev = punchcardMap.get(key) ?? { weekday, slot, count: 0, flows: 0, checkins: 0 };
+    prev.count += 1;
+    prev.flows += 1;
+    punchcardMap.set(key, prev);
+  }
+  const hourBuckets = { morning: 0, afternoon: 0, evening: 0, night: 0 };
+  for (const f of flows) {
+    const h = new Date(f.time).getHours();
+    if (h >= 5 && h < 11) hourBuckets.morning += 1;
+    else if (h >= 11 && h < 17) hourBuckets.afternoon += 1;
+    else if (h >= 17 && h < 23) hourBuckets.evening += 1;
+    else hourBuckets.night += 1;
+  }
+
+  return {
+    range,
+    rangeLabel: `${RANGES.find((r) => r.key === range)?.label ?? ""} · 网关基础数据`,
+    paceLabel: "盘面投影",
+    overview: {
+      activeDays,
+      totalCheckins: completion.done,
+      totalFlows: flows.length,
+      streakDays: progress?.streakDays ?? 0,
+      bestStreak: progress?.bestStreak ?? 0,
+      checkinStreakDays: progress?.checkinStreakDays ?? 0,
+      paceCheckinsDeltaPct: null,
+      paceFlowsDeltaPct: null,
+      calendar90d,
+      insights: asArray(progress?.insights),
+    },
+    execution: {
+      completion,
+      planStats: plans.map((p) => ({
+        planId: p.planId,
+        title: p.title,
+        scope: p.scope,
+        doneDays: p.done ? 1 : 0,
+        targetDays: null,
+        rate: p.done ? 1 : 0,
+        currentStreak: 0,
+        bestStreak: 0,
+        streakUnit: "day" as const,
+      })),
+      habitMatrix: [],
+      weeklyCheckins12w: [],
+      weekdayRhythm,
+    },
+    metrics: {
+      unitPanels: asArray<PanelsOverviewLoose["unitGroups"][number]>(overview.unitGroups).map((g) => ({
+        ...g,
+        categories: asArray<PanelsOverviewLoose["unitGroups"][number]["categories"][number]>(g.categories),
+      })),
+      categories,
+    },
+    rhythm: {
+      punchcard: Array.from(punchcardMap.values()),
+      hourBuckets,
+      keystoneLifts: [],
+      loadCurve: [],
+    },
+  };
+}
 
 function DeltaBadge({ pct, label }: { pct: number | null; label?: string }) {
   if (pct === null) return <span className="text-[11px] text-ink3">无上期基数</span>;
@@ -217,23 +413,46 @@ export function Insights({
   const [expActionBusy, setExpActionBusy] = useState<string | null>(null);
   const [expErr, setExpErr] = useState<string | null>(null);
   const [rhythmErr, setRhythmErr] = useState<string | null>(null);
+  const [expUnavailable, setExpUnavailable] = useState(false);
   const reqIdRef = useRef(0);
   const mountedRef = useRef(true);
 
+  // 网关无 /api/memory/topics 与 /api/experiments：主题从 /api/memory/items 派生，实验优雅降级
   const loadRhythmExtras = useCallback(async () => {
     try {
-      const [mRes, tRes, eRes] = await Promise.all([
+      const [mRes, eRes] = await Promise.all([
         api2.listMemoryItems({ status: "active", limit: 200 }),
-        api2.listMemoryTopics(),
-        apiExperiments.list(),
+        apiExperiments.list().catch((e) => {
+          const status = (e as { status?: number }).status;
+          if (mountedRef.current) setExpUnavailable(status === 404);
+          return [] as ExperimentViewLoose[];
+        }),
       ]);
       if (!mountedRef.current) return;
-      setMeItems(mRes.items);
-      setMeTopics(tRes.topics);
+      const items = asArray<MemoryItemLoose & { createdTs?: number }>(mRes.items);
+      const topicBuckets = new Map<string, MemoryTopicLoose>();
+      for (const m of items) {
+        if (!m.topic) continue;
+        const prev = topicBuckets.get(m.topic);
+        if (prev) {
+          prev.hits += 1;
+          prev.lastSeenTs = Math.max(prev.lastSeenTs, m.createdTs ?? 0);
+        } else {
+          topicBuckets.set(m.topic, {
+            id: `topic-${m.topic}`,
+            topic: m.topic,
+            aliases: [],
+            hits: 1,
+            lastSeenTs: m.createdTs ?? 0,
+          });
+        }
+      }
+      setMeItems(items);
+      setMeTopics(Array.from(topicBuckets.values()));
       setExperiments(eRes);
       setRhythmErr(null);
     } catch (e) {
-      if (mountedRef.current) setRhythmErr(String((e as Error).message));
+      if (mountedRef.current) setRhythmErr(gwMessage(e));
     }
   }, []);
 
@@ -257,8 +476,14 @@ export function Insights({
     setLoading(true);
     setError(null);
     try {
-      const res = await apiAnalytics.get(r);
+      const [today, panels, overview, progress] = await Promise.all([
+        api.today(),
+        api4.panels(),
+        api4.overview(r === "year" || r === "90d" ? "year" : r === "week" ? "week" : "month"),
+        api4.progress().catch(() => null as ProgressLoose | null),
+      ]);
       if (!mountedRef.current || reqId !== reqIdRef.current) return;
+      const res = buildAnalytics(r, today, panels, overview, progress);
       setData(res);
       setSelectedCat((prev) =>
         prev && res.metrics.categories.some((c) => c.category === prev)
@@ -267,7 +492,7 @@ export function Insights({
       );
     } catch (e) {
       if (!mountedRef.current || reqId !== reqIdRef.current) return;
-      setError(String((e as Error).message));
+      setError(gwMessage(e));
     } finally {
       if (mountedRef.current && reqId === reqIdRef.current) setLoading(false);
     }
@@ -699,7 +924,7 @@ export function Insights({
                         setExpOpen(false);
                         await loadRhythmExtras();
                       } catch (e) {
-                        if (mountedRef.current) setExpErr(String((e as Error).message));
+                        if (mountedRef.current) setExpErr(gwMessage(e));
                       } finally {
                         if (mountedRef.current) setExpBusy(false);
                       }
@@ -713,7 +938,11 @@ export function Insights({
               </div>
             )}
             {experiments.length === 0 ? (
-              <p className="py-4 text-xs text-ink3">还没有进行中的实验——挑一个想验证的小改变跑 7 天</p>
+              <p className="py-4 text-xs text-ink3">
+                {expUnavailable
+                  ? "网关暂未提供个人实验端点（/api/experiments），实验功能不可用"
+                  : "还没有进行中的实验——挑一个想验证的小改变跑 7 天"}
+              </p>
             ) : (
               <div className="space-y-2.5">
                 {experiments.map((exp) => (
@@ -744,7 +973,7 @@ export function Insights({
                                 await apiExperiments.conclude(exp.id, { status: "concluded", conclusion: note });
                                 await loadRhythmExtras();
                               } catch (e) {
-                                window.alert(String((e as Error).message));
+                                window.alert(gwMessage(e));
                               } finally {
                                 if (mountedRef.current) setExpActionBusy(null);
                               }
@@ -764,7 +993,7 @@ export function Insights({
                               await apiExperiments.remove(exp.id);
                               await loadRhythmExtras();
                             } catch (e) {
-                              window.alert(String((e as Error).message));
+                              window.alert(gwMessage(e));
                             } finally {
                               if (mountedRef.current) setExpActionBusy(null);
                             }
@@ -816,24 +1045,14 @@ export function Insights({
               )}
             </div>
             {(() => {
-              const states = meItems.filter((m) => m.kind === "state" && m.stateStatus !== "resolved");
+              // 网关记忆 kind 仅 fact/interest/decision/skill/note：无 state/profile 分类时以非兴趣条目作画像
               const interests = meItems.filter((m) => m.kind === "interest");
-              const profiles = meItems.filter((m) => m.kind === "profile" || m.kind === "preference");
+              const profiles = meItems.filter((m) => m.kind !== "interest");
               return (
                 <div className="grid grid-cols-1 gap-3 text-xs md:grid-cols-3">
                   <div className="rounded-lg bg-surface2/55 p-3">
                     <div className="mb-1.5 font-medium text-ink2">当前状态</div>
-                    {states.length === 0 ? (
-                      <p className="text-ink3">暂无进行中状态</p>
-                    ) : (
-                      <ul className="space-y-1 text-ink">
-                        {states.slice(0, 6).map((s) => (
-                          <li key={s.id} className="truncate">
-                            • {s.content}
-                          </li>
-                        ))}
-                      </ul>
-                    )}
+                    <p className="text-ink3">网关暂未提供状态类记忆</p>
                   </div>
                   <div className="rounded-lg bg-surface2/55 p-3">
                     <div className="mb-1.5 font-medium text-ink2">兴趣引力</div>

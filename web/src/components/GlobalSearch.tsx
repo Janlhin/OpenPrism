@@ -1,7 +1,135 @@
 // 全局搜索弹窗（2026-12-26 P3：Ctrl+K / Cmd+K，150ms 防抖，跨记忆/账本/对话/通知四域跳转）
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { apiSearch, type GlobalSearchResultLoose } from "../api";
+import type { GlobalSearchResultLoose } from "../api";
+
+interface GwLedger {
+  seq: number;
+  kind: string;
+  ts: number;
+  voided?: boolean;
+  payload?: Record<string, unknown>;
+}
+interface GwConversation {
+  id: string;
+  title: string;
+  createdTs?: number;
+}
+interface GwMemoryItem {
+  id: string;
+  kind: string;
+  topic?: string;
+  content: string;
+  createdTs?: number;
+}
+interface GwNotification {
+  seq: number;
+  kind: string;
+  code?: string;
+  params?: Record<string, unknown>;
+  createdTs?: number;
+}
+interface GwExport {
+  ledger?: GwLedger[];
+  conversations?: GwConversation[];
+  memoryItems?: GwMemoryItem[];
+  notifications?: GwNotification[];
+}
+
+function localYmd(ts: number): string {
+  const d = new Date(ts);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+function arr<T>(v: unknown): T[] {
+  return Array.isArray(v) ? (v as T[]) : [];
+}
+
+function str(v: unknown): string {
+  return typeof v === "string" ? v : "";
+}
+
+function notifyText(params: Record<string, unknown> | undefined, fallback: string): string {
+  for (const key of ["text", "message", "content", "summary"]) {
+    const v = str(params?.[key]);
+    if (v.trim() !== "") return v;
+  }
+  return fallback;
+}
+
+/** 网关无 /api/search：以 /api/export/data.json 的本人数据做同源四域检索（不改 api.ts） */
+async function searchGateway(query: string): Promise<GlobalSearchResultLoose> {
+  const res = await fetch("/api/export/data.json", { headers: { "Content-Type": "application/json" } });
+  if (!res.ok) {
+    let message = `请求失败（HTTP ${res.status}）`;
+    try {
+      const body = (await res.json()) as { error?: string; code?: string };
+      message = body.error || (body.code ? `${body.code}（HTTP ${res.status}）` : message);
+    } catch {
+      /* 保持状态码文案 */
+    }
+    throw new Error(message);
+  }
+  const data = (await res.json()) as GwExport;
+  const needle = query.trim().toLowerCase();
+  const hit = (...parts: unknown[]) => parts.map(str).join(" ").toLowerCase().includes(needle);
+
+  const memories = arr<GwMemoryItem>(data.memoryItems)
+    .filter((m) => hit(m.content, m.topic))
+    .slice(0, 20)
+    .map((m) => ({
+      id: m.id,
+      kind: m.kind,
+      content: m.content,
+      date: localYmd(m.createdTs ?? 0),
+      route: "/memory",
+    }));
+
+  const ledger = arr<GwLedger>(data.ledger)
+    .filter(
+      (e) =>
+        !e.voided && hit(e.payload?.title, e.payload?.note, e.payload?.category, e.payload?.content, e.payload?.planId),
+    )
+    .sort((a, b) => b.ts - a.ts)
+    .slice(0, 20)
+    .map((e) => {
+      const p = e.payload ?? {};
+      const title = str(p.title) || str(p.category) || str(p.planId) || e.kind;
+      const snippet = [str(p.category), str(p.note), str(p.content)].filter(Boolean).join(" · ") || title;
+      return {
+        seq: e.seq,
+        kind: (e.kind === "plan" ? "plan" : "event") as "event" | "plan",
+        title,
+        snippet,
+        date: localYmd(e.ts),
+        route: e.kind === "plan" ? "/projects" : "/category",
+      };
+    });
+
+  const conversations = arr<GwConversation>(data.conversations)
+    .filter((c) => hit(c.title))
+    .slice(0, 10)
+    .map((c) => ({
+      cid: c.id,
+      title: c.title,
+      snippet: "对话记录",
+      date: localYmd(c.createdTs ?? 0),
+      route: `/chat?cid=${encodeURIComponent(c.id)}`,
+    }));
+
+  const notifications = arr<GwNotification>(data.notifications)
+    .filter((n) => hit(n.kind, n.code, n.params?.text, n.params?.message, n.params?.content))
+    .sort((a, b) => (b.createdTs ?? 0) - (a.createdTs ?? 0))
+    .slice(0, 10)
+    .map((n) => ({
+      seq: n.seq,
+      snippet: notifyText(n.params, n.kind),
+      date: localYmd(n.createdTs ?? 0),
+      route: "/task",
+    }));
+
+  return { query: query.trim(), memories, ledger, conversations, notifications };
+}
 
 interface FlatHit {
   group: string;
@@ -67,8 +195,7 @@ export function GlobalSearch({
     const timer = window.setTimeout(() => {
       const id = ++reqIdRef.current;
       setError(null);
-      void apiSearch
-        .query(trimmed)
+      void searchGateway(trimmed)
         .then((data) => {
           if (!mountedRef.current || id !== reqIdRef.current) return;
           setRes(data);

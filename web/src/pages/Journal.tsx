@@ -2,11 +2,11 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  apiJournal,
   type ArtifactsViewLoose,
   type DayCapsuleLoose,
   type JournalIndexLoose,
   type PeriodEditionLoose,
+  type TodayView,
 } from "../api";
 import { fmtValue } from "../charts/utils";
 import { useLightbox } from "../lightbox";
@@ -30,10 +30,114 @@ function fmtSize(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+function localYmd(ts: number): string {
+  const d = new Date(ts);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+function asArray<T>(v: unknown): T[] {
+  return Array.isArray(v) ? (v as T[]) : [];
+}
+
+function gwMessage(e: unknown): string {
+  return String((e as Error).message ?? e);
+}
+
+/** 本地 fetch：用于 api.ts 未封装的网关端点（不改 api.ts），错误体 {error, code} 归一为可读文案 */
+async function gwFetch<T>(path: string): Promise<T> {
+  const res = await fetch(path, { headers: { "Content-Type": "application/json" } });
+  if (!res.ok) {
+    let message = `请求失败（HTTP ${res.status}）`;
+    try {
+      const body = (await res.json()) as { error?: string; code?: string };
+      message = body.error || (body.code ? `${body.code}（HTTP ${res.status}）` : message);
+    } catch {
+      /* 保持状态码文案 */
+    }
+    throw new Error(message);
+  }
+  return (await res.json()) as T;
+}
+
+interface GwNotification {
+  seq: number;
+  kind: string;
+  code?: string;
+  params?: Record<string, unknown>;
+  read: boolean;
+  createdTs: number;
+}
+interface GwMemoryItem {
+  id: string;
+  kind: string;
+  status: string;
+  topic: string;
+  content: string;
+  createdTs: number;
+}
+interface GwFlow {
+  seq?: number;
+  ts?: number;
+  time?: number;
+  category?: string;
+  note?: string;
+  value?: number;
+  unit?: string;
+}
+
+function notificationText(n: GwNotification): string {
+  const p = n.params;
+  for (const key of ["text", "message", "content", "summary"]) {
+    const v = p?.[key];
+    if (typeof v === "string" && v.trim() !== "") return v;
+  }
+  return n.kind;
+}
+
+function emptyCapsule(date: string): DayCapsuleLoose {
+  return { date, flows: [], checkins: [], highlights: [], photos: [], memories: [], notifications: [] };
+}
+
+/** 网关无 /api/journal/*：用 /api/today + /api/memory/items + /api/notifications 投影今日胶囊 */
+function buildCapsule(
+  date: string,
+  today: TodayView,
+  memories: GwMemoryItem[],
+  notifications: GwNotification[],
+): DayCapsuleLoose {
+  return {
+    date,
+    flows: asArray<GwFlow>(today.flows).map((f, i) => ({
+      seq: typeof f.seq === "number" ? f.seq : i,
+      time: typeof f.time === "number" ? f.time : typeof f.ts === "number" ? f.ts : 0,
+      category: f.category ?? "",
+      ...(f.note !== undefined ? { note: f.note } : {}),
+      ...(typeof f.value === "number" ? { value: f.value } : {}),
+      ...(f.unit !== undefined ? { unit: f.unit } : {}),
+    })),
+    checkins: (today.plans ?? [])
+      .filter((p) => p.done)
+      .map((p, i) => ({
+        seq: i,
+        planId: p.planId,
+        title: p.title,
+        at: p.doneAt ?? (typeof p.checkinTs === "number" ? p.checkinTs : Date.now()),
+      })),
+    highlights: [],
+    photos: [],
+    memories: memories
+      .filter((m) => localYmd(m.createdTs) === date)
+      .map((m) => ({ id: m.id, kind: m.kind, content: m.content, validFrom: m.createdTs })),
+    notifications: notifications
+      .filter((n) => localYmd(n.createdTs) === date)
+      .map((n) => ({ seq: n.seq, ts: n.createdTs, kind: n.kind, text: notificationText(n) })),
+  };
+}
+
 export function Journal({ initialTab = "day", initialDate }: { initialTab?: JournalTab; initialDate?: string }) {
   const openLightbox = useLightbox();
   const [tab, setTab] = useState<JournalTab>(initialTab);
-  const [index, setIndex] = useState<JournalIndexLoose | null>(null);
+  const [index] = useState<JournalIndexLoose | null>(null);
   const [date, setDate] = useState<string>(
     initialDate && /^\d{4}-\d{2}-\d{2}$/.test(initialDate) ? initialDate : localToday(),
   );
@@ -44,9 +148,9 @@ export function Journal({ initialTab = "day", initialDate }: { initialTab?: Jour
   const [artifacts, setArtifacts] = useState<ArtifactsViewLoose | null>(null);
   const [expandedGuide, setExpandedGuide] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const dayReqRef = useRef(0);
-  const edReqRef = useRef(0);
   const artReqRef = useRef(0);
 
   useEffect(() => {
@@ -57,54 +161,62 @@ export function Journal({ initialTab = "day", initialDate }: { initialTab?: Jour
     if (initialDate && /^\d{4}-\d{2}-\d{2}$/.test(initialDate)) setDate(initialDate);
   }, [initialDate]);
 
-  useEffect(() => {
-    void apiJournal
-      .index()
-      .then((idx) => {
-        setIndex(idx);
-        setEditionKey((prev) => prev || idx.weeks[0] || "");
-      })
-      .catch((e) => setError(String((e as Error).message)));
-  }, []);
-
+  // 网关无 /api/journal/index：索引保持空，不触发 404 错误横幅
   const loadDay = useCallback(async (d: string) => {
     const reqId = ++dayReqRef.current;
     setLoading(true);
     setError(null);
+    setNotice(null);
     try {
-      const res = await apiJournal.day(d);
-      if (reqId === dayReqRef.current) setCapsule(res);
+      const [today, memRes, notifs] = await Promise.all([
+        gwFetch<TodayView>(`/api/today?tz=${-new Date().getTimezoneOffset()}`),
+        gwFetch<{ items: GwMemoryItem[] }>("/api/memory/items?limit=200").catch(() => ({ items: [] })),
+        gwFetch<GwNotification[]>("/api/notifications").catch(() => [] as GwNotification[]),
+      ]);
+      if (reqId !== dayReqRef.current) return;
+      if (today.date !== d) {
+        setCapsule(emptyCapsule(d));
+        setNotice("网关仅提供今日胶囊（/api/journal/day 尚未实现），历史日暂不可查看");
+        return;
+      }
+      setCapsule(buildCapsule(d, today, memRes.items ?? [], notifs ?? []));
     } catch (e) {
-      if (reqId === dayReqRef.current) setError(String((e as Error).message));
+      if (reqId === dayReqRef.current) setError(gwMessage(e));
     } finally {
       if (reqId === dayReqRef.current) setLoading(false);
     }
   }, []);
 
   const loadEdition = useCallback(async (kind: "week" | "month", key: string) => {
-    if (!key) return;
-    const reqId = ++edReqRef.current;
-    setLoading(true);
+    void kind;
+    void key;
+    setLoading(false);
     setError(null);
-    try {
-      const res = await apiJournal.edition(kind, key);
-      if (reqId === edReqRef.current) setEdition(res);
-    } catch (e) {
-      if (reqId === edReqRef.current) setError(String((e as Error).message));
-    } finally {
-      if (reqId === edReqRef.current) setLoading(false);
-    }
+    setEdition(null);
+    setNotice("网关暂未提供 /api/journal/edition，周期刊不可用");
   }, []);
 
   const loadArtifacts = useCallback(async () => {
     const reqId = ++artReqRef.current;
     setLoading(true);
     setError(null);
+    setNotice(null);
     try {
-      const res = await apiJournal.artifacts();
-      if (reqId === artReqRef.current) setArtifacts(res);
+      const today = await gwFetch<TodayView>(`/api/today?tz=${-new Date().getTimezoneOffset()}`);
+      if (reqId !== artReqRef.current) return;
+      const guides = (today.plans ?? [])
+        .filter((p) => typeof p.details === "string" && p.details.trim() !== "")
+        .map((p) => ({
+          planId: p.planId,
+          title: p.title,
+          scope: p.scope,
+          details: p.details!,
+          ts: p.checkinTs ?? 0,
+        }));
+      setArtifacts({ artifacts: [], planGuides: guides });
+      setNotice("网关暂未提供 /api/artifacts，仅展示计划执行指南");
     } catch (e) {
-      if (reqId === artReqRef.current) setError(String((e as Error).message));
+      if (reqId === artReqRef.current) setError(gwMessage(e));
     } finally {
       if (reqId === artReqRef.current) setLoading(false);
     }
@@ -165,6 +277,10 @@ export function Journal({ initialTab = "day", initialDate }: { initialTab?: Jour
             重试
           </button>
         </div>
+      )}
+
+      {notice && !error && (
+        <div className="mb-4 rounded-xl border border-line bg-surface px-4 py-2.5 text-xs text-ink3">{notice}</div>
       )}
 
       {tab === "day" && (

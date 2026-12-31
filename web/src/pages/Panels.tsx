@@ -1,5 +1,11 @@
 import { useCallback, useEffect, useState } from "react";
-import { api4, type CategoryPeriodLoose, type CategoryStatLoose, type PanelsOverviewLoose } from "../api";
+import {
+  api4,
+  type CategoryPeriodLoose,
+  type CategoryStatLoose,
+  type PanelsOverviewLoose,
+  type TodayFlowView,
+} from "../api";
 import { catColor } from "../catcolor";
 
 const PERIODS: { key: "today" | "week" | "month" | "year"; label: string }[] = [
@@ -30,6 +36,97 @@ function mondayOffset(ymd: string): number {
   return (dow + 6) % 7;
 }
 
+function localYmd(ts: number): string {
+  const d = new Date(ts);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+function asArray<T>(v: unknown): T[] {
+  return Array.isArray(v) ? (v as T[]) : [];
+}
+
+type PeriodKey = "today" | "week" | "month" | "year";
+
+/** 网关流水用 ts（而非旧前端的 time）；统一投影并倒序 */
+interface GwFlow {
+  seq?: number;
+  ts?: number;
+  time?: number;
+  category?: string;
+  note?: string;
+  value?: number;
+  unit?: string;
+}
+function normalizeFlows(raw: unknown): TodayFlowView[] {
+  return asArray<GwFlow>(raw)
+    .map((f, i) => ({
+      seq: typeof f.seq === "number" ? f.seq : i,
+      time: typeof f.time === "number" ? f.time : typeof f.ts === "number" ? f.ts : 0,
+      category: f.category ?? "",
+      ...(f.note !== undefined ? { note: f.note } : {}),
+      ...(typeof f.value === "number" && !Number.isNaN(f.value) ? { value: f.value } : {}),
+      ...(f.unit !== undefined ? { unit: f.unit } : {}),
+    }))
+    .filter((f) => f.time > 0)
+    .sort((a, b) => b.time - a.time);
+}
+
+function periodStart(period: PeriodKey, today: string): number {
+  const d = new Date(`${today}T00:00:00`);
+  if (period === "today") return d.getTime();
+  if (period === "week") {
+    d.setDate(d.getDate() - ((d.getDay() + 6) % 7));
+    return d.getTime();
+  }
+  if (period === "month") return new Date(d.getFullYear(), d.getMonth(), 1).getTime();
+  return new Date(d.getFullYear(), 0, 1).getTime();
+}
+
+function inPeriod(ts: number, period: PeriodKey, today: string): boolean {
+  return ts >= periodStart(period, today);
+}
+
+/** 以网关已实现的 flows 为准派生近 30 天日序列（不依赖 RTC 锚点 params 的未知形状） */
+function dailyFromFlows(
+  flows: TodayFlowView[],
+  today: string,
+): { date: string; count: number; total: number; avg: number | null }[] {
+  const base = new Date(`${today}T00:00:00`);
+  const buckets = new Map<string, { date: string; count: number; total: number; avg: number | null }>();
+  for (let i = 29; i >= 0; i -= 1) {
+    const d = new Date(base);
+    d.setDate(d.getDate() - i);
+    const date = localYmd(d.getTime());
+    buckets.set(date, { date, count: 0, total: 0, avg: null });
+  }
+  for (const f of flows) {
+    const bucket = buckets.get(localYmd(f.time));
+    if (!bucket) continue;
+    bucket.count += 1;
+    if (typeof f.value === "number") bucket.total += f.value;
+  }
+  return Array.from(buckets.values()).map((b) => ({
+    ...b,
+    avg: b.count > 0 ? b.total / b.count : null,
+  }));
+}
+
+function streakFromFlows(flows: TodayFlowView[], today: string): number {
+  const active = new Set(flows.map((f) => localYmd(f.time)));
+  const cursor = new Date(`${today}T00:00:00`);
+  if (!active.has(localYmd(cursor.getTime()))) cursor.setDate(cursor.getDate() - 1);
+  let streak = 0;
+  while (active.has(localYmd(cursor.getTime()))) {
+    streak += 1;
+    cursor.setDate(cursor.getDate() - 1);
+  }
+  return streak;
+}
+
+function gatewayMessage(e: unknown): string {
+  return String((e as Error).message ?? e);
+}
+
 /** 盘面页：单接口总览（消除 N+1 与跨量纲混加）+ 单分类量纲自适应（累计/状态/频次）+ 周一对齐可点热力图 */
 export function Panels() {
   const [categories, setCategories] = useState<CategoryStatLoose[]>([]);
@@ -47,20 +144,55 @@ export function Panels() {
 
   const reload = useCallback(async () => {
     const panels = await api4.panels();
-    setCategories(panels.categories);
-    setArchived(panels.archived);
+    setCategories(asArray<CategoryStatLoose>(panels.categories));
+    setArchived(asArray<string>(panels.archived));
     return panels;
   }, []);
 
-  const loadView = useCallback(async (target: string, targetPeriod: "today" | "week" | "month" | "year") => {
+  const loadView = useCallback(async (target: string, targetPeriod: PeriodKey) => {
     setLoading(true);
     setLoadError(null);
     try {
+      const today = localYmd(Date.now());
       if (target === "全部") {
-        const next = await api4.overview(targetPeriod);
+        const raw = await api4.overview(targetPeriod);
+        const flows = normalizeFlows(raw.flows);
+        const periodFlows = flows.filter((f) => inPeriod(f.time, targetPeriod, today));
+        const last = raw.lastPeriod as { count?: number } | undefined;
+        const next: PanelsOverviewLoose = {
+          period: targetPeriod,
+          count: periodFlows.length,
+          activeCategories: raw.activeCategories ?? 0,
+          streakDays: streakFromFlows(flows, today),
+          daily: dailyFromFlows(flows, today).map((d) => ({ date: d.date, count: d.count })),
+          flows: periodFlows,
+          lastPeriod: { count: typeof last?.count === "number" ? last.count : 0 },
+          unitGroups: asArray<PanelsOverviewLoose["unitGroups"][number]>(raw.unitGroups).map((g) => ({
+            ...g,
+            categories: asArray<PanelsOverviewLoose["unitGroups"][number]["categories"][number]>(g.categories),
+          })),
+        };
         return { kind: "all" as const, data: next };
       }
-      const next = await api4.categoryPanel(target, targetPeriod);
+      const raw = await api4.categoryPanel(target, targetPeriod);
+      const flows = normalizeFlows(raw.flows);
+      const periodFlows = flows.filter((f) => inPeriod(f.time, targetPeriod, today));
+      const values = periodFlows.filter((f) => f.value !== undefined).map((f) => f.value!);
+      const last = raw.lastPeriod as { count?: number; total?: number; avg?: number | null } | undefined;
+      const next: CategoryPeriodLoose = {
+        period: targetPeriod,
+        category: raw.category ?? target,
+        count: periodFlows.length,
+        total: values.reduce((s, v) => s + v, 0),
+        daily: dailyFromFlows(flows, today),
+        flows: periodFlows,
+        lastPeriod: {
+          count: typeof last?.count === "number" ? last.count : 0,
+          total: typeof last?.total === "number" ? last.total : 0,
+          ...(typeof last?.avg === "number" ? { avg: last.avg } : {}),
+        },
+        streakDays: streakFromFlows(flows, today),
+      };
       return { kind: "cat" as const, data: next };
     } finally {
       setLoading(false);
@@ -68,7 +200,7 @@ export function Panels() {
   }, []);
 
   useEffect(() => {
-    void reload().catch((e) => setLoadError(`加载分类目录失败：${String((e as Error).message)}`));
+    void reload().catch((e) => setLoadError(`加载分类目录失败：${gatewayMessage(e)}`));
   }, [reload]);
 
   useEffect(() => {
@@ -84,7 +216,7 @@ export function Panels() {
         else setCatView(res.data);
       })
       .catch((e) => {
-        if (!cancelled) setLoadError(`数据加载失败：${String((e as Error).message)}`);
+        if (!cancelled) setLoadError(`数据加载失败：${gatewayMessage(e)}`);
       });
     return () => {
       cancelled = true;
@@ -282,7 +414,7 @@ export function Panels() {
                   if (res.kind === "all") setOverview(res.data);
                   else setCatView(res.data);
                 })
-                .catch((e) => setLoadError(`数据加载失败：${String((e as Error).message)}`));
+                .catch((e) => setLoadError(`数据加载失败：${gatewayMessage(e)}`));
             }}
           >
             重试
@@ -619,7 +751,7 @@ export function Panels() {
                       setSelected(dest);
                       await reload();
                     } catch (e) {
-                      setMessage(`合并失败：${String((e as Error).message)}`);
+                      setMessage(`合并失败：${gatewayMessage(e)}`);
                     } finally {
                       setCatActionBusy(false);
                     }
@@ -639,7 +771,7 @@ export function Panels() {
                       setSelected("全部");
                       await reload();
                     } catch (e) {
-                      setMessage(`归档失败：${String((e as Error).message)}`);
+                      setMessage(`归档失败：${gatewayMessage(e)}`);
                     } finally {
                       setCatActionBusy(false);
                     }
@@ -665,7 +797,7 @@ export function Panels() {
                         setMessage(`已恢复「${name}」`);
                         await reload();
                       } catch (e) {
-                        setMessage(`恢复失败：${String((e as Error).message)}`);
+                        setMessage(`恢复失败：${gatewayMessage(e)}`);
                       } finally {
                         setCatActionBusy(false);
                       }
