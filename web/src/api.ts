@@ -201,6 +201,22 @@ export interface TzInfo {
   utcOffset?: string | null;
 }
 
+/** GET /api/rtc/ics-reconcile（S10）：ICS 导出对账事实来自缝 B；缝 B 未提供对账命令前 available=false */
+export interface RtcIcsReconcile {
+  /** 对账事实可读；缝 B 尚未提供对账命令时恒为 false */
+  available: boolean;
+  /** available=false 的原因：rtc_unreachable=缝 B 不可达；seam_b_no_reconcile_command=缝 B 未提供对账命令 */
+  reason: "rtc_unreachable" | "seam_b_no_reconcile_command" | null;
+  /** 最近一次对账时间（ISO 8601）；未知 = null */
+  lastReconciledAt: string | null;
+  /** 漂移清单（影子账本 vs .ics 真相层逐条说明）；空数组 = 一致；未知 = null */
+  drift: string[] | null;
+  /** 日历快照状态（快照 CAS 自愈用）；未知 = null */
+  snapshotOk: boolean | null;
+  /** 缝 B 是否已提供「重新对账」触发命令（rebuild-ics）；未提供 = false */
+  canReconcile: boolean;
+}
+
 /** 一条待发附件（浏览器加工后的形态） */
 export interface AttachmentInput {
   kind: "image" | "file";
@@ -367,6 +383,9 @@ export const api = {
       method: "POST",
       body: JSON.stringify(input ?? {}),
     }),
+
+  // ── ICS 导出对账（S10，Rules_Todo_Cron#184） ─────────────
+  getIcsReconcile: () => request<RtcIcsReconcile>("/api/rtc/ics-reconcile"),
 
   // ── 模型接入（BYOK 多供应商） ──────────────────────────
   getModels: () => request<{ activeId: string | null; providers: ModelProvider[] }>("/api/models"),

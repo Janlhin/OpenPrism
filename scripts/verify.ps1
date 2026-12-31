@@ -23,6 +23,7 @@ $steps = @(
   @{ name = 'format:check'; args = @('exec', 'prettier', '--check', '**/*.{ts,tsx,json,yml,yaml,mjs}') },
   @{ name = 'lint'; args = @('exec', 'eslint', '.', '--max-warnings=0') },
   @{ name = 'stylelint'; args = @('exec', 'stylelint', 'web/src/**/*.{scss,css}') },
+  @{ name = 'test:web'; args = @('run', 'test:web') },
   @{ name = 'typecheck:web'; args = @('run', 'typecheck:web') },
   @{ name = 'build:web'; args = @('run', 'build:web') }
 )

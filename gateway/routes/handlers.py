@@ -16,10 +16,14 @@ import re
 import urllib.request
 import uuid
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from time import monotonic
 from typing import Any, Mapping
 
 from ..auth import AuthError, validate_timezone
-from ..db import GatewayDB
+from ..conversation.log import log_path_for, stream_events
+from ..db import GatewayDB, now_ms
 from ..i18n import render_error
 from ..rtc_client import RtcClient, RtcCommand, RtcContractError
 from . import crypto
@@ -49,6 +53,16 @@ class RouteError(Exception):
         self.status = status
         self.message = message
         self.code = code
+
+
+@dataclass(frozen=True)
+class Download:
+    """附件下载响应：dispatch 原样透传，由 app.py 以非 JSON 形态发送（Content-Disposition）。"""
+
+    status: int
+    content_type: str
+    filename: str
+    text: str
 
 
 @dataclass(frozen=True)
@@ -857,6 +871,156 @@ def get_export_data(ctx: Context) -> tuple[int, dict[str, Any]]:
     }
 
 
+# ── 导出端点（仅本人数据）──────────────────────────────────────────────────────────────
+# export/data.md：2026-09-30「数据导出」SDD（mydocs/specs/2026-09-30_10-50_数据导出.md）
+#   的 Python 网关移植；与该 SDD 的差异已登记在 SDD「Python 网关移植差异登记」小节。
+# memory/export：不在该 SDD 范围内，沿用 /api/export/data.json 的 memoryItems 字段口径。
+# 流式读取 + 合理上限：导出不做 100k 账本 / 超长 EventLog 全量列表加载，保持输出语义不变。
+EXPORT_LEDGER_LIMIT = 100_000
+EXPORT_EVENT_LIMIT = 100_000
+_WEEKDAY = ("一", "二", "三", "四", "五", "六", "日")
+_SCOPE_UNIT = {"day": "每天", "week": "每周", "month": "每月", "year": "每年"}
+_SCOPE_BARE = {"day": "今日", "week": "本周", "month": "本月", "year": "今年"}
+
+
+def _local_parts(ts: int, tz: int) -> tuple[str, str, str]:
+    """ts(ms) + tz(分钟) → (YYYY-MM-DD, 周X, HH:MM)；仅渲染导出文本，不参与任何业务判定。"""
+    dt = datetime.fromtimestamp(ts / 1000, timezone(timedelta(minutes=tz)))
+    return dt.strftime("%Y-%m-%d"), f"周{_WEEKDAY[dt.weekday()]}", dt.strftime("%H:%M")
+
+
+def _scope_desc(plan: Mapping[str, Any]) -> str:
+    """计划的周期描述（与历史 D13 习惯口径一致：带配额 = 习惯，day 按次/周月年按天）。"""
+    scope = str(plan.get("scope") or "day")
+    times = plan.get("timesPerPeriod")
+    if times is not None and scope in _SCOPE_UNIT:
+        return f"{_SCOPE_UNIT[scope]} {times} {'次' if scope == 'day' else '天'}"
+    if scope == "ndays":
+        return f"最近 {plan.get('ndays') or 1} 天"
+    if scope == "deadline":
+        return f"截止 {plan.get('due') or '?'}"
+    return _SCOPE_BARE.get(scope, scope)
+
+
+def _render_ledger_line(kind: str, ts: int, payload: Mapping[str, Any], plan_title: Mapping[str, Any]) -> str | None:
+    """账本行 → 时间线文本；非生活记录行（plan_update 等）返回 None 不进人读版。"""
+    if kind == "plan":
+        return f"建计划：{payload.get('title')}（{_scope_desc(payload)}）"
+    if kind == "checkin":
+        plan_id = str(payload.get("planId") or "")
+        mark = "✓" if payload.get("done") else "✗"
+        return f"打卡 {mark} {plan_title.get(plan_id, plan_id)}"
+    if kind == "event":
+        text = str(payload.get("category") or "")
+        value = payload.get("value")
+        if value is not None:
+            text += f" {value}{payload.get('unit') or ''}"
+        note = payload.get("note")
+        if note:
+            text += f"｜{note}"
+        return text
+    return None
+
+
+def get_export_data_md(ctx: Context) -> Download:
+    """GET /api/export/data.md → Markdown 时间线（active 口径：按日分组的生活记录 + 对话文本轮次）。"""
+    user = ctx.deps.db.get_user_by_uid(ctx.uid)
+    if user is None:
+        raise RouteError(401, "unauthorized", "UNAUTHORIZED")
+    tz = int(user["tz_offset_minutes"] or 0)
+    exported_at = now_ms()
+    # 打卡行引用的计划可能已被修订——标题从全部历史 plan 行取（只作显示）；
+    # 配额/截止等周期细节 ledger payload 不带，从现库 plan 行补齐（只作显示）
+    plan_title: dict[str, str] = {}
+    for r in ctx.deps.db.iter_ledger(ctx.uid, limit=EXPORT_LEDGER_LIMIT):
+        if r["kind"] == "plan":
+            plan_title[str(r["payload"].get("planId") or "")] = str(r["payload"].get("title") or "")
+    plan_now = {p["planId"]: p for p in ctx.deps.db.list_plans(ctx.uid)}
+
+    by_day: dict[str, list[tuple[int, str]]] = {}
+    for r in ctx.deps.db.iter_ledger(ctx.uid, limit=EXPORT_LEDGER_LIMIT):
+        if r["voided"]:
+            continue
+        payload = r["payload"]
+        if r["kind"] == "plan":
+            current = plan_now.get(str(payload.get("planId") or ""), {})
+            payload = {
+                **payload,
+                "timesPerPeriod": (current.get("meta") or {}).get("timesPerPeriod"),
+                "ndays": (current.get("meta") or {}).get("ndays"),
+                "due": current.get("due"),
+            }
+        line = _render_ledger_line(r["kind"], r["ts"], payload, plan_title)
+        if line is not None:
+            by_day.setdefault(_local_parts(r["ts"], tz)[0], []).append((r["ts"], line))
+
+    lines: list[str] = []
+    ymd, _, hhmm = _local_parts(exported_at, tz)
+    hours = tz / 60
+    tz_label = f"UTC{'+' if tz >= 0 else ''}{int(hours) if hours == int(hours) else hours}"
+    lines.append("# OpenPrism 数据导出")
+    lines.append("")
+    lines.append(
+        f"导出时间：{ymd} {hhmm}（{tz_label}）。生活记录按日分组（当前真相，已作废记录与修订旧版本不在此版，"
+        "JSON 全量备份含全部历史）；对话收录你与助手的发言文本。"
+    )
+    lines.append("")
+    if by_day:
+        lines.append("## 生活记录")
+        lines.append("")
+        for day in sorted(by_day):
+            weekday = _WEEKDAY[datetime.strptime(day, "%Y-%m-%d").weekday()]
+            lines.append(f"### {day} 周{weekday}")
+            for ts, line in sorted(by_day[day]):
+                lines.append(f"- {_local_parts(ts, tz)[2]} {line}")
+            lines.append("")
+
+    conversations = sorted(ctx.deps.db.list_conversations(ctx.uid), key=lambda c: c["createdTs"])
+    if conversations:
+        lines.append("## 对话记录")
+        lines.append("")
+        log_dir = Path(ctx.deps.config.data_dir) / "conversations"
+        for c in conversations:
+            created = _local_parts(c["createdTs"], tz)
+            lines.append(f"### {c['title'] or '（未命名会话）'}（创建于 {created[0]} {created[2]}）")
+            lines.append("")
+            messages: list[tuple[int, Mapping[str, Any]]] = []
+            for event in stream_events(log_path_for(log_dir, c["id"]), limit=EXPORT_EVENT_LIMIT):
+                if event["type"] != "message.add":
+                    continue
+                message = event["payload"].get("message") or {}
+                if message.get("role") in ("user", "assistant"):
+                    messages.append((int(event.get("ts") or 0), message))
+            if not messages:
+                lines.append("（无消息记录）")
+                lines.append("")
+                continue
+            for ts, message in messages:
+                role = "用户" if message["role"] == "user" else "助手"
+                text = str(message.get("content") or "")
+                lines.append(f"**{role}** · {_local_parts(ts, tz)[2] if ts else ''}")
+                lines.append(text if text else "（无文本内容）")
+                lines.append("")
+    if not by_day and not conversations:
+        lines.append("（还没有可导出的记录）")
+        lines.append("")
+    date_tag = datetime.fromtimestamp(exported_at / 1000, timezone.utc).strftime("%Y%m%d")
+    return Download(200, "text/markdown; charset=utf-8", f"openprism-export-{date_tag}.md", "\n".join(lines))
+
+
+def get_memory_export(ctx: Context) -> Download:
+    """GET /api/memory/export → 长期记忆条目 JSON 附件（字段与 /api/export/data.json 的 memoryItems 同口径）。"""
+    user = ctx.deps.db.get_user_by_uid(ctx.uid)
+    if user is None:
+        raise RouteError(401, "unauthorized", "UNAUTHORIZED")
+    body = {
+        "exportedAt": datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z"),
+        "items": ctx.store.list_memory(ctx.uid, limit=20_000),
+    }
+    text = json.dumps(body, ensure_ascii=False, indent=2)
+    return Download(200, "application/json; charset=utf-8", "openprism-memory.json", text)
+
+
 # ── 时区事实（S6/S7/S8，Rules_Todo_Cron#184）：缝 A 只读缝 B 的 now 权威事实 ──
 def get_tzinfo(ctx: Context) -> tuple[int, dict[str, Any]]:
     """GET /api/tzinfo → {timezone, tzdbVersion, calibrated, tzConfirmed, utcOffset}。
@@ -885,12 +1049,16 @@ def get_tzinfo(ctx: Context) -> tuple[int, dict[str, Any]]:
             raise RouteError(502, render_error(exc.code, locale=ctx.deps.locale), exc.code) from exc
     if resp is not None:
         tzdb_version = resp.tzdb_version
-        tz_info = resp.params.get("timezone")
+        # 缝 B 的 --json 类命令把核的 JSON 读数统一包在 params.data（rtc_http.py 信封），
+        # 网关不能在顶层直取；顶层兜底仅为兼容早期 mock 形状，真相以 data 为准。
+        data = resp.params.get("data")
+        view = data if isinstance(data, Mapping) else resp.params
+        tz_info = view.get("timezone")
         if isinstance(tz_info, dict) and tz_info.get("name"):
             timezone = str(tz_info["name"])
             if tz_info.get("utcOffset"):
                 utc_offset = str(tz_info["utcOffset"])
-        clock = resp.params.get("clock")
+        clock = view.get("clock")
         if isinstance(clock, dict) and isinstance(clock.get("calibrated"), bool):
             calibrated = clock["calibrated"]
     return 200, {
@@ -1459,3 +1627,62 @@ def _now_ms() -> int:
     from ..db import now_ms as _n
 
     return _n()
+# ── ICS 导出对账（S10，Rules_Todo_Cron#184）：对账事实只读缝 B，网关不自行对账 ──
+ICS_STATUS_CACHE_TTL = 5.0  # 秒：设置页反复读取对账状态时复用最近一次成功的 status 探测
+
+
+def _ics_status_reachable(ctx: Context) -> bool:
+    """短缓存探测缝 B 是否在线；只缓存成功结果，失败不缓存以便恢复后即时反映。
+
+    缓存挂在 RtcClient 实例（生产为 app.rtc 单例）上，天然按缝 B 实例隔离，
+    避免跨测试/跨网关实例互相污染。
+    """
+    now = monotonic()
+    try:
+        rtc = ctx.require_rtc()
+    except RouteError as exc:
+        if exc.status >= 500:
+            return False  # 缝 B 未配置：降级为不可用，不 502 打死设置页
+        raise
+    cached = getattr(rtc, "_ics_status_probe", None)
+    if isinstance(cached, tuple) and len(cached) == 2 and cached[1] is True and now - cached[0] < ICS_STATUS_CACHE_TTL:
+        return True
+    try:
+        rtc.call_for_uid(ctx.uid, RtcCommand.STATUS)
+    except RouteError as exc:
+        if exc.status >= 500:
+            return False  # 缝 B 不可达：降级为不可用，不 502 打死设置页
+        raise  # 4xx 属缝 B 明确拒绝，原样透传
+    except RtcContractError as exc:
+        if exc.code == "RTC_UNREACHABLE":
+            return False
+        raise RouteError(502, render_error(exc.code, locale=ctx.deps.locale), exc.code) from exc
+    setattr(rtc, "_ics_status_probe", (now, True))
+    return True
+
+
+def get_ics_reconcile(ctx: Context) -> tuple[int, dict[str, Any]]:
+    """GET /api/rtc/ics-reconcile → ICS 导出一致性（S10）对账事实（预留透传）。
+
+    RTC 侧真相：``export`` 写出前先 ``diff_shadow_vs_ics`` 逐条对账，漂移即拒绝导出
+    （exit 3，stderr 逐条列漂移）；``rebuild-ics`` 可从影子账本幂等重建收口。这两个
+    能力目前只在 RTC 原生 CLI 暴露，缝 B 命令表（rtc_http.py ``COMMANDS``）尚未收录
+    —— 网关只依赖缝 B 契约，不得 import RTC 模块或直读 RTC 工作区文件，因此本端点
+    只能如实透传「暂不可用」：
+
+    - ``reason="rtc_unreachable"``：缝 B 不可达（探测用 status 只读命令，短缓存 5s）；
+    - ``reason="seam_b_no_reconcile_command"``：缝 B 在线但未提供对账查询命令（当前
+      常态；待 RTC 仓补 ``ics-status`` / ``rebuild-ics`` 缝 B 命令后接入真实数据，
+      并把 ``canReconcile`` 置 true，前端「重新对账」入口随之激活）。
+
+    只降级不伪造：对账时间 / 漂移清单 / 快照状态一律 null，前端按未知展示。
+    """
+    reachable = _ics_status_reachable(ctx)
+    return 200, {
+        "available": False,
+        "reason": "rtc_unreachable" if not reachable else "seam_b_no_reconcile_command",
+        "lastReconciledAt": None,
+        "drift": None,
+        "snapshotOk": None,
+        "canReconcile": False,
+    }
