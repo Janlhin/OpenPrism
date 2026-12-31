@@ -137,7 +137,6 @@ class GatewayDB:
         conn = sqlite3.connect(str(self.path), timeout=15.0)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA foreign_keys = ON")
-        conn.execute("PRAGMA journal_mode = WAL")
         return conn
 
     @contextmanager
@@ -149,8 +148,40 @@ class GatewayDB:
         finally:
             conn.close()
 
+    @contextmanager
+    def write_transaction(self) -> Iterator[sqlite3.Connection]:
+        """BEGIN IMMEDIATE：先拿写锁再判重，避免 DEFERRED 事务读后升级写锁的 SQLITE_BUSY 竞态。
+
+        对 Windows/WAL 下多连接同时抢占写锁时偶发的 SQLITE_READONLY/SQLITE_BUSY
+        做有界退避重试（不改变事务语义，仍保证同一时刻只有一个写者）。
+        """
+        for attempt in range(10):
+            conn = self.connect()
+            try:
+                try:
+                    conn.execute("BEGIN IMMEDIATE")
+                except sqlite3.OperationalError as exc:
+                    msg = str(exc).lower()
+                    transient = "locked" in msg or "busy" in msg or "readonly" in msg
+                    if transient and attempt < 9:
+                        time.sleep(0.02 * (attempt + 1))
+                        continue
+                    raise
+                try:
+                    yield conn
+                except BaseException:
+                    conn.rollback()
+                    raise
+                else:
+                    conn.commit()
+                return
+            finally:
+                conn.close()
+
     def init_schema(self) -> None:
         with self.transaction() as conn:
+            # WAL 是库级持久设置：只在初始化时设置一次，避免每次连接抢占写锁
+            conn.execute("PRAGMA journal_mode = WAL")
             current = int(conn.execute("PRAGMA user_version").fetchone()[0])
             for version in sorted(_MIGRATIONS):
                 if version > current:

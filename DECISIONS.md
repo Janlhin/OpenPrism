@@ -272,6 +272,19 @@
 - **影响范围**：`ledger.ts` 类型与读写、`db.ts` 两表 `attachments_json`、投影/读口/导出/adoc、`plans.ts` 校验、`POST/PUT /api/plans`、`web/src/api.ts` 类型。
 - **复审条件**：真做上传时重评：文件本体放数据目录之外、引用要不要带 `sha256` / 大小 / mime、被删任务的附件何时回收；届时候选只加引用字段，仍不把二进制塞进账本。
 
+## D-25 网关自管调度数学与用户 tz 业务日期不构成提醒时间判定权威
+
+- **日期**：2027-01-01
+- **决策**：PR #272 回填的 `/api/tasks*` 与 `/api/jobs*` 中，网关按 `UTC + tzOffsetMinutes` 固定偏移计算的触发器 `nextDue` / `nextRunAt`、cron 调度数学，以及按 `users.tz_offset_minutes` 折算的 `run_date` 业务日期，归属**网关自管非权威调度域**；它们只决定网关自管任务/简报何时被本进程触发与按哪一天留痕，不判定任何提醒到期、不写提醒/事件业务状态，与 D-24（PR #271 引入）「网关不做提醒时间判定权威」及融合契约 §1/§2/§7 的边界不冲突。本条编号避开 #271 的 D-22~D-24，合入时按此边界解释 D-24 与 §1/§2/§7。
+- **背景**：代码评审（PR #272）指出融合契约 §1 表格「网关不做时间判定」、§2 边界契约「只有一个提醒引擎」、§7 验收标准「网关不落提醒/事件业务状态」与 `gateway/schedule.py`、`gateway/routes/handlers.py` 的网关自管 cron 调度存在字面冲突。`schedule.py` 模块说明已写明「now 全部显式传入、日期权威仍属 RTC」，但决策文档未登记这条分层；另有 `handlers._local_run_date` docstring 误称「按 UTC 日期落」而实现按用户 tz 折算，已同步更正。
+- **采纳方案**：把「提醒时间判定权威」与「网关自管域的调度数学/业务日期」显式分域：① 提醒到期、ack、漏响、停摆恢复、事件真相仍唯一由 RTC（缝 B）裁决，网关经 `rtc_*` 写入提醒字段，不自行判定提醒时间；② 网关自管 cron/interval/daily 的 `nextDue`、`Scheduler.tick(now)` 与 `gw_task_runs` / `gw_job_runs` / `gw_jobs` 留痕只服务任务图与离线简报，全部注入 `now`、不读时钟做提醒判定；③ `run_date`（简报产出文件名与同日冲突键）按用户 `tz_offset_minutes` 折算本地日历日，缺省 0 即 UTC，属业务日期而非提醒日期；④ 缝 B 的「今天」锚点与 ICS 对账仍以 RTC 为准。
+- **被否决的替代方案与理由**：
+  - 把网关自管 cron 也算作「提醒时间判定」并要求全部移交 RTC：RTC 不承载任务图与网关自管简报的执行/留痕，强行搬移会把 RTC 变成第二套任务调度器，违背 §2「不复制成第二真相」。
+  - 把 `run_date` 强行改成固定 UTC 日期以贴合字面描述：会让非 UTC 用户的「今日简报」在自身日历日的前/后一天落盘，且同日冲突语义与用户感知错位；修正 docstring 而非扭曲语义。
+  - 仅靠代码注释解释、不登记决策：后来者对照 D-24 与融合契约仍会误判为架构违背，重复争论或误删自管调度。
+- **影响范围**：`DECISIONS.md` D-24 边界解释、融合契约 §1/§2/§7 限定语、`gateway/schedule.py`（固定偏移、显式 `now`）、`gateway/scheduler.py`、`gateway/routes/handlers.py`（`_local_run_date` / `get_jobs` / `run_job`）、`gateway/routes/store.py`（`gw_task_runs` / `gw_job_runs` / 同日冲突键）。
+- **复审条件**：若网关自管任务需要按 IANA 时区（含夏令时跳变）计算本地时刻，或需要与 RTC 到期事件共用同一判定入口/同一 `events` 真相时，重评是否提升为带 tzdb 的统一调度权威；若 RTC 开始承载网关自管简报的到期判定，则收回本条自管域并同步修订 D-24 与融合契约。
+
 ## D-22 提醒引擎裁决：Python 核为唯一提醒权威，TS 移植核退役
 
 - **日期**：2026-12-30
