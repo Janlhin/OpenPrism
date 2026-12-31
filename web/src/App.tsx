@@ -23,6 +23,9 @@ import { Projects } from "./pages/Projects";
 import { IM } from "./pages/IM";
 import { BottomTabs, Drawer } from "./components/MobileNav";
 import { RepoLinkBar } from "./components/RepoLink";
+import { GlobalSearch } from "./components/GlobalSearch";
+import { Insights, type InsightsTab } from "./pages/Insights";
+import { Journal, type JournalTab } from "./pages/Journal";
 import { useI18n, type MsgKey } from "./i18n";
 import {
   AgentsIcon,
@@ -56,6 +59,8 @@ export type View =
   | "gantt"
   | "category"
   | "progress"
+  | "journal"
+  | "insights"
   | "agents"
   | "agent-edit"
   | "task"
@@ -96,6 +101,10 @@ function viewTitleKey(view: View): MsgKey {
       return "nav.panels";
     case "progress":
       return "nav.progress";
+    case "journal":
+      return "nav.journal";
+    case "insights":
+      return "nav.insights";
     case "agents":
       return "nav.agents";
     case "agent-edit":
@@ -312,6 +321,8 @@ function SidebarContent({
         {navItem("task", t("nav.tasks"), TaskIcon, unread)}
         {navItem("jobs", t("nav.jobs"), ListIcon)}
         <div className="mx-3 my-2 border-t border-line" />
+        {navItem("insights", t("nav.insights"), ProgressIcon)}
+        {navItem("journal", t("nav.journal"), CategoryIcon)}
         {navItem("progress", t("nav.progress"), ProgressIcon)}
         {navItem("category", t("nav.panels"), CategoryIcon)}
         {navItem("agents", t("nav.agents"), AgentsIcon)}
@@ -558,6 +569,17 @@ function Shell({
   onLogout: () => void;
 }) {
   const { t } = useI18n();
+  const [searchOpen, setSearchOpen] = useState(false);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setSearchOpen((v) => !v);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
   const [view, setView] = useState<View>("chat");
   const [conversations, setConversations] = useState<ConversationEntry[]>([]);
   const [activeConvId, setActiveConvId] = useState<string | null>(null);
@@ -715,7 +737,7 @@ function Shell({
           )}
           {view !== "chat" && (
             <div className="h-full overflow-y-auto">
-              {view === "today" && <Today onOpenWidgets={() => go("widgets")} />}
+              {view === "today" && <Today onOpenExperiments={() => go("widgets")} />}
               {view === "projects" && <Projects />}
 
               {view === "widgets" && <Widgets onBack={() => go("today")} />}
@@ -724,6 +746,10 @@ function Shell({
               {view === "gantt" && <Gantt />}
               {view === "category" && <Panels />}
               {view === "progress" && <Progress />}
+              {view === "insights" && (
+                <Insights initialTab={"overview" as InsightsTab} onOpenMemory={() => go("memory")} />
+              )}
+              {view === "journal" && <Journal initialTab={"day" as JournalTab} />}
               {view === "agents" && (
                 <Agents
                   onEdit={(id) => {
@@ -770,6 +796,11 @@ function Shell({
       <Drawer open={drawerOpen} onClose={() => setDrawerOpen(false)}>
         <SidebarContent {...sidebarProps} />
       </Drawer>
+      <GlobalSearch
+        open={searchOpen}
+        onClose={() => setSearchOpen(false)}
+        onNavigate={(url) => go((url.replace(/^\//, "").split("?")[0] || "today") as View)}
+      />
     </div>
   );
 }

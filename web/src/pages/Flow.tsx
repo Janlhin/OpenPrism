@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { api, type TodayPlanView, type TodayView } from "../api";
+import { api, type PlanViewV2, type TodayView } from "../api";
 import { daysTo, dueLabel, isTimed, PlanRow, toneClass } from "./PlanRow";
 
 /** 一个组：标题 + 成员；NextTodo 的「逾期 / 今天 / 本周 / 以后」四段。 */
@@ -7,15 +7,15 @@ interface Band {
   key: string;
   title: string;
   tone?: "error" | "warn";
-  items: TodayPlanView[];
+  items: PlanViewV2[];
 }
 
 /** 只切"有时间"的那一类：逾期 / 今天 / 本周 / 以后。 */
-function bandsOf(plans: TodayPlanView[], date: string): Band[] {
-  const overdue: TodayPlanView[] = [];
-  const today: TodayPlanView[] = [];
-  const week: TodayPlanView[] = [];
-  const later: TodayPlanView[] = [];
+function bandsOf(plans: PlanViewV2[], date: string): Band[] {
+  const overdue: PlanViewV2[] = [];
+  const today: PlanViewV2[] = [];
+  const week: PlanViewV2[] = [];
+  const later: PlanViewV2[] = [];
   for (const plan of plans) {
     const state = plan.state ?? "todo";
     const due = plan.dueDate ?? plan.due;
@@ -77,11 +77,12 @@ export function FlowBoard({ view, reload }: { view: TodayView; reload: () => voi
     await reload();
   };
 
-  const live = view.plans.filter((p) => !p.done && p.dropped !== true);
+  const plans = view.plans as unknown as PlanViewV2[];
+  const live = plans.filter((p) => !p.done && p.dropped !== true);
   const timed = live.filter(isTimed);
   const habits = live.filter((p) => !isTimed(p));
-  const done = view.plans.filter((p) => p.done);
-  const dropped = view.plans.filter((p) => p.dropped === true);
+  const done = plans.filter((p) => p.done);
+  const dropped = plans.filter((p) => p.dropped === true);
   const list = bandsOf(timed, view.date);
   // 「现在做」跳过被 hard 前置拦截的条目：它仍在下面列表里可见，只是不抢这个位置
   const next = [
@@ -102,7 +103,7 @@ export function FlowBoard({ view, reload }: { view: TodayView; reload: () => voi
     if (pending !== null) return;
     setPending(planId);
     try {
-      const plan = view.plans.find((p) => p.planId === planId);
+      const plan = plans.find((p) => p.planId === planId);
       if (plan?.status !== undefined) await api.setPlanStatus(planId, { status: "done" });
       else await api.checkin(planId, true);
     } catch (e) {
@@ -112,7 +113,7 @@ export function FlowBoard({ view, reload }: { view: TodayView; reload: () => voi
     setPending(null);
   };
 
-  const row = (plan: TodayPlanView) => (
+  const row = (plan: PlanViewV2) => (
     <PlanRow
       key={plan.planId}
       plan={plan}

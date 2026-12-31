@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { api, type TodayPlanView } from "../api";
+import { api, type PlanViewV2 } from "../api";
 import { catColor } from "../catcolor";
 import { daysUntil, todayLocal } from "../days";
 
@@ -16,7 +16,7 @@ interface Card {
   id: string;
   name: string;
   color: string;
-  plans: TodayPlanView[];
+  plans: PlanViewV2[];
   total: number;
   done: number;
   rate: number;
@@ -46,22 +46,21 @@ const STATE_TONE: Record<CardState, string> = {
 const STATE_ORDER: Record<CardState, number> = { late: 0, doing: 1, todo: 2, empty: 3, done: 4 };
 
 /** 完成判断：投影面看四态，账本面退回 done 标记 */
-const isDone = (plan: TodayPlanView): boolean =>
-  plan.status !== undefined ? plan.status === "done" : plan.done === true;
+const isDone = (plan: PlanViewV2): boolean => (plan.status !== undefined ? plan.status === "done" : plan.done === true);
 
 /** 截止日：投影面字段优先，旧面退回 due */
-const dueOf = (plan: TodayPlanView): string | undefined => plan.dueDate ?? plan.due;
+const dueOf = (plan: PlanViewV2): string | undefined => plan.dueDate ?? plan.due;
 
 /** 开始日：没有 start 就退到计划日（scheduled） */
-const startOf = (plan: TodayPlanView): string | undefined => plan.startDate ?? plan.scheduledDate;
+const startOf = (plan: PlanViewV2): string | undefined => plan.startDate ?? plan.scheduledDate;
 
-const isOverdue = (plan: TodayPlanView, today: string): boolean => {
+const isOverdue = (plan: PlanViewV2, today: string): boolean => {
   if (isDone(plan)) return false;
   const due = dueOf(plan);
   return due !== undefined && due < today;
 };
 
-function buildCard(id: string, name: string, source: TodayPlanView[], today: string): Card {
+function buildCard(id: string, name: string, source: PlanViewV2[], today: string): Card {
   const plans = source.filter((p) => p.dropped !== true);
   const total = plans.length;
   const done = plans.filter(isDone).length;
@@ -96,7 +95,7 @@ function buildCard(id: string, name: string, source: TodayPlanView[], today: str
 const shortDate = (date: string): string => date.slice(5);
 
 export function Projects() {
-  const [plans, setPlans] = useState<TodayPlanView[] | null>(null);
+  const [plans, setPlans] = useState<PlanViewV2[] | null>(null);
   const [containers, setContainers] = useState<{ containerId: string; name: string }[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [name, setName] = useState("");
@@ -122,9 +121,9 @@ export function Projects() {
 
   const { cards, ungrouped, stats } = useMemo(() => {
     const all = (plans ?? []).filter((p) => p.dropped !== true);
-    const buckets = new Map<string, TodayPlanView[]>();
+    const buckets = new Map<string, PlanViewV2[]>();
     for (const c of containers ?? []) buckets.set(c.containerId, []);
-    const loose: TodayPlanView[] = [];
+    const loose: PlanViewV2[] = [];
     for (const plan of all) {
       const bucket = plan.containerId !== undefined ? buckets.get(plan.containerId) : undefined;
       if (bucket !== undefined) bucket.push(plan);
@@ -186,7 +185,7 @@ export function Projects() {
     );
   }
 
-  const planRow = (plan: TodayPlanView) => {
+  const planRow = (plan: PlanViewV2) => {
     const due = dueOf(plan);
     const left = due !== undefined ? daysUntil(due, today) : null;
     const done = isDone(plan);
