@@ -23,10 +23,10 @@
     </main>
     <script>
       const reasons = {
-        'missing-app': '未找到 OpenPrism 源码。请设置 OPENPRISM_DIR 指向仓库根目录，或将仓库放到可执行文件同级的 resources/openprism。',
-        'dependencies-not-installed': '仓库依赖未安装。请在 OpenPrism 仓库根目录先运行 pnpm install。',
-        'node-spawn-failed': '无法启动 Node。请确认系统已安装 Node.js 22+，或用 OPENPRISM_NODE 指定 node 可执行文件。',
-        'server-timeout': '本地服务启动超时。请查看日志确认是否有端口占用或数据库初始化错误。',
+        'missing-app': '未找到 OpenPrism 源码与 Python 网关。请设置 OPENPRISM_DIR 指向仓库根目录，或将仓库放到可执行文件同级的 resources/openprism。',
+        'gateway-missing': '未找到 Python 网关入口 gateway/__main__.py。请确认仓库已包含网关代码。',
+        'python-spawn-failed': '无法启动 Python。请确认系统已安装 Python 3.11+，或用 OPENPRISM_PYTHON 指定 python 可执行文件。',
+        'server-timeout': '本地网关启动超时。请查看日志确认是否有端口占用或数据库初始化错误。',
         'no-port': '无法分配本地端口。',
         'bad-port': 'OPENPRISM_PORT 不是有效端口。',
         'bad-remote-url': 'OPENPRISM_REMOTE_URL 不是有效地址。',

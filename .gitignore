@@ -38,6 +38,8 @@ data/
 *.db
 
 # Logs & caches
+__pycache__/
+*.py[cod]
 logs/
 *.log
 .cache/

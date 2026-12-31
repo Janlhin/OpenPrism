@@ -39,6 +39,12 @@ jobs:
           node-version-file: .nvmrc
           cache: pnpm
 
+      # Python 网关为独立进程，要求 3.11+ 标准库；只使用官方 setup-python action。
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
       - name: Install dependencies
         run: |
           pnpm install --frozen-lockfile
@@ -50,6 +56,24 @@ jobs:
         env:
           RTC_GOLDEN_FIXTURES: ../Rules_Todo_Cron/contract/golden/fixtures.jsonl
         run: pnpm run verify
+
+      # gateway/ 不存在时跳过；存在即校验语法并跑网关单元测试。
+      - name: Python gateway syntax & tests
+        if: hashFiles('gateway/**') != ''
+        run: |
+          python -m compileall -q gateway
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (Test-Path -LiteralPath 'gateway/tests') {
+            python -m unittest discover -s gateway/tests -v
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } else {
+            Write-Host 'gateway/tests 不存在，跳过单元测试'
+          }
+
+      # windows-latest 自带 Rust；若 WebView2/MSVC 组件缺失则不阻断其余门禁。
+      - name: Desktop shell cargo check
+        continue-on-error: true
+        run: cargo check --manifest-path src-tauri/Cargo.toml
 
       - name: Upload web build
         if: always()
