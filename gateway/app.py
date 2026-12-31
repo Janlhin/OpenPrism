@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import mimetypes
+import os
 import sys
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -15,7 +16,12 @@ from typing import Any, Mapping
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from . import auth, i18n
-from .routes import dispatch
+from .conversation.engine import ConversationEngine
+from .conversation.llm import LLMClient, LLMConfig
+from .conversation.memory import MemoryStore
+from .im.registry import ImRegistry
+from .routes import crypto as route_crypto, dispatch
+from .routes.store import RouteStore
 from .config import GatewayConfig
 from .db import GatewayDB, now_ms
 from .rtc_client import RtcClient, RtcCommand, RtcContractError
@@ -47,6 +53,18 @@ class GatewayApp:
         )
         self.sessions = auth.SessionStore(self.db, config.session_ttl_seconds)
         self.tools = ToolRegistry(self.rtc)
+        self.route_store = RouteStore(self.db)
+        self.im = ImRegistry()
+        self.log_dir = config.data_dir / "conversations"
+        self.log_dir.mkdir(parents=True, exist_ok=True)
+        # 仅在 OP_IM_CHANNELS 显式配置时登记通道适配器，避免默认发起外呼
+        for name in str(os.environ.get("OP_IM_CHANNELS") or "").split(","):
+            name = name.strip().lower()
+            if name:
+                try:
+                    self.im.register_default(name)
+                except KeyError:
+                    pass
 
     def make_server(self) -> ThreadingHTTPServer:
         app = self
@@ -255,6 +273,35 @@ class GatewayApp:
             raise self.rtc_error(exc) from exc
 
 
+    def _build_engine(self, uid: str) -> ConversationEngine | None:
+        """按用户当前激活的 BYOK 模型装配对话引擎；未配置模型返回 None。"""
+        active_id = self.route_store.get_active_model(uid)
+        if not active_id:
+            return None
+        row = self.route_store.get_model(uid, active_id)
+        if not row or not row.get("api_key_enc"):
+            return None
+        try:
+            api_key = route_crypto.decrypt(row["api_key_enc"], route_crypto.master_key(self.config.data_dir, None))
+        except (ValueError, OSError):
+            return None
+        llm = LLMClient(LLMConfig(base_url=row["base_url"], api_key=api_key, model=row["model"]))
+        return ConversationEngine(
+            tools=self.tools,
+            llm=llm,
+            memory=MemoryStore(self.db),
+            log_dir=self.log_dir,
+        )
+
+    def _on_im_message(self, msg: Any) -> str:
+        """IM 入站 → 对话引擎（受控 rtc_* 工具）→ 同一渠道投递。"""
+        uid = getattr(msg, "uid", None) or f"im:{msg.channel}:{getattr(msg, 'bind_key', '')}"
+        engine = self._build_engine(uid)
+        if engine is None:
+            return i18n.render("RTC_ERROR", locale="zh")
+        result = engine.run_turn(uid, f"im:{msg.channel}:{uid}", str(getattr(msg, "text", "") or ""))
+        return result.text
+
 class GatewayHandler(BaseHTTPRequestHandler):
     gateway: GatewayApp
     protocol_version = "HTTP/1.1"
@@ -412,6 +459,44 @@ class GatewayHandler(BaseHTTPRequestHandler):
             body = self._read_json()
             title = str(body.get("title") or "").strip()
             return app.db.insert_conversation(uid, uuid.uuid4().hex, title)
+
+        # IM 通道与对话轮次（#247 / #248）
+        if method == "GET" and path == "/api/im/channels":
+            return {"channels": sorted(app.im.channels())}
+        if method == "POST" and path.startswith("/api/im/") and path.endswith("/callback"):
+            channel = path[len("/api/im/"):-len("/callback")]
+            raw = self._read_raw()
+            try:
+                body = json.loads(raw.decode("utf-8")) if raw else {}
+            except (ValueError, UnicodeDecodeError) as exc:
+                raise ApiError(400, "请求体不是合法 JSON", "INVALID_JSON") from exc
+            res = app.im.dispatch_callback(
+                channel, body, headers=self.headers, raw_body=raw,
+                on_message=app._on_im_message, locale=app._locale(query),
+            )
+            return 200, res
+        if method == "POST" and path.startswith("/api/im/") and path.endswith("/poll"):
+            channel = path[len("/api/im/"):-len("/poll")]
+            return 200, {"processed": app.im.poll_once(
+                channel, on_message=app._on_im_message, locale=app._locale(query)
+            )}
+        if method == "POST" and path == "/api/chat/turn":
+            body = self._read_json()
+            cid = str(body.get("conversationId") or "").strip()
+            text = str(body.get("text") or "").strip()
+            if not cid or not text:
+                raise ApiError(400, "conversationId 与 text 必填", "INVALID_ARGUMENT")
+            engine = app._build_engine(uid)
+            if engine is None:
+                raise ApiError(400, "请先配置并激活 BYOK 模型", "MODEL_NOT_CONFIGURED")
+            result = engine.run_turn(uid, cid, text, locale=app._locale(query))
+            return 200, {
+                "conversationId": result.conversation_id,
+                "turnId": result.turn_id,
+                "status": result.status,
+                "text": result.text,
+                "steps": result.steps,
+            }
 
         # 扩展路由（缝 A）：命中返回 (status, body)，未命中返回 None
         ext = dispatch(method, path, query, self._read_json(), uid, {"db": app.db, "rtc": app.rtc, "config": app.config})
