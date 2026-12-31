@@ -4,6 +4,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { QRCodeSVG } from "qrcode.react";
 import { api2, apiIm, type AgentLoose, type ImChannelStatus, type WechatBindState } from "../api";
+import { useDialogA11y } from "../dialogA11y";
 import { CloseIcon } from "../icons";
 import { useI18n, type MsgKey } from "../i18n";
 
@@ -426,6 +427,8 @@ export function IM() {
     setQr(null);
     setPhase("idle");
   };
+  // #163：扫码弹层补 dialog 语义、Esc 关闭与焦点管理
+  const qrA11y = useDialogA11y(qr !== null, closeQr);
 
   const unbind = useCallback(async () => {
     setBusy(true);
@@ -441,6 +444,7 @@ export function IM() {
 
   const bound = state?.bound === true && state.state === "active";
   const expired = state?.bound === true && state.state === "expired";
+  // eslint-disable-next-line no-restricted-syntax -- 非日期语义：会话健康度的相对时长（距今多久没消息），today/日差仍来自服务端
   const health = bound && state !== null ? contextHealth(state.lastMsgTs, Date.now()) : null;
 
   return (
@@ -687,7 +691,12 @@ export function IM() {
 
       {/* 扫码弹层：二维码 + 实时状态 */}
       {qr && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onClick={closeQr}>
+        <div
+          {...qrA11y}
+          aria-label="微信扫码绑定"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
+          onClick={closeQr}
+        >
           <div
             className="w-full max-w-xs rounded-2xl border border-line bg-surface p-5 shadow-xl"
             onClick={(e) => e.stopPropagation()}

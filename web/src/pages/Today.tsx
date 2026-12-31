@@ -21,7 +21,7 @@ import {
   type WidgetLoose,
 } from "../api";
 import { catColor } from "../catcolor";
-import { daysUntil } from "../days";
+import { daysUntil, shiftDays, weekdayOf } from "../days";
 import { CheckSolidIcon } from "../icons";
 import { Markdown } from "../markdown";
 
@@ -104,7 +104,8 @@ function notificationText(n: GwNotification): string {
 
 /** 对齐网关 /api/today 响应：补齐旧前端依赖的确定性状态与派生字段 */
 function normalizeToday(data: TodayView): TodayView {
-  const date = data.date || localYmd(Date.now());
+  // S4/S5 客户端零换算：date 由缝 A /api/today 给出（RTC 唯一时间判定核），不再回退本地时钟
+  const date = data.date;
   const plans: TodayPlanView[] = (data.plans ?? []).map((p) => {
     const doneAt = p.doneAt ?? (typeof p.checkinTs === "number" ? p.checkinTs : undefined);
     const state =
@@ -951,7 +952,7 @@ function ChecklistWidgetCard({
     const newId =
       typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
         ? crypto.randomUUID().slice(0, 8)
-        : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+        : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`; // eslint-disable-line no-restricted-syntax -- 非日期语义：本地清单项的兜底唯一 key，不做日期计算
     onUpdate([...payload.items, { id: newId, text, done: false }]);
     setDraft("");
   };
@@ -1075,7 +1076,7 @@ export function Today({ onOpenExperiments }: { onOpenExperiments?: () => void } 
   // 返回 Promise（2026-10-01 打卡即显）：行内乐观翻转后要等新数据落地再解锁，避免解锁瞬间仍在旧 props 上吃到二击
   const reload = useCallback(async () => {
     const reqId = ++todayReqRef.current;
-    lastRefreshRef.current = Date.now();
+    lastRefreshRef.current = Date.now(); // eslint-disable-line no-restricted-syntax -- 非日期语义：刷新节流计时
     try {
       const next = normalizeToday(await api.today());
       if (reqId === todayReqRef.current) {
@@ -1166,6 +1167,7 @@ export function Today({ onOpenExperiments }: { onOpenExperiments?: () => void } 
   // 切回标签页静默刷新（>15s 节流，保证微信端打卡后回到网页即刻同步）
   useEffect(() => {
     const onVis = () => {
+      // eslint-disable-next-line no-restricted-syntax -- 非日期语义：>15s 静默刷新节流
       if (document.visibilityState === "visible" && Date.now() - lastRefreshRef.current > 15000) {
         void refreshAll();
       }
@@ -1310,19 +1312,31 @@ export function Today({ onOpenExperiments }: { onOpenExperiments?: () => void } 
     );
   }
 
-  const weekday = ["日", "一", "二", "三", "四", "五", "六"][new Date().getDay()];
+  // 服务端契约被破坏（date 为空串，自 #263 起本不应发生）：按「无服务端日期」降级早退，
+  // 避免渲染 星期undefined 与残缺日期头（weekdayOf("") 返回 -1，取不到星期名）
+  if (view.date === "") {
+    return (
+      <div className="mx-auto max-w-2xl px-4 py-6">
+        <p className="text-sm text-ink3">{error ?? "服务端日期缺失，请刷新页面重试"}</p>
+      </div>
+    );
+  }
+
+  // S4/S5 客户端零换算：星期与头部日期都从服务端 view.date 推导（纯日历算术），不再读本地时钟
+  const weekday = ["日", "一", "二", "三", "四", "五", "六"][weekdayOf(view.date)];
 
   // 计划四段范围（2026-09-29 B4 + 评审 M1 谓词单源）：复用模块级 localYmd
-  const dow = new Date(`${view.date}T00:00:00`).getDay();
-  const sunday = new Date(`${view.date}T00:00:00`);
-  sunday.setDate(sunday.getDate() + ((7 - dow) % 7)); // 周一起算的本周日（今天就是周日则为今天）
-  const sundayStr = localYmd(sunday.getTime());
+  const dow = weekdayOf(view.date);
+  const sundayStr = shiftDays(view.date, (7 - dow) % 7); // 周一起算的本周日（今天就是周日则为今天）
   const doneToday = (p: TodayView["plans"][number]): boolean =>
     p.doneAt !== undefined && localYmd(p.doneAt) === view.date;
   const inToday = (p: TodayView["plans"][number]): boolean =>
     (p.state !== "upcoming" && p.state !== "done") || doneToday(p);
   const done30d = (p: TodayView["plans"][number]): boolean =>
-    p.state === "done" && p.doneAt !== undefined && p.doneAt >= Date.now() - 30 * 86400000;
+    p.state === "done" &&
+    p.doneAt !== undefined &&
+    // eslint-disable-next-line no-restricted-syntax -- 非日期语义：已完成列表的 30 天滚动窗口（时长），today/日差仍来自服务端
+    p.doneAt >= Date.now() - 30 * 86400000;
   // 谓词表 = 角标计数与列表过滤的唯一来源（评审 M1：双份维护必漂移）
   const TAB_PRED: Record<typeof planTab, (p: TodayView["plans"][number]) => boolean> = {
     today: inToday,
@@ -1373,7 +1387,8 @@ export function Today({ onOpenExperiments }: { onOpenExperiments?: () => void } 
       <header className="mb-5 flex flex-wrap items-end justify-between gap-2">
         <div>
           <div className="text-xs text-ink3">
-            {new Date().getFullYear()} 年 {new Date().getMonth() + 1} 月 {new Date().getDate()} 日 · 星期{weekday}
+            {view.date.slice(0, 4)} 年 {Number(view.date.slice(5, 7))} 月 {Number(view.date.slice(8))} 日 · 星期
+            {weekday}
           </div>
           <h1 className="text-2xl font-semibold tracking-tight text-ink">今天</h1>
         </div>

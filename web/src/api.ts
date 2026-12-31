@@ -1,5 +1,8 @@
 // API 客户端：fetch（cookie 同源自动带）+ EventSource SSE。类型与服务器路由一一对应。
 
+// S4/S5 客户端零换算：tz 只做「上报浏览器时区」这一件事，today/日差由服务端算好返回
+import { browserTzOffsetMinutes } from "./days";
+
 export interface ConversationEntry {
   id: string;
   title: string;
@@ -77,6 +80,10 @@ export interface TodayFlowView {
 
 export interface TodayView {
   date: string;
+  /** S4/S5：服务端 today 的显式别名（RTC 权威日期），前端零换算只认这两个字段 */
+  today?: string;
+  /** 服务端校验并回显的用户时区（分钟，UTC+8 → 480） */
+  tzOffsetMinutes?: number;
   flows: TodayFlowView[];
   plans: TodayPlanView[];
   totalByCategory: { category: string; total: number; count: number }[];
@@ -434,7 +441,7 @@ export const api = {
   /** 手动中止当前回合（2026-09-27 打断）：部分输出保留为 interrupted 消息 */
   stopConversation: (cid: string) => request<{ ok: boolean }>(`/api/conversations/${cid}/stop`, { method: "POST" }),
 
-  today: () => request<TodayView>(`/api/today?tz=${-new Date().getTimezoneOffset()}`),
+  today: () => request<TodayView>(`/api/today?tz=${browserTzOffsetMinutes()}`),
   quickFlow: (input: { category: string; note?: string; value?: number; unit?: string }) =>
     request<{ seq: number }>("/api/flows", { method: "POST", body: JSON.stringify(input) }),
   voidRecord: (seq: number) => request<{ ok: boolean }>("/api/void", { method: "POST", body: JSON.stringify({ seq }) }),
@@ -466,7 +473,7 @@ export const api = {
     }),
   /** 甘特图读口（2026-12-27） */
   planGantt: (offset: number, weeks: number) =>
-    request<GanttView>(`/api/plans/gantt?tz=${-new Date().getTimezoneOffset()}&offset=${offset}&weeks=${weeks}`),
+    request<GanttView>(`/api/plans/gantt?tz=${browserTzOffsetMinutes()}&offset=${offset}&weeks=${weeks}`),
   setPlanStatus: (planId: string, patch: { status?: PlanStatusLoose; dropped?: boolean; dropReason?: string }) =>
     request<{ ok: boolean }>(`/api/plans/${encodeURIComponent(planId)}/status`, {
       method: "PUT",
@@ -722,7 +729,7 @@ export interface WidgetLoose {
 }
 
 export const apiW = {
-  listWidgets: () => request<WidgetLoose[]>(`/api/widgets?tz=${-new Date().getTimezoneOffset()}`),
+  listWidgets: () => request<WidgetLoose[]>(`/api/widgets?tz=${browserTzOffsetMinutes()}`),
   createWidget: (input: { kind: string; title: string; payload: unknown }) =>
     request<WidgetLoose>("/api/widgets", { method: "POST", body: JSON.stringify(input) }),
   updateWidget: (id: string, patch: { title?: string; payload?: unknown }) =>
@@ -864,7 +871,7 @@ export const api3 = {
   }) =>
     request<TaskLoose>("/api/tasks", {
       method: "POST",
-      body: JSON.stringify({ tzOffsetMinutes: -new Date().getTimezoneOffset(), ...input }),
+      body: JSON.stringify({ tzOffsetMinutes: browserTzOffsetMinutes(), ...input }),
     }),
   updateTask: (
     id: string,
@@ -918,6 +925,8 @@ export interface CategoryValueStatsLoose {
 export interface CategoryPeriodLoose {
   period: "today" | "week" | "month" | "year";
   category: string;
+  /** S4/S5：服务端（RTC 权威）today，前端不再本地取日期 */
+  today?: string;
   count: number;
   total: number;
   daily: { date: string; count: number; total: number; avg?: number | null }[];
@@ -951,6 +960,8 @@ export interface UnitGroupSummaryLoose {
 }
 export interface PanelsOverviewLoose {
   period: "today" | "week" | "month" | "year";
+  /** S4/S5：服务端（RTC 权威）today，前端不再本地取日期 */
+  today?: string;
   count: number;
   activeCategories: number;
   streakDays: number;
@@ -995,13 +1006,13 @@ export const api4 = {
   panels: () => request<{ categories: CategoryStatLoose[]; archived: string[] }>("/api/panels"),
   overview: (period: string) =>
     request<PanelsOverviewLoose>(
-      `/api/panels/overview?period=${encodeURIComponent(period)}&tz=${-new Date().getTimezoneOffset()}`,
+      `/api/panels/overview?period=${encodeURIComponent(period)}&tz=${browserTzOffsetMinutes()}`,
     ),
   categoryPanel: (name: string, period: string) =>
     request<CategoryPeriodLoose>(
-      `/api/panels/category/${encodeURIComponent(name)}?period=${encodeURIComponent(period)}&tz=${-new Date().getTimezoneOffset()}`,
+      `/api/panels/category/${encodeURIComponent(name)}?period=${encodeURIComponent(period)}&tz=${browserTzOffsetMinutes()}`,
     ),
-  progress: () => request<ProgressLoose>(`/api/panels/progress?tz=${-new Date().getTimezoneOffset()}`),
+  progress: () => request<ProgressLoose>(`/api/panels/progress?tz=${browserTzOffsetMinutes()}`),
   mergeCategory: (from: string, to: string) =>
     request<{ moved: number }>("/api/panels/merge", { method: "POST", body: JSON.stringify({ from, to }) }),
   archiveCategory: (name: string) =>
@@ -1180,14 +1191,12 @@ export interface AnalyticsViewLoose {
 }
 
 export const apiCockpit = {
-  get: () => request<CockpitExtrasLoose>(`/api/cockpit?tz=${-new Date().getTimezoneOffset()}`),
+  get: () => request<CockpitExtrasLoose>(`/api/cockpit?tz=${browserTzOffsetMinutes()}`),
 };
 
 export const apiAnalytics = {
   get: (range: AnalyticsRangeLoose) =>
-    request<AnalyticsViewLoose>(
-      `/api/analytics?range=${encodeURIComponent(range)}&tz=${-new Date().getTimezoneOffset()}`,
-    ),
+    request<AnalyticsViewLoose>(`/api/analytics?range=${encodeURIComponent(range)}&tz=${browserTzOffsetMinutes()}`),
 };
 
 // ── P2: 活卡片扩展 & 生活志 ──────────────────────────────────
@@ -1286,12 +1295,12 @@ export interface ArtifactsViewLoose {
 }
 
 export const apiJournal = {
-  index: () => request<JournalIndexLoose>(`/api/journal/index?tz=${-new Date().getTimezoneOffset()}`),
+  index: () => request<JournalIndexLoose>(`/api/journal/index?tz=${browserTzOffsetMinutes()}`),
   day: (date: string) =>
-    request<DayCapsuleLoose>(`/api/journal/day?date=${encodeURIComponent(date)}&tz=${-new Date().getTimezoneOffset()}`),
+    request<DayCapsuleLoose>(`/api/journal/day?date=${encodeURIComponent(date)}&tz=${browserTzOffsetMinutes()}`),
   edition: (kind: "week" | "month", key: string) =>
     request<PeriodEditionLoose>(
-      `/api/journal/edition?kind=${encodeURIComponent(kind)}&key=${encodeURIComponent(key)}&tz=${-new Date().getTimezoneOffset()}`,
+      `/api/journal/edition?kind=${encodeURIComponent(kind)}&key=${encodeURIComponent(key)}&tz=${browserTzOffsetMinutes()}`,
     ),
   artifacts: () => request<ArtifactsViewLoose>("/api/artifacts"),
 };
@@ -1332,7 +1341,7 @@ export interface GlobalSearchResultLoose {
 }
 
 export const apiExperiments = {
-  list: () => request<ExperimentViewLoose[]>(`/api/experiments?tz=${-new Date().getTimezoneOffset()}`),
+  list: () => request<ExperimentViewLoose[]>(`/api/experiments?tz=${browserTzOffsetMinutes()}`),
   create: (input: {
     title: string;
     hypothesis?: string;
@@ -1340,7 +1349,7 @@ export const apiExperiments = {
     metricRef?: string;
     durationDays?: number;
   }) =>
-    request<ExperimentViewLoose>(`/api/experiments?tz=${-new Date().getTimezoneOffset()}`, {
+    request<ExperimentViewLoose>(`/api/experiments?tz=${browserTzOffsetMinutes()}`, {
       method: "POST",
       body: JSON.stringify(input),
     }),
@@ -1354,7 +1363,7 @@ export const apiExperiments = {
 
 export const apiSearch = {
   query: (q: string) =>
-    request<GlobalSearchResultLoose>(`/api/search?q=${encodeURIComponent(q)}&tz=${-new Date().getTimezoneOffset()}`),
+    request<GlobalSearchResultLoose>(`/api/search?q=${encodeURIComponent(q)}&tz=${browserTzOffsetMinutes()}`),
 };
 
 // ── 微信桥（2026-09-27）：iLink 扫码绑定 ──────────────────

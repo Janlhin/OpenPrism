@@ -268,6 +268,8 @@ def get_panels_overview(ctx: Context) -> tuple[int, dict[str, Any]]:
     ]
     return 200, {
         "period": period,
+        # S4/S5 客户端零换算：盘面页的 today 也由服务端（RTC 权威）给出，前端不再本地取日期
+        "today": _rtc_date(anchor),
         "count": len(flows),
         "activeCategories": len(categories),
         "archived": archived,
@@ -298,6 +300,8 @@ def get_panels_category(ctx: Context) -> tuple[int, dict[str, Any]]:
     return 200, {
         "period": period,
         "category": canonical,
+        # S4/S5 客户端零换算：today 由服务端给出（HISTORY 锚点内的 RTC 权威日期）
+        "today": _rtc_date(anchor),
         "count": len(flows),
         "total": sum(values),
         "daily": anchor["params"].get("daily", []),

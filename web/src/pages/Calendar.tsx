@@ -1,27 +1,25 @@
 import { useCallback, useEffect, useState } from "react";
 import { type PlanViewV2, type TodayView } from "../api";
+import { shiftDays, weekdayOf } from "../days";
 import { PlanRow, readGatewayToday, seamErrorText } from "./PlanRow";
 
-const pad = (n: number) => String(n).padStart(2, "0");
-const ymd = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-
-/** 一整屏 42 格，周一起头，把月初那天的星期几补齐。 */
+/** 一整屏 42 格，周一起头，把月初那天的星期几补齐。
+ * S4/S5 客户端零换算：光标由服务端 today（view.date）初始化，格子只做纯字符串日历算术，无本地 Date 参与。 */
 function monthCells(cursor: string): { date: string; inMonth: boolean; day: number }[] {
-  const first = new Date(`${cursor}-01T00:00:00`);
-  const offset = (first.getDay() + 6) % 7; // 周一=0
+  const first = `${cursor}-01`;
+  const offset = (weekdayOf(first) + 6) % 7; // 周一=0
   const out: { date: string; inMonth: boolean; day: number }[] = [];
   for (let i = 0; i < 42; i++) {
-    const d = new Date(first);
-    d.setDate(1 - offset + i);
-    out.push({ date: ymd(d), inMonth: d.getMonth() === first.getMonth(), day: d.getDate() });
+    const date = shiftDays(first, 1 - offset + i);
+    out.push({ date, inMonth: date.slice(0, 7) === cursor, day: Number(date.slice(8)) });
   }
   return out;
 }
 
 function shiftMonth(cursor: string, delta: number): string {
-  const d = new Date(`${cursor}-01T00:00:00`);
-  d.setMonth(d.getMonth() + delta);
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}`;
+  const [y, m] = cursor.split("-").map(Number);
+  const total = y * 12 + (m - 1) + delta;
+  return `${Math.floor(total / 12)}-${String((total % 12) + 1).padStart(2, "0")}`;
 }
 
 const WEEK = ["一", "二", "三", "四", "五", "六", "日"];

@@ -9,15 +9,11 @@ import {
   type TodayView,
 } from "../api";
 import { fmtValue } from "../charts/utils";
+import { browserTzOffsetMinutes } from "../days";
 import { useLightbox } from "../lightbox";
 import { Markdown } from "../markdown";
 
 export type JournalTab = "day" | "edition" | "artifacts";
-
-function localToday(): string {
-  const d = new Date();
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-}
 
 function hhmm(ts: number): string {
   const d = new Date(ts);
@@ -121,7 +117,7 @@ function buildCapsule(
         seq: i,
         planId: p.planId,
         title: p.title,
-        at: p.doneAt ?? (typeof p.checkinTs === "number" ? p.checkinTs : Date.now()),
+        at: p.doneAt ?? (typeof p.checkinTs === "number" ? p.checkinTs : Date.now()), // eslint-disable-line no-restricted-syntax -- 非日期语义：打卡展示时间戳的兜底，today/日差仍来自服务端
       })),
     highlights: [],
     photos: [],
@@ -139,7 +135,8 @@ export function Journal({ initialTab = "day", initialDate }: { initialTab?: Jour
   const [tab, setTab] = useState<JournalTab>(initialTab);
   const [index] = useState<JournalIndexLoose | null>(null);
   const [date, setDate] = useState<string>(
-    initialDate && /^\d{4}-\d{2}-\d{2}$/.test(initialDate) ? initialDate : localToday(),
+    // S4/S5 客户端零换算：无深链日期时置空，等 /api/today 的服务端 date 回填（不再本地取「今天」）
+    initialDate && /^\d{4}-\d{2}-\d{2}$/.test(initialDate) ? initialDate : "",
   );
   const [capsule, setCapsule] = useState<DayCapsuleLoose | null>(null);
   const [editionKind, setEditionKind] = useState<"week" | "month">("week");
@@ -169,17 +166,20 @@ export function Journal({ initialTab = "day", initialDate }: { initialTab?: Jour
     setNotice(null);
     try {
       const [today, memRes, notifs] = await Promise.all([
-        gwFetch<TodayView>(`/api/today?tz=${-new Date().getTimezoneOffset()}`),
+        gwFetch<TodayView>(`/api/today?tz=${browserTzOffsetMinutes()}`),
         gwFetch<{ items: GwMemoryItem[] }>("/api/memory/items?limit=200").catch(() => ({ items: [] })),
         gwFetch<GwNotification[]>("/api/notifications").catch(() => [] as GwNotification[]),
       ]);
       if (reqId !== dayReqRef.current) return;
-      if (today.date !== d) {
-        setCapsule(emptyCapsule(d));
+      // 无深链日期时以服务端 today 回填选中日
+      const target = d === "" ? today.date : d;
+      if (d === "" && target !== "") setDate(target);
+      if (today.date !== target) {
+        setCapsule(emptyCapsule(target));
         setNotice("网关仅提供今日胶囊（/api/journal/day 尚未实现），历史日暂不可查看");
         return;
       }
-      setCapsule(buildCapsule(d, today, memRes.items ?? [], notifs ?? []));
+      setCapsule(buildCapsule(target, today, memRes.items ?? [], notifs ?? []));
     } catch (e) {
       if (reqId === dayReqRef.current) setError(gwMessage(e));
     } finally {
@@ -202,7 +202,7 @@ export function Journal({ initialTab = "day", initialDate }: { initialTab?: Jour
     setError(null);
     setNotice(null);
     try {
-      const today = await gwFetch<TodayView>(`/api/today?tz=${-new Date().getTimezoneOffset()}`);
+      const today = await gwFetch<TodayView>(`/api/today?tz=${browserTzOffsetMinutes()}`);
       if (reqId !== artReqRef.current) return;
       const guides = (today.plans ?? [])
         .filter((p) => typeof p.details === "string" && p.details.trim() !== "")
