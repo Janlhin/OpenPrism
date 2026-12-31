@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { api, type PlanStatusLoose, type TodayPlanView } from "../api";
+import { api, type PlanStatusLoose, type PlanViewV2 } from "../api";
 import { CheckSolidIcon } from "../icons";
 
 /** 距今天还有几天：负数=过期，0=今天，正数=未来 */
@@ -10,7 +10,7 @@ export function daysTo(due: string, today: string): number {
 }
 
 /** 带截止日/计划日的，是"时间"这一类；没有时间只有次数的，是"打卡"这一类。两者不进同一组。 */
-export const isTimed = (plan: TodayPlanView): boolean =>
+export const isTimed = (plan: PlanViewV2): boolean =>
   plan.due !== undefined || plan.dueDate !== undefined || plan.scheduledDate !== undefined;
 
 /** 习惯节奏词：属于"多久一次"，跟截止日不是一回事 */
@@ -20,7 +20,7 @@ export const toneClass = (tone: "error" | "accent" | "") =>
   tone === "error" ? "text-warm" : tone === "accent" ? "text-accent" : "text-ink3";
 
 /** 时间那一类的副标题：只有"什么时候" */
-export function dueLabel(plan: TodayPlanView, viewDate: string): { text: string; tone: "error" | "accent" | "" } {
+export function dueLabel(plan: PlanViewV2, viewDate: string): { text: string; tone: "error" | "accent" | "" } {
   if (plan.due === undefined) return { text: "", tone: "" };
   const d = daysTo(plan.due, viewDate);
   if (d < 0) return { text: `逾期 ${-d} 天`, tone: "error" };
@@ -101,7 +101,7 @@ function TimePair({
 }
 
 /** 投影面副标题：截止优先，其次计划日、等待日；逾期用暖色标 */
-function projTimeLabel(plan: TodayPlanView, viewDate: string): { text: string; tone: "error" | "accent" | "" } {
+function projTimeLabel(plan: PlanViewV2, viewDate: string): { text: string; tone: "error" | "accent" | "" } {
   const due = plan.dueDate ?? plan.due;
   if (due !== undefined) {
     const d = daysTo(due, viewDate);
@@ -128,7 +128,7 @@ function ProjectionPlanRow({
   viewDate,
   onChanged,
 }: {
-  plan: TodayPlanView;
+  plan: PlanViewV2;
   viewDate: string;
   onChanged: () => void | Promise<void>;
 }) {
@@ -275,7 +275,7 @@ export function PlanRow({
   onChanged,
   onChecked,
 }: {
-  plan: TodayPlanView;
+  plan: PlanViewV2;
   viewDate: string;
   onChanged: () => void | Promise<void>;
   /** 打完卡回调：把刚落的这一条交给页面弹"撤销"（不然误点只能重新去找） */

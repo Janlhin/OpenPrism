@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { api, type TodayPlanView, type TodayView } from "../api";
+import { api, type PlanViewV2, type TodayView } from "../api";
 import { PlanRow } from "./PlanRow";
 
 const pad = (n: number) => String(n).padStart(2, "0");
@@ -53,7 +53,7 @@ export function Calendar() {
   }
 
   // 日历只认"有截止日"的：习惯没有日子，硬塞进格子就是编造
-  const byDate = new Map<string, TodayPlanView[]>();
+  const byDate = new Map<string, PlanViewV2[]>();
   for (const plan of view.plans) {
     if (plan.due === undefined) continue;
     const bucket = byDate.get(plan.due) ?? [];

@@ -58,6 +58,162 @@ export interface TodayPlanView {
   /** 今天完成的确定性标记（评审 #14）：周期型=今日打过卡；deadline 型=最新完成打卡在今天（上周完成的里程碑 state=done 但 doneToday=false） */
   doneToday?: boolean;
   /** 习惯计划（2026-09-30）：配额与当前周期进度，成对出现——day=今日打卡次数；week/month/year=本期不同本地日数 */
+  weekdays?: number[];
+  timesPerPeriod?: number;
+  periodCount?: number;
+  /** 执行内容（2026-10-17 计划执行内容存储与AI读取）：有标记可展开；HTTP 面带全文，AI 面只标记 */
+  hasDetails?: boolean;
+  details?: string;
+}
+
+export interface TodayFlowView {
+  seq: number;
+  time: number;
+  category: string;
+  note?: string;
+  value?: number;
+  unit?: string;
+}
+
+export interface TodayView {
+  date: string;
+  flows: TodayFlowView[];
+  plans: TodayPlanView[];
+  totalByCategory: { category: string; total: number; count: number }[];
+  streakDays: number;
+  checkinStreakDays?: number;
+  /** 今日必做（确定性折叠：逾期 > 今日截止 > 覆盖今天的未完成；目标层级 2026-09-30 下线后无补位终端） */
+  top3: TopItemLoose[];
+}
+
+/** 今日必做条目（确定性折叠：逾期 > 今日截止 > 覆盖今天） */
+export interface TopItemLoose {
+  kind: "overdue" | "dueToday" | "today";
+  title: string;
+  planId?: string;
+  due?: string;
+  /** 习惯计划当前周期进度（如 "2/3"；2026-09-30 习惯化） */
+  progress?: string;
+  /** 有执行内容（2026-10-17 计划执行内容存储与AI读取）：AI 见标记单查全文 */
+  hasDetails?: boolean;
+}
+
+/** 会话日志事件（harness 九事件）的宽松视图 */
+/** 内容块宽松视图：文本 / 图片（内联 base64 或 blobRef 引用）/ 文本附件 / 工具调用。
+ * 图片双形态（2026-10-17 媒体膨胀治理）：老事件内联 data；新事件只留 blobRef，
+ * 前端经 GET /api/conversations/:cid/blobs/:ref 按需取图（img src 直连，同源带 cookie）。 */
+export interface BlockLoose {
+  type: string;
+  text?: string;
+  mediaType?: string;
+  data?: string;
+  blobRef?: string;
+  name?: string;
+}
+
+/** 图片块的显示源：内联 data → data URL；引用 → blob 接口 URL（cid 归属服务端校验） */
+export function imageSrcOf(cid: string, image: BlockLoose): string {
+  if (image.data !== undefined) return `data:${image.mediaType ?? "image/webp"};base64,${image.data}`;
+  if (image.blobRef !== undefined) return `/api/conversations/${encodeURIComponent(cid)}/blobs/${image.blobRef}`;
+  return "";
+}
+
+export interface SessionEventLoose {
+  type: string;
+  seq?: number;
+  ts?: number;
+  channel?: string;
+  message?: { role: string; content: BlockLoose[]; reasoning?: string; interrupted?: boolean };
+  id?: string;
+  name?: string;
+  args?: unknown;
+  isError?: boolean;
+  code?: string;
+  uiSummary?: string;
+  content?: BlockLoose[];
+  reason?: string;
+  /** request/header 事件：本回合实际请求的模型 id（2026-10-19 模型身份可见性） */
+  model?: string;
+}
+
+/** AgentLiveEvent 的宽松视图（SSE 载荷） */
+export interface LiveEventLoose {
+  type: string;
+  status?: string;
+  text?: string;
+  message?: SessionEventLoose["message"];
+  id?: string;
+  name?: string;
+  isError?: boolean;
+  content?: BlockLoose[];
+  uiSummary?: string;
+  code?: string;
+  reason?: string;
+  error?: string;
+  /** compaction 事件：压缩结果（2026-10-19 手动压缩入口，含自动压缩完成提示） */
+  ok?: boolean;
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(path, {
+    ...init,
+    headers: { "Content-Type": "application/json", ...(init?.headers ?? {}) },
+  });
+  if (!res.ok) {
+    let error = `HTTP ${res.status}`;
+    let code: string | undefined;
+    try {
+      const body = (await res.json()) as { error?: string; code?: string };
+      error = body.error ?? error;
+      code = body.code;
+    } catch {
+      /* 保持状态码文案 */
+    }
+    throw Object.assign(new Error(error), { status: res.status, code });
+  }
+  return (await res.json()) as T;
+}
+
+export interface MeLoose {
+  username: string;
+  face: FaceLoose;
+  /** 用户档案时区（分钟；缺省 = 未上报，前端静默补报） */
+  tzOffsetMinutes?: number;
+}
+
+/** 一条待发附件（浏览器加工后的形态） */
+export interface AttachmentInput {
+  kind: "image" | "file";
+  name: string;
+  mediaType: string;
+  /** kind=image：base64 裸数据 */
+  dataBase64?: string;
+  /** kind=file：正文 */
+  text?: string;
+}
+
+export type PlanStatusLoose = "todo" | "in_progress" | "testing" | "done";
+
+export interface PlanViewV2 {
+  planId: string;
+  title: string;
+  scope: string;
+  due?: string;
+  done: boolean;
+  checkinTs?: number;
+  /** 确定性状态：overdue/dueToday/doing/todo/upcoming/done（旧服务端无此字段 → 用 done 兜底） */
+  state?: "overdue" | "dueToday" | "doing" | "todo" | "upcoming" | "done";
+  /** 当前可撤销的打卡 seq：deadline 型完成=全部存活 done 打卡；周期型今日 done=今日打卡——撤销=逐条作废（与计划页同规） */
+  doneSeqs?: number[];
+  /** 最近 10 条存活 done 打卡（倒序，含非今日）——撤历史卡凭据 */
+  checkins?: { seq: number; at: number }[];
+  /** 账本 seq：逾期「跳过」= 作废该 plan 记录 */
+  seq?: number;
+  /** 完成时刻（最新存活 done 打卡）——已完成视图按它倒序/过滤近 30 天 */
+  doneAt?: number;
+  /** 今天完成的确定性标记（评审 #14）：周期型=今日打过卡；deadline 型=最新完成打卡在今天（上周完成的里程碑 state=done 但 doneToday=false） */
+  doneToday?: boolean;
+  /** 习惯计划（2026-09-30）：配额与当前周期进度，成对出现——day=今日打卡次数；week/month/year=本期不同本地日数 */
   timesPerPeriod?: number;
   periodCount?: number;
   /** 执行内容（2026-10-17 计划执行内容存储与AI读取）：有标记可展开；HTTP 面带全文，AI 面只标记 */
@@ -90,42 +246,6 @@ export interface TodayPlanView {
   blockers?: string[];
   blockerTitles?: string[];
   blockedReason?: string;
-}
-
-/** 四态（任务模型 v2 第 6 片；投影面字段，账本折叠面不出现） */
-export type PlanStatusLoose = "todo" | "in_progress" | "testing" | "done";
-
-export interface TodayFlowView {
-  seq: number;
-  time: number;
-  category: string;
-  note?: string;
-  value?: number;
-  unit?: string;
-}
-
-export interface TodayView {
-  date: string;
-  flows: TodayFlowView[];
-  plans: TodayPlanView[];
-  totalByCategory: { category: string; total: number; count: number }[];
-  streakDays: number;
-  /** 今日必做（确定性折叠：逾期 > 今日截止 > 覆盖今天的未完成；目标层级 2026-09-30 下线后无补位终端） */
-  top3: TopItemLoose[];
-  /** 计划列表数据源：projection=plans 投影（第 6 片缺省）；ledger=旧账本折叠。缺省按 projection 兜底 */
-  plansSource?: "projection" | "ledger";
-}
-
-/** 今日必做条目（确定性折叠：逾期 > 今日截止 > 覆盖今天） */
-export interface TopItemLoose {
-  kind: "overdue" | "dueToday" | "today";
-  title: string;
-  planId?: string;
-  due?: string;
-  /** 习惯计划当前周期进度（如 "2/3"；2026-09-30 习惯化） */
-  progress?: string;
-  /** 有执行内容（2026-10-17 计划执行内容存储与AI读取）：AI 见标记单查全文 */
-  hasDetails?: boolean;
 }
 
 // ── 甘特图（2026-12-27）：服务端按 tz 算好窗口与日偏移，前端只按 left/width 百分比渲染 ──
@@ -185,97 +305,19 @@ export interface GanttView {
   outsideCount: number;
 }
 
-/** 会话日志事件（harness 九事件）的宽松视图 */
-/** 内容块宽松视图：文本 / 图片（内联 base64 或 blobRef 引用）/ 文本附件 / 工具调用。
- * 图片双形态（2026-10-17 媒体膨胀治理）：老事件内联 data；新事件只留 blobRef，
- * 前端经 GET /api/conversations/:cid/blobs/:ref 按需取图（img src 直连，同源带 cookie）。 */
-export interface BlockLoose {
-  type: string;
-  text?: string;
-  mediaType?: string;
-  data?: string;
-  blobRef?: string;
-  name?: string;
+export interface PlanPayloadLoose {
+  planId: string;
+}
+/** plan 卡读时实时解析的引用面（后端派生，前端只读；计划不存在为 null） */
+export interface WidgetRefLoose {
+  planId: string;
+  title: string;
+  status: PlanStatusLoose;
+  dropped: boolean;
+  dueDate?: string;
 }
 
-/** 图片块的显示源：内联 data → data URL；引用 → blob 接口 URL（cid 归属服务端校验） */
-export function imageSrcOf(cid: string, image: BlockLoose): string {
-  if (image.data !== undefined) return `data:${image.mediaType ?? "image/webp"};base64,${image.data}`;
-  if (image.blobRef !== undefined) return `/api/conversations/${encodeURIComponent(cid)}/blobs/${image.blobRef}`;
-  return "";
-}
-
-export interface SessionEventLoose {
-  type: string;
-  seq?: number;
-  ts?: number;
-  channel?: string;
-  message?: { role: string; content: BlockLoose[]; reasoning?: string; interrupted?: boolean };
-  id?: string;
-  name?: string;
-  args?: unknown;
-  isError?: boolean;
-  code?: string;
-  content?: BlockLoose[];
-  reason?: string;
-  /** request/header 事件：本回合实际请求的模型 id（2026-10-19 模型身份可见性） */
-  model?: string;
-}
-
-/** AgentLiveEvent 的宽松视图（SSE 载荷） */
-export interface LiveEventLoose {
-  type: string;
-  status?: string;
-  text?: string;
-  message?: SessionEventLoose["message"];
-  id?: string;
-  name?: string;
-  isError?: boolean;
-  content?: BlockLoose[];
-  code?: string;
-  reason?: string;
-  error?: string;
-  /** compaction 事件：压缩结果（2026-10-19 手动压缩入口，含自动压缩完成提示） */
-  ok?: boolean;
-}
-
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(path, {
-    ...init,
-    headers: { "Content-Type": "application/json", ...(init?.headers ?? {}) },
-  });
-  if (!res.ok) {
-    let error = `HTTP ${res.status}`;
-    let code: string | undefined;
-    try {
-      const body = (await res.json()) as { error?: string; code?: string };
-      error = body.error ?? error;
-      code = body.code;
-    } catch {
-      /* 保持状态码文案 */
-    }
-    throw Object.assign(new Error(error), { status: res.status, code });
-  }
-  return (await res.json()) as T;
-}
-
-export interface MeLoose {
-  username: string;
-  face: FaceLoose;
-  /** 用户档案时区（分钟；缺省 = 未上报，前端静默补报） */
-  tzOffsetMinutes?: number;
-}
-
-/** 一条待发附件（浏览器加工后的形态） */
-export interface AttachmentInput {
-  kind: "image" | "file";
-  name: string;
-  mediaType: string;
-  /** kind=image：base64 裸数据 */
-  dataBase64?: string;
-  /** kind=file：正文 */
-  text?: string;
-}
+export type NotifyChannel = "inapp" | "wechat" | "qq" | "telegram" | "discord" | "whatsapp";
 
 export const api = {
   register: (username: string, password: string) =>
@@ -371,54 +413,46 @@ export const api = {
     request<{ seq: number }>("/api/flows", { method: "POST", body: JSON.stringify(input) }),
   voidRecord: (seq: number) => request<{ ok: boolean }>("/api/void", { method: "POST", body: JSON.stringify({ seq }) }),
   checkin: (planId: string, done = true, date?: string) =>
-    request<{ ok: boolean; ts?: number; seq?: number }>("/api/checkin", {
+    request<{ ok: boolean; seq?: number }>("/api/checkin", {
       method: "POST",
       body: JSON.stringify({ planId, done, ...(date !== undefined ? { date } : {}) }),
     }),
 
-  // ── 计划（2026-09-30 目标层级下线）：原先 UI 没有建计划入口，创建走对话。
-  //  2026-12-08 补回一层薄入口：任务流的快速添加（标题 + 回车），与对话同一账本、同一个 POST /api/plans ──
-  createPlan: (input: { title: string; scope: string; due?: string; timesPerPeriod?: number }) =>
-    request<{ planId: string; ts: number }>("/api/plans", { method: "POST", body: JSON.stringify(input) }),
-  /** 甘特图读口（2026-12-27）：offset 为相对本周一的偏移天数，weeks 为窗口周数（1–8） */
-  planGantt: (offset: number, weeks: number) =>
-    request<GanttView>(`/api/plans/gantt?tz=${-new Date().getTimezoneOffset()}&offset=${offset}&weeks=${weeks}`),
-
-  // ── 计划（2026-09-30 目标层级下线）：UI 建计划入口随 Plans 页移除，创建走对话（agent 工具，同一账本） ──
+  // ── 计划（双入口：对话工具 + Today 页直建/编辑，共用同一账本校验） ──
+  createPlan: (input: {
+    title: string;
+    scope: "day" | "week" | "month" | "year" | "ndays" | "deadline";
+    due?: string;
+    ndays?: number;
+    timesPerPeriod?: number;
+    details?: string;
+    weekdays?: number[];
+  }) => request<{ planId: string; ts: number }>("/api/plans", { method: "POST", body: JSON.stringify(input) }),
   /** UI 修订计划（2026-09-29）：与 update_plan 工具同源（mergePlanUpdate）——追加新版本+void 旧记录，planId 稳定。
    *  details（2026-10-17 执行内容）：不传=保持、空白串=清除、非空=设置 */
   updatePlan: (
     planId: string,
-    patch: { title?: string; scope?: string; due?: string; ndays?: number; details?: string },
+    patch: { title?: string; scope?: string; due?: string; ndays?: number; details?: string; weekdays?: number[] },
   ) =>
     request<{ ok: boolean; planId: string; title: string }>(`/api/plans/${encodeURIComponent(planId)}`, {
       method: "PUT",
       body: JSON.stringify(patch),
     }),
-
-  // ── 任务模型 v2 第 6 片：投影面状态切换 / 三时间编辑（账本追加修订版本，投影同事务刷新） ──
-  /** 切四态或放弃；放弃必须带原因。终态（完成/放弃）后端拒收回退 */
+  /** 甘特图读口（2026-12-27） */
+  planGantt: (offset: number, weeks: number) =>
+    request<GanttView>(`/api/plans/gantt?tz=${-new Date().getTimezoneOffset()}&offset=${offset}&weeks=${weeks}`),
   setPlanStatus: (planId: string, patch: { status?: PlanStatusLoose; dropped?: boolean; dropReason?: string }) =>
-    request<{ ok: boolean; planId: string }>(`/api/plans/${encodeURIComponent(planId)}/status`, {
-      method: "POST",
+    request<{ ok: boolean }>(`/api/plans/${encodeURIComponent(planId)}/status`, {
+      method: "PUT",
       body: JSON.stringify(patch),
     }),
-  /** 三时间编辑：日期必填、时分可选；不传的一对保留，日期空串清空。时区由后端按档案默认，不入参 */
-  updatePlanTimes: (
-    planId: string,
-    times: {
-      start?: { date?: string; time?: string };
-      scheduled?: { date?: string; time?: string };
-      wait?: { date?: string; time?: string };
-      due?: { date?: string; time?: string };
-    },
-  ) =>
-    request<{ ok: boolean; planId: string }>(`/api/plans/${encodeURIComponent(planId)}/times`, {
+  updatePlanTimes: (planId: string, patch: Record<string, unknown>) =>
+    request<{ ok: boolean }>(`/api/plans/${encodeURIComponent(planId)}/times`, {
       method: "PUT",
-      body: JSON.stringify(times),
+      body: JSON.stringify(patch),
     }),
 
-  // ── 清单（issue #11）：任务的分组层，只存名字 + 排序；删清单不删任务，计划回到未分组 ──
+  // ── 清单（issue #11）：任务的分组层 ──
   listContainers: () => request<{ containerId: string; name: string; planCount: number }[]>("/api/plan-containers"),
   createContainer: (name: string) =>
     request<{ containerId: string }>("/api/plan-containers", { method: "POST", body: JSON.stringify({ name }) }),
@@ -429,7 +463,6 @@ export const api = {
     }),
   deleteContainer: (id: string) =>
     request<{ ok: boolean }>(`/api/plan-containers/${encodeURIComponent(id)}`, { method: "DELETE" }),
-  /** 调整归属清单：containerId 为 null = 回到未分组 */
   setPlanContainer: (planId: string, containerId: string | null) =>
     request<{ ok: boolean; planId: string }>(`/api/plans/${encodeURIComponent(planId)}/container`, {
       method: "POST",
@@ -635,7 +668,7 @@ export const api2 = {
     request<ConversationEntry>(`/api/conversations/${cid}/scene`, { method: "PUT", body: JSON.stringify({ scene }) }),
 };
 
-// ── 今天页自定义卡片（2026-10-12 工作台化一期：note 便签 | progress 进度 | plan 引用） ──
+// ── 今天页自定义卡片（2026-10-12 工作台化一期：note 便签 | progress 进度） ──
 export interface NotePayloadLoose {
   text: string;
 }
@@ -644,29 +677,26 @@ export interface ProgressPayloadLoose {
   target: number;
   unit?: string;
 }
-export interface PlanPayloadLoose {
-  planId: string;
-}
-/** plan 卡读时实时解析的引用面（后端派生，前端只读；计划不存在为 null） */
-export interface WidgetRefLoose {
-  planId: string;
-  title: string;
-  status: PlanStatusLoose;
-  dropped: boolean;
-  dueDate?: string;
-}
 export interface WidgetLoose {
   id: string;
-  kind: "note" | "progress" | "plan";
+  kind: "note" | "progress" | "plan" | "metric" | "habit_grid" | "feed" | "checklist";
   title: string;
-  payload: NotePayloadLoose | ProgressPayloadLoose | PlanPayloadLoose;
+  payload:
+    | NotePayloadLoose
+    | ProgressPayloadLoose
+    | PlanPayloadLoose
+    | MetricPayloadLoose
+    | HabitGridPayloadLoose
+    | FeedPayloadLoose
+    | ChecklistPayloadLoose;
+  computed?: MetricComputedLoose | HabitGridComputedLoose;
   ref?: WidgetRefLoose | null;
   sort: number;
   createdTs: number;
 }
 
 export const apiW = {
-  listWidgets: () => request<WidgetLoose[]>("/api/widgets"),
+  listWidgets: () => request<WidgetLoose[]>(`/api/widgets?tz=${-new Date().getTimezoneOffset()}`),
   createWidget: (input: { kind: string; title: string; payload: unknown }) =>
     request<WidgetLoose>("/api/widgets", { method: "POST", body: JSON.stringify(input) }),
   updateWidget: (id: string, patch: { title?: string; payload?: unknown }) =>
@@ -689,9 +719,6 @@ export interface TaskTriggerLoose {
   startTs?: number;
   endTs?: number; // 结束日当天末尾（含当天）
 }
-/** 通知渠道（2026-12-06 与后端对齐）：站内 / 微信 / QQ / Telegram / Discord / WhatsApp */
-export type NotifyChannel = "inapp" | "wechat" | "qq" | "telegram" | "discord" | "whatsapp";
-
 export interface TaskLoose {
   id: string;
   title: string;
@@ -740,6 +767,8 @@ export interface MemoryItemLoose {
   invalidAt?: number;
   supersededBy?: string;
   expiresAt?: number;
+  slotKey?: string;
+  stateStatus?: string;
   useCount: number;
 }
 export interface TaskRunLoose {
@@ -824,6 +853,18 @@ export const api3 = {
     request<{ builtin: string; title: string; instruction: string; trigger: TaskTriggerLoose; label: string }[]>(
       "/api/tasks/templates",
     ),
+  /** 可选自动化配方（2026-12-26 P2）：与内置三件套隔离 */
+  taskRecipes: () =>
+    request<
+      {
+        id: string;
+        title: string;
+        description: string;
+        instruction: string;
+        trigger: TaskTriggerLoose;
+        label: string;
+      }[]
+    >("/api/tasks/recipes"),
   runTask: (id: string) => request<{ ok: boolean }>(`/api/tasks/${id}/run`, { method: "POST" }),
   taskRuns: (id: string) => request<TaskRunLoose[]>(`/api/tasks/${id}/runs`),
 
@@ -841,24 +882,83 @@ export interface CategoryStatLoose {
   lastTs: number;
   count: number;
 }
+export interface CategoryValueStatsLoose {
+  avg: number;
+  min: number;
+  max: number;
+  latest: number;
+  latestTime: number;
+}
 export interface CategoryPeriodLoose {
   period: "today" | "week" | "month" | "year";
   category: string;
   count: number;
   total: number;
-  daily: { date: string; count: number; total: number }[];
+  daily: { date: string; count: number; total: number; avg?: number | null }[];
   flows: TodayFlowView[];
-  /** B4（2026-09-28）：上一同长周期对照（归因句数据源） */
-  lastPeriod: { count: number; total: number };
+  /** 上一同长周期截至同进度对照（消除未完周期假暴跌） */
+  lastPeriod: { count: number; total: number; avg?: number | null };
+  streakDays?: number;
+  unit?: string;
+  mixedUnits?: boolean;
+  metricMode?: "cumulative" | "gauge" | "count";
+  stats?: CategoryValueStatsLoose | null;
+}
+export interface UnitGroupCategoryLoose {
+  category: string;
+  count: number;
+  total: number;
+  avg: number | null;
+  latest: number | null;
+  lastPeriodTotal: number;
+  lastPeriodAvg: number | null;
+  sharePct: number;
+}
+export interface UnitGroupSummaryLoose {
+  unit: string;
+  metricMode: "cumulative" | "gauge";
+  count: number;
+  total: number;
+  avg: number | null;
+  lastPeriodTotal: number;
+  categories: UnitGroupCategoryLoose[];
+}
+export interface PanelsOverviewLoose {
+  period: "today" | "week" | "month" | "year";
+  count: number;
+  activeCategories: number;
+  streakDays: number;
+  daily: { date: string; count: number }[];
+  flows: TodayFlowView[];
+  lastPeriod: { count: number };
+  unitGroups: UnitGroupSummaryLoose[];
+}
+export interface HabitWeekCellLoose {
+  weekStart: string;
+  doneDays: number;
+  target: number | null;
+  met: boolean;
+}
+export interface HabitHistoryRowLoose {
+  planId: string;
+  title: string;
+  scope: "day" | "week" | "month" | "year";
+  timesPerPeriod: number;
+  currentStreak: number;
+  bestStreak: number;
+  streakUnit?: "day" | "week";
+  weeks: HabitWeekCellLoose[];
 }
 export interface ProgressLoose {
   streakDays: number;
+  checkinStreakDays?: number;
   completion: { done: number; total: number; rate: number };
   weekOverWeek: { category: string; thisWeek: number; lastWeek: number; deltaPct: number | null }[];
-  trend14: { date: string; count: number }[];
-  /** B4（2026-09-28）：基准锚点 + 行为模式 */
+  trend14: { date: string; count: number; checkins?: number }[];
   bestStreak: number;
   weeklyDone8w: { weekStart: string; done: number }[];
+  activePriorWeeks?: number;
+  habitHistory?: HabitHistoryRowLoose[];
   hourBuckets: { morning: number; afternoon: number; evening: number; night: number };
   topCategory: { category: string; count: number } | null;
   voidedFlows: number;
@@ -867,15 +967,368 @@ export interface ProgressLoose {
 
 export const api4 = {
   panels: () => request<{ categories: CategoryStatLoose[]; archived: string[] }>("/api/panels"),
+  overview: (period: string) =>
+    request<PanelsOverviewLoose>(
+      `/api/panels/overview?period=${encodeURIComponent(period)}&tz=${-new Date().getTimezoneOffset()}`,
+    ),
   categoryPanel: (name: string, period: string) =>
-    request<CategoryPeriodLoose>(`/api/panels/category/${encodeURIComponent(name)}?period=${period}`),
-  progress: () => request<ProgressLoose>("/api/panels/progress"),
+    request<CategoryPeriodLoose>(
+      `/api/panels/category/${encodeURIComponent(name)}?period=${encodeURIComponent(period)}&tz=${-new Date().getTimezoneOffset()}`,
+    ),
+  progress: () => request<ProgressLoose>(`/api/panels/progress?tz=${-new Date().getTimezoneOffset()}`),
   mergeCategory: (from: string, to: string) =>
     request<{ moved: number }>("/api/panels/merge", { method: "POST", body: JSON.stringify({ from, to }) }),
   archiveCategory: (name: string) =>
     request<{ archived: string[] }>("/api/panels/archive", { method: "POST", body: JSON.stringify({ name }) }),
   unarchiveCategory: (name: string) =>
     request<{ archived: string[] }>("/api/panels/unarchive", { method: "POST", body: JSON.stringify({ name }) }),
+};
+
+// ── 企业微信自建应用（微信插件）唯一微信双向通道（2026-12-25 Phase 1） ──
+export interface WecomConfigView {
+  configured: boolean;
+  enabled: boolean;
+  corpId?: string;
+  agentId?: number;
+  allowUser?: string;
+  hasSecret: boolean;
+  hasToken: boolean;
+  hasAesKey: boolean;
+  callbackPath: string;
+  lastInboundTs?: number;
+  lastPushTs?: number;
+  lastPushErr?: string;
+}
+
+export interface WecomSaveInput {
+  corpId: string;
+  agentId: number;
+  secret?: string;
+  token?: string;
+  encodingAesKey?: string;
+  allowUser: string;
+  enabled?: boolean;
+}
+
+export const apiWecom = {
+  getConfig: () => request<WecomConfigView>("/api/wecom/config"),
+  saveConfig: (input: WecomSaveInput) =>
+    request<WecomConfigView>("/api/wecom/config", { method: "PUT", body: JSON.stringify(input) }),
+  deleteConfig: () => request<{ ok: boolean }>("/api/wecom/config", { method: "DELETE" }),
+  testSend: () => request<{ ok: boolean }>("/api/wecom/test", { method: "POST" }),
+  bindAgentState: () => request<{ agentId: string | null }>("/api/wecom/agent"),
+  bindAgent: (agentId: string | null) =>
+    request<{ ok: boolean }>("/api/wecom/agent", { method: "PUT", body: JSON.stringify({ agentId }) }),
+};
+
+// ── P1: 驾驶舱扩展 & 个人洞察 ──────────────────────────────────
+export type AnalyticsRangeLoose = "week" | "month" | "30d" | "90d" | "year";
+
+export interface CockpitBriefLoose {
+  seq: number;
+  ts: number;
+  title: string;
+  text: string;
+  read: boolean;
+}
+export interface CockpitNextTaskLoose {
+  id: string;
+  title: string;
+  dueTs: number;
+}
+export interface CockpitHabitStripLoose {
+  planId: string;
+  title: string;
+  scope: "day" | "week" | "month" | "year";
+  timesPerPeriod: number;
+  currentStreak: number;
+  bestStreak: number;
+  streakUnit: "day" | "week";
+  days: { date: string; done: boolean; count: number; target: number | null; scheduled: boolean }[];
+}
+export interface CockpitExtrasLoose {
+  brief: CockpitBriefLoose | null;
+  nextTask: CockpitNextTaskLoose | null;
+  inbox: {
+    pendingMemories: { id: string; kind: string; content: string; createdTs: number }[];
+    yesterdayMissed: {
+      planId: string;
+      title: string;
+      date: string;
+      scope: string;
+      timesPerPeriod?: number;
+      doneCount?: number;
+    }[];
+    candidateTopics: { key: string; topic: string; hits: number; lastSeenTs: number }[];
+  };
+  habitStrips: CockpitHabitStripLoose[];
+  onThisDay: {
+    daysAgo: 7 | 30 | 90 | 365;
+    date: string;
+    label: string;
+    flows: { category: string; note?: string; value?: number; unit?: string }[];
+    checkins: string[];
+    memoryNote?: string;
+  }[];
+}
+
+export interface AnalyticsSignalPointLoose {
+  date: string;
+  value: number;
+  count: number;
+  ma7: number | null;
+  isOutlier: boolean;
+  topNote?: string;
+}
+export interface AnalyticsCategoryLoose {
+  category: string;
+  metricMode: "cumulative" | "gauge" | "count";
+  unit?: string;
+  mixedUnits: boolean;
+  count: number;
+  total: number;
+  avg: number | null;
+  min: number | null;
+  max: number | null;
+  latest: number | null;
+  lastPeriodTotal: number;
+  lastPeriodAvg: number | null;
+  lastPeriodCount: number;
+  deltaPct: number | null;
+  paceCurve: { label: string; current: number | null; previous: number; ideal: number }[] | null;
+  signalSeries: AnalyticsSignalPointLoose[];
+}
+export interface AnalyticsViewLoose {
+  range: AnalyticsRangeLoose;
+  rangeLabel: string;
+  paceLabel: string;
+  overview: {
+    activeDays: number;
+    totalCheckins: number;
+    totalFlows: number;
+    streakDays: number;
+    bestStreak: number;
+    checkinStreakDays: number;
+    paceCheckinsDeltaPct: number | null;
+    paceFlowsDeltaPct: number | null;
+    calendar90d: { date: string; flows: number; checkins: number; total: number }[];
+    insights: string[];
+  };
+  execution: {
+    completion: { done: number; total: number; rate: number };
+    planStats: {
+      planId: string;
+      title: string;
+      scope: string;
+      timesPerPeriod?: number;
+      doneDays: number;
+      targetDays: number | null;
+      rate: number | null;
+      currentStreak: number;
+      bestStreak: number;
+      streakUnit: "day" | "week";
+    }[];
+    habitMatrix: HabitHistoryRowLoose[];
+    weeklyCheckins12w: { weekStart: string; done: number; flows: number }[];
+    weekdayRhythm: { weekday: number; label: string; flows: number; checkins: number; total: number }[];
+  };
+  metrics: {
+    unitPanels: UnitGroupSummaryLoose[];
+    categories: AnalyticsCategoryLoose[];
+  };
+  rhythm: {
+    punchcard: { weekday: number; slot: number; count: number; flows: number; checkins: number }[];
+    hourBuckets: { morning: number; afternoon: number; evening: number; night: number };
+    keystoneLifts: {
+      planId: string;
+      title: string;
+      withDays: number;
+      withoutDays: number;
+      withAvgOthers: number;
+      withoutAvgOthers: number;
+      liftAbs: number;
+      liftPct: number | null;
+    }[];
+    loadCurve: { bucket: "1–2" | "3–4" | "5–6" | "7+"; days: number; avgCheckins: number; nextDayActiveRate: number }[];
+  };
+}
+
+export const apiCockpit = {
+  get: () => request<CockpitExtrasLoose>(`/api/cockpit?tz=${-new Date().getTimezoneOffset()}`),
+};
+
+export const apiAnalytics = {
+  get: (range: AnalyticsRangeLoose) =>
+    request<AnalyticsViewLoose>(
+      `/api/analytics?range=${encodeURIComponent(range)}&tz=${-new Date().getTimezoneOffset()}`,
+    ),
+};
+
+// ── P2: 活卡片扩展 & 生活志 ──────────────────────────────────
+export interface MetricPayloadLoose {
+  category: string;
+  period: "today" | "week" | "month" | "year";
+  mode?: "sum" | "avg" | "latest" | "count";
+  target?: number;
+  unit?: string;
+}
+export interface HabitGridPayloadLoose {
+  planIds?: string[];
+  days?: number;
+}
+export interface FeedItemLoose {
+  title: string;
+  summary?: string;
+  url?: string;
+  tag?: string;
+  ts?: number;
+}
+export interface FeedPayloadLoose {
+  items: FeedItemLoose[];
+  updatedTs?: number;
+}
+export interface ChecklistItemLoose {
+  id: string;
+  text: string;
+  done: boolean;
+}
+export interface ChecklistPayloadLoose {
+  items: ChecklistItemLoose[];
+}
+export interface MetricComputedLoose {
+  kind: "metric";
+  current: number | null;
+  previous: number | null;
+  count: number;
+  mode: "sum" | "avg" | "latest" | "count";
+  unit?: string;
+  target?: number;
+  paceForecast: number | null;
+  sparkline: { date: string; value: number }[];
+}
+export interface HabitGridComputedLoose {
+  kind: "habit_grid";
+  days: number;
+  rows: {
+    planId: string;
+    title: string;
+    scope: string;
+    timesPerPeriod: number;
+    currentStreak: number;
+    streakUnit: "day" | "week";
+    doneToday: boolean;
+    days: { date: string; done: boolean; count: number; scheduled: boolean }[];
+  }[];
+}
+export interface JournalIndexLoose {
+  activeDates: { date: string; flows: number; checkins: number; messages: number; photos: number }[];
+  weeks: string[];
+  months: string[];
+}
+export interface DayCapsuleLoose {
+  date: string;
+  flows: { seq: number; time: number; category: string; note?: string; value?: number; unit?: string }[];
+  checkins: { seq: number; planId: string; title: string; at: number }[];
+  highlights: { cid: string; convTitle: string; role: string; ts: number; snippet: string }[];
+  photos: { cid: string; ref: string; mediaType: string; url: string; ts: number }[];
+  memories: { id: string; kind: string; content: string; validFrom: number }[];
+  notifications: { seq: number; ts: number; kind: string; text: string }[];
+}
+export interface PeriodEditionLoose {
+  kind: "week" | "month";
+  key: string;
+  periodLabel: string;
+  startDate: string;
+  endDate: string;
+  summary: {
+    activeDays: number;
+    totalDays: number;
+    flows: number;
+    checkins: number;
+    memoriesAdded: number;
+    photos: number;
+  };
+  topCategories: { category: string; count: number; total: number | null; unit?: string }[];
+  habitSummary: { planId: string; title: string; doneDays: number; scope: string }[];
+  notableMoments: { date: string; kind: "milestone" | "brief" | "memory"; text: string }[];
+  newMemories: { id: string; kind: string; content: string; validFrom: number }[];
+  photoRefs: { cid: string; ref: string; mediaType: string; url: string; ts: number }[];
+}
+export interface ArtifactsViewLoose {
+  artifacts: { skillId: string; ref: string; name: string; mediaType: string; size: number; cid: string; ts: number }[];
+  planGuides: { planId: string; title: string; scope: string; details: string; ts: number }[];
+}
+
+export const apiJournal = {
+  index: () => request<JournalIndexLoose>(`/api/journal/index?tz=${-new Date().getTimezoneOffset()}`),
+  day: (date: string) =>
+    request<DayCapsuleLoose>(`/api/journal/day?date=${encodeURIComponent(date)}&tz=${-new Date().getTimezoneOffset()}`),
+  edition: (kind: "week" | "month", key: string) =>
+    request<PeriodEditionLoose>(
+      `/api/journal/edition?kind=${encodeURIComponent(kind)}&key=${encodeURIComponent(key)}&tz=${-new Date().getTimezoneOffset()}`,
+    ),
+  artifacts: () => request<ArtifactsViewLoose>("/api/artifacts"),
+};
+
+// ── P3: 7 天实验 & 跨四域全局搜索 ──────────────────────────────────
+export interface MetricSnapshotLoose {
+  days: number;
+  activeDays: number;
+  value: number;
+  count: number;
+  unit?: string;
+}
+export interface ExperimentViewLoose {
+  id: string;
+  title: string;
+  hypothesis: string;
+  metricType: "checkins" | "habit" | "category";
+  metricRef: string;
+  startDate: string;
+  endDate: string;
+  baseline: MetricSnapshotLoose;
+  current: MetricSnapshotLoose;
+  status: "active" | "concluded" | "abandoned";
+  conclusion?: string;
+  createdTs: number;
+  concludedTs?: number;
+  elapsedDays: number;
+  totalDays: number;
+  deltaAbs: number;
+  deltaPct: number | null;
+}
+export interface GlobalSearchResultLoose {
+  query: string;
+  memories: { id: string; kind: string; content: string; date: string; route: string }[];
+  ledger: { seq: number; kind: "event" | "plan"; title: string; snippet: string; date: string; route: string }[];
+  conversations: { cid: string; title: string; snippet: string; date: string; route: string }[];
+  notifications: { seq: number; snippet: string; date: string; route: string }[];
+}
+
+export const apiExperiments = {
+  list: () => request<ExperimentViewLoose[]>(`/api/experiments?tz=${-new Date().getTimezoneOffset()}`),
+  create: (input: {
+    title: string;
+    hypothesis?: string;
+    metricType: string;
+    metricRef?: string;
+    durationDays?: number;
+  }) =>
+    request<ExperimentViewLoose>(`/api/experiments?tz=${-new Date().getTimezoneOffset()}`, {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+  conclude: (id: string, input: { status: "concluded" | "abandoned"; conclusion?: string }) =>
+    request<{ ok: boolean }>(`/api/experiments/${encodeURIComponent(id)}/conclude`, {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+  remove: (id: string) => request<{ ok: boolean }>(`/api/experiments/${encodeURIComponent(id)}`, { method: "DELETE" }),
+};
+
+export const apiSearch = {
+  query: (q: string) =>
+    request<GlobalSearchResultLoose>(`/api/search?q=${encodeURIComponent(q)}&tz=${-new Date().getTimezoneOffset()}`),
 };
 
 // ── 微信桥（2026-09-27）：iLink 扫码绑定 ──────────────────
