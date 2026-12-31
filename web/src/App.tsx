@@ -24,6 +24,7 @@ import { IM } from "./pages/IM";
 import { BottomTabs, Drawer } from "./components/MobileNav";
 import { RepoLinkBar } from "./components/RepoLink";
 import { GlobalSearch } from "./components/GlobalSearch";
+import { TzOnboarding } from "./components/TzOnboarding";
 import { Insights, type InsightsTab } from "./pages/Insights";
 import { Journal, type JournalTab } from "./pages/Journal";
 import { useI18n, type MsgKey } from "./i18n";
@@ -801,6 +802,8 @@ function Shell({
         onClose={() => setSearchOpen(false)}
         onNavigate={(url) => go((url.replace(/^\//, "").split("?")[0] || "today") as View)}
       />
+      {/* S6 首启时区引导（Rules_Todo_Cron#184）：档案未确认过时区时弹一次确认 */}
+      <TzOnboarding me={me} onMe={onFaceSaved} />
     </div>
   );
 }

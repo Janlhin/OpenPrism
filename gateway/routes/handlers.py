@@ -13,6 +13,7 @@ import uuid
 from dataclasses import dataclass
 from typing import Any, Mapping
 
+from ..auth import AuthError, validate_timezone
 from ..db import GatewayDB
 from ..i18n import render_error
 from ..rtc_client import RtcClient, RtcCommand, RtcContractError
@@ -845,3 +846,69 @@ def get_export_data(ctx: Context) -> tuple[int, dict[str, Any]]:
         "panels": {"categories": categories, "archived": archived},
         "rtc": rtc_view,
     }
+
+
+# ── 时区事实（S6/S7/S8，Rules_Todo_Cron#184）：缝 A 只读缝 B 的 now 权威事实 ──
+def get_tzinfo(ctx: Context) -> tuple[int, dict[str, Any]]:
+    """GET /api/tzinfo → {timezone, tzdbVersion, calibrated, tzConfirmed, utcOffset}。
+
+    - timezone / calibrated 来自缝 B `now` 权威响应（RTC install.py 落盘 + NTP 校准态）；
+    - tzdbVersion 来自缝 B 契约信封（RtcResponse.tzdb_version）；
+    - 缝 B 不可达或旧版响应缺 `clock.calibrated` 时字段为 null —— 只降级不伪造，
+      校准标志的契约推进由 RTC 仓（缝 B）负责，网关侧仅透传预留。
+    """
+    user = ctx.deps.db.get_user_by_uid(ctx.uid)
+    if user is None:
+        raise RouteError(401, "unauthorized", "UNAUTHORIZED")
+    timezone: str | None = user["timezone"] or None
+    calibrated: bool | None = None
+    utc_offset: str | None = None
+    tzdb_version: str | None = None
+    resp = None
+    try:
+        resp = ctx.require_rtc().call_for_uid(ctx.uid, RtcCommand.NOW)
+    except RouteError:
+        resp = None  # 缝 B 不可达：退回档案侧事实，字段留空标注
+    except RtcContractError as exc:
+        if exc.code == "RTC_UNREACHABLE":
+            resp = None  # 缝 B 不可达：降级答档案侧事实，不 502 打死引导弹层
+        else:
+            raise RouteError(502, render_error(exc.code, locale=ctx.deps.locale), exc.code) from exc
+    if resp is not None:
+        tzdb_version = resp.tzdb_version
+        tz_info = resp.params.get("timezone")
+        if isinstance(tz_info, dict) and tz_info.get("name"):
+            timezone = str(tz_info["name"])
+            if tz_info.get("utcOffset"):
+                utc_offset = str(tz_info["utcOffset"])
+        clock = resp.params.get("clock")
+        if isinstance(clock, dict) and isinstance(clock.get("calibrated"), bool):
+            calibrated = clock["calibrated"]
+    return 200, {
+        "timezone": timezone,
+        "tzdbVersion": tzdb_version,
+        "calibrated": calibrated,
+        "tzConfirmed": bool(user["tz_confirmed"]),
+        "utcOffset": utc_offset,
+    }
+
+
+def post_tz_confirm(ctx: Context) -> tuple[int, dict[str, Any]]:
+    """POST /api/tzinfo/confirm：用户在引导弹层里确认（或修改后确认）时区。
+
+    body 可选 timezone：给了就校验并写入档案（IANA 名，拒绝偏移写法）；然后置 tz_confirmed=1。
+    """
+    patch: dict[str, Any] = {"tz_confirmed": 1}
+    raw_tz = ctx.body.get("timezone")
+    if raw_tz is not None:
+        try:
+            patch["timezone"] = validate_timezone(_require_str(ctx.body, "timezone", max_len=128))
+        except AuthError as exc:
+            raise RouteError(exc.status, exc.message, exc.code) from exc
+    row = ctx.deps.db.update_user_profile(ctx.uid, patch)
+    if row is None:
+        raise RouteError(401, "unauthorized", "UNAUTHORIZED")
+    return _ok(
+        timezone=row["timezone"],
+        tzConfirmed=bool(row["tz_confirmed"]),
+    )
