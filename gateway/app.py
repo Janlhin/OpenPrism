@@ -8,6 +8,8 @@ from __future__ import annotations
 import json
 import mimetypes
 import os
+import select
+import socket
 import sys
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -21,6 +23,9 @@ from .conversation.llm import LLMClient, LLMConfig
 from .conversation.memory import MemoryStore
 from .im.persist import BoundedSeenKeyStore, DbReceiptLedger, PersistentBindingStore
 from .im.registry import ImRegistry
+from .routes import crypto as route_crypto, dispatch
+from .routes import skills as route_skills
+from .routes.handlers import RouteError
 from .routes import Download, crypto as route_crypto, dispatch
 from .routes.store import RouteStore
 from .config import GatewayConfig
@@ -39,6 +44,10 @@ class ApiError(Exception):
         self.status = status
         self.message = message
         self.code = code
+
+
+class SseCompleted(Exception):
+    """SSE 流已直接写完响应；_dispatch 捕获后不再补发 JSON。"""
 
 
 class GatewayApp:
@@ -60,6 +69,8 @@ class GatewayApp:
         self.im = ImRegistry(ledger=DbReceiptLedger(self.db), bindings=PersistentBindingStore(self.db))
         self.log_dir = config.data_dir / "conversations"
         self.log_dir.mkdir(parents=True, exist_ok=True)
+        # 安装停滞自愈：进程重启后把卡在 installing 的技能标记失败
+        route_skills.cleanup_stale_installs(self.db)
         # 仅在 OP_IM_CHANNELS 显式配置时登记通道适配器，避免默认发起外呼
         for name in str(os.environ.get("OP_IM_CHANNELS") or "").split(","):
             name = name.strip().lower()
@@ -353,6 +364,14 @@ class GatewayHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(raw)
 
+    def _read_raw_bounded(self, limit: int) -> bytes:
+        length = int(self.headers.get("Content-Length") or 0)
+        if length > limit:
+            raise ApiError(413, "请求体过大", "BODY_TOO_LARGE")
+        return self.rfile.read(length) if length > 0 else b""
+
+    def _read_raw(self) -> bytes:
+        return self._read_raw_bounded(BODY_LIMIT)
     def _send_download(self, download: Download) -> None:
         raw = download.text.encode("utf-8")
         self.send_response(download.status)
@@ -401,7 +420,11 @@ class GatewayHandler(BaseHTTPRequestHandler):
                 self._send_download(result)
                 return
             if isinstance(result, tuple):
-                status, body, cookie = result
+                if len(result) == 3:
+                    status, body, cookie = result
+                else:  # 预分发处理器可直接返回 (status, body)
+                    status, body = result
+                    cookie = None
             else:
                 status, body, cookie = 200, result, None
             self._send_json(status, body, cookie)
@@ -409,6 +432,10 @@ class GatewayHandler(BaseHTTPRequestHandler):
             self._send_json(exc.status, {"error": exc.message, "code": exc.code})
         except ApiError as exc:
             self._send_json(exc.status, {"error": exc.message, "code": exc.code})
+        except RouteError as exc:  # 预分发端点（install-zip 等）直接抛 RouteError：归一状态码
+            self._send_json(exc.status, {"error": exc.message, "code": exc.code})
+        except SseCompleted:
+            pass  # SSE 已写完并关闭
         except Exception as exc:  # noqa: BLE001 - 兜底不泄漏栈
             sys.stderr.write(f"[gateway] unhandled error: {exc!r}\n")
             self._send_json(500, {"error": "internal server error", "code": "INTERNAL_ERROR"})
@@ -525,6 +552,16 @@ class GatewayHandler(BaseHTTPRequestHandler):
                 "steps": result.steps,
             }
 
+        # 技能 ZIP 上传（multipart 原始字节）与安装进度 SSE：不走 JSON dispatch，预分发
+        if method == "POST" and path == "/api/skills/install-zip":
+            raw = self._read_raw_bounded(route_skills.MAX_ZIP_BYTES + (1 << 20))
+            ctx_like = self._skills_ctx(uid)
+            return route_skills.install_zip_upload(uid, raw, self.headers.get("Content-Type", ""), ctx_like)
+        if method == "GET" and path.startswith("/api/skills/") and path.endswith("/install-events"):
+            sid = path[len("/api/skills/"):-len("/install-events")]
+            return self._stream_skill_events(uid, sid)
+
+        # 扩展路由（缝 A）：命中返回 (status, body)，未命中返回 None
         # 扩展路由（缝 A）：命中返回 (status, body) 或 Download，未命中返回 None
         ext = dispatch(method, path, query, self._read_json(), uid, {"db": app.db, "rtc": app.rtc, "config": app.config})
         if ext is not None:
@@ -534,6 +571,52 @@ class GatewayHandler(BaseHTTPRequestHandler):
             return status, body, None
 
         raise ApiError(404, "not found", "NOT_FOUND")
+
+    def _skills_ctx(self, uid: str) -> Any:
+        """为 ZIP 上传构造 skills 模块可用的 Context（复用 dispatch 的依赖装配）。"""
+        from gateway.routes import handlers as H
+
+        app = self.gateway
+        resolved = H.Deps.resolve({"db": app.db, "rtc": app.rtc, "config": app.config})
+        store = RouteStore(app.db)
+        return H.Context(
+            uid=uid, method="POST", path="/api/skills/install-zip",
+            params={}, query={}, body={}, deps=resolved, store=store,
+        )
+
+    def _stream_skill_events(self, uid: str, sid: str) -> None:
+        """SSE 安装进度：断连立即终止推送并注销订阅者（#205），带心跳。"""
+        app = self.gateway
+        conn = self.connection
+
+        def client_alive() -> bool:
+            try:
+                readable, _, _ = select.select([conn], [], [], 0)
+                if not readable:
+                    return True
+                return conn.recv(1, socket.MSG_PEEK) != b""
+            except OSError:
+                return False
+
+        gen = route_skills.progress_stream(uid, sid, app.db, client_alive=client_alive)
+        if gen is None:
+            raise ApiError(404, "技能不存在", "NOT_FOUND")
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        try:
+            for chunk in gen:
+                self.wfile.write(chunk.encode("utf-8"))
+                self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            pass  # 客户端断连：生成器 finally 会注销订阅者
+        finally:
+            close = getattr(gen, "close", None)
+            if close is not None:
+                close()
+        raise SseCompleted()
 
     def _serve_static(self, method: str, path: str) -> None:
         static = self.gateway.config.static_dir

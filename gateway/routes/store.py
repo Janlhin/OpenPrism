@@ -178,6 +178,75 @@ CREATE INDEX IF NOT EXISTS idx_ledger_uid_ts ON ledger(uid, ts);
 CREATE INDEX IF NOT EXISTS idx_memory_uid_created ON memory_items(uid, created_ts);
 CREATE INDEX IF NOT EXISTS idx_conversations_uid_created ON conversations(uid, created_ts);
 CREATE INDEX IF NOT EXISTS idx_gw_notifications_uid_created ON gw_notifications(uid, created_ts);
+
+-- 缝 A 回填（技能/MCP/设备同步）：仅网关写入的域表，全部带 uid 归属
+CREATE TABLE IF NOT EXISTS gw_skills (
+    id TEXT PRIMARY KEY,
+    uid TEXT NOT NULL,
+    name TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    when_to_use TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'ready',
+    version TEXT,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    image_tag TEXT,
+    install_mode TEXT NOT NULL DEFAULT 'local',
+    install_error TEXT,
+    body TEXT NOT NULL DEFAULT '',
+    created_ts INTEGER NOT NULL,
+    updated_ts INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_gw_skills_uid ON gw_skills(uid);
+
+CREATE TABLE IF NOT EXISTS gw_mcps (
+    id TEXT PRIMARY KEY,
+    uid TEXT NOT NULL,
+    name TEXT NOT NULL,
+    url TEXT NOT NULL,
+    created_ts INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_gw_mcps_uid ON gw_mcps(uid);
+
+CREATE TABLE IF NOT EXISTS gw_sync_settings (
+    uid TEXT PRIMARY KEY,
+    repo_dir TEXT NOT NULL DEFAULT '',
+    branch TEXT NOT NULL DEFAULT 'main',
+    author_name TEXT NOT NULL DEFAULT '',
+    author_email TEXT NOT NULL DEFAULT '',
+    enabled INTEGER NOT NULL DEFAULT 0,
+    last_sync_ts INTEGER,
+    updated_ts INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS gw_sync_remotes (
+    id TEXT PRIMARY KEY,
+    uid TEXT NOT NULL,
+    name TEXT NOT NULL,
+    url TEXT NOT NULL DEFAULT '',
+    branch TEXT NOT NULL DEFAULT '',
+    auth_user TEXT NOT NULL DEFAULT '',
+    token_enc TEXT NOT NULL DEFAULT '',
+    enabled INTEGER NOT NULL DEFAULT 1,
+    platform TEXT NOT NULL DEFAULT 'github',
+    repo_type TEXT NOT NULL DEFAULT '',
+    last_ok INTEGER,
+    last_ts INTEGER,
+    last_error TEXT,
+    created_ts INTEGER NOT NULL,
+    updated_ts INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_gw_sync_remotes_uid ON gw_sync_remotes(uid);
+
+CREATE TABLE IF NOT EXISTS gw_sync_plans (
+    uid TEXT NOT NULL,
+    plan_id TEXT NOT NULL,
+    title TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'todo',
+    payload_json TEXT NOT NULL DEFAULT '{}',
+    updated_ts INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (uid, plan_id)
+);
+
 """
 
 _RUNNING_UNIQUE_INDEX = (
