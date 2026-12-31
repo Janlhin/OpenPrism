@@ -275,6 +275,10 @@ def start_stack(
         **base_env,
         "RTC_HTTP_HOST": "127.0.0.1",
         "RTC_HTTP_PORT": str(rtc_port),
+        # RTC 侧 fail-closed 校验（Rules_Todo_Cron #387 起）：/rpc 要求 RTC_HTTP_ROOT，
+        # 且所有 workspace（<dataDir>/rtc/<uid>）必须严格位于 ROOT 之内且 ≠ ROOT，
+        # 故 ROOT 取 dataDir（即 root），不能取 rtc 目录本身。
+        "RTC_HTTP_ROOT": str(root),
         "PYTHONPATH": _prepend_path(env.get("PYTHONPATH"), str(script.parent)),
         **(dict(rtc_extra_env) if rtc_extra_env else {}),
     }
