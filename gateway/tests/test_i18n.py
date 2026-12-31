@@ -30,6 +30,14 @@ class I18nTest(unittest.TestCase):
         self.assertNotIn("Sentence written by RTC", text)
         self.assertEqual(text, "Reminder operation failed; please try again later")
 
+    def test_seam_b_error_codes_and_neutral_ok(self) -> None:
+        self.assertEqual(i18n.render_error("E_CONFLICT", "raw prose"), "提醒窗口与现有安排冲突，请调整时间")
+        self.assertIn("参数不合法", i18n.render_error("E_VALIDATION", "raw prose"))
+        self.assertIn("未找到对应的提醒", i18n.render_error("E_NO_MATCH", "raw prose"))
+        self.assertIn("状态已变更", i18n.render_error("E_PARTIAL_APPLY", "raw prose"))
+        self.assertEqual(i18n.render("PLAN_OK"), "已完成")
+        self.assertEqual(i18n.render("DUE_OK", locale="en"), "Done")
+
 
 if __name__ == "__main__":
     unittest.main()

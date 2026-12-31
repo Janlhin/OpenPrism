@@ -70,6 +70,9 @@ class ControlledToolsTest(unittest.TestCase):
             self.assertTrue(win["ok"])
             self.assertEqual(mock.last_body["command"], "add-window")
             self.assertTrue(win["idempotencyKey"])
+            # add-window 必须带核要求的 UUIDv4@rtc-kit 身份
+            self.assertRegex(mock.last_body["params"]["window"]["id"],
+                             r"^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}@rtc-kit$")
 
             ack = tools.call("rtc_ack", {"windowId": "w1"}, uid="u1")
             self.assertTrue(ack["ok"])

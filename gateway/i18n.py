@@ -172,9 +172,21 @@ _CATALOG: dict[str, dict[str, str]] = {
         "zh": "提醒操作失败，请稍后重试",
         "en": "Reminder operation failed; please try again later",
     },
+    "OK": {
+        "zh": "已完成",
+        "en": "Done",
+    },
 }
 
 _CODE_ALIASES: dict[str, str] = {
+    # 缝 B（code/rtc_http.py）稳定错误码别名
+    "E_CONFLICT": "WINDOW_CONFLICT",
+    "E_VALIDATION": "INVALID_ARGUMENT",
+    "E_NO_MATCH": "NOT_FOUND",
+    "E_PARTIAL_APPLY": "REV_CONFLICT",
+    "E_BAD_REQUEST": "INVALID_ARGUMENT",
+    "E_NOT_FOUND": "NOT_FOUND",
+    "E_INTERNAL": "RTC_ERROR",
     "ACK": "ACKED",
     "CANCEL": "CANCELLED",
     "POSTPONE": "POSTPONED",
@@ -193,7 +205,10 @@ _PLACEHOLDER_RE = re.compile(r"\{([a-zA-Z0-9_]+)\}")
 
 def normalize_code(code: str) -> str:
     raw = re.sub(r"[^A-Za-z0-9]+", "_", str(code or "")).strip("_").upper()
-    return _CODE_ALIASES.get(raw, raw) or "RTC_ERROR"
+    mapped = _CODE_ALIASES.get(raw, raw) or "RTC_ERROR"
+    if mapped not in _CATALOG and mapped.endswith("_OK"):
+        return "OK"
+    return mapped
 
 
 def _param_text(params: Mapping[str, Any], key: str) -> str:
