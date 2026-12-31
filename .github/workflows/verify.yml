@@ -27,8 +27,12 @@ jobs:
         uses: actions/checkout@v4
 
       # 黄金样本单一真相源在 Rules_Todo_Cron 仓（#220）；只读浅克隆供时间核测试逐字节比对。
+      # ⚠️ RTC 版本 pin 到固定 commit sha（INC-2027-01-01：浮动 main 漂移曾打爆所有 PR CI）。
+      # 升级 RTC 版本必须在此显式修改 sha 并走 PR 评审，禁止改回浮动分支引用。
       - name: Checkout Rules_Todo_Cron (golden fixtures, read-only)
-        run: git clone --depth 1 https://github.com/Janlhin/Rules_Todo_Cron.git ../Rules_Todo_Cron
+        run: |
+          git clone --filter=blob:none https://github.com/Janlhin/Rules_Todo_Cron.git ../Rules_Todo_Cron
+          git -C ../Rules_Todo_Cron checkout --quiet --detach 47e66336dda18d4ce301b7ac812570973fa25efe
 
       - name: Setup pnpm
         uses: pnpm/action-setup@v4
