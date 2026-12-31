@@ -3,25 +3,17 @@
   "version": "0.2.0",
   "private": true,
   "type": "module",
-  "bin": {
-    "openprism": "scripts/openprism.mjs"
-  },
   "packageManager": "pnpm@12.26.0",
-  "description": "OpenPrism harness：完整复刻 dsh harness 能力的纯 TypeScript 库（机制照抄，架构不抄）",
+  "description": "OpenPrism 前端壳（后端已迁至 Python 网关 + RTC 核，见 docs/design/2026-12-31-op-rtc-fusion.md）",
   "scripts": {
     "format:check": "prettier --check **/*.{ts,tsx,json,yml,yaml,mjs}",
     "lint": "eslint . --max-warnings=0",
     "stylelint": "stylelint web/src/**/*.{scss,css}",
-    "typecheck": "tsc --noEmit",
     "typecheck:web": "pnpm --dir web run typecheck",
-    "test": "vitest run",
     "build:web": "pnpm --dir web build",
     "verify": "pwsh -NoLogo -NoProfile -File scripts/verify.ps1",
     "prepare": "husky",
-    "dev:server": "tsx watch src/app/main.ts",
     "dev:web": "pnpm --dir web dev",
-    "start": "tsx src/app/main.ts",
-    "openprism": "tsx src/app/cli.ts",
     "desktop:dev": "cargo tauri dev",
     "desktop:build": "cargo tauri build",
     "desktop:check": "cargo check --manifest-path src-tauri/Cargo.toml"
