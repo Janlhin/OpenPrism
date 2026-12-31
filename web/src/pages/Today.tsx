@@ -3,7 +3,6 @@ import {
   api,
   api2,
   api3,
-  apiCockpit,
   apiExperiments,
   apiW,
   type ChecklistPayloadLoose,
@@ -50,6 +49,117 @@ const TOP_KIND_LABEL: Record<TopItemLoose["kind"], string> = {
 function localYmd(ts: number): string {
   const d = new Date(ts);
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+/** 网关错误体 {error, code} → 可读提示（不泄漏栈/原始 JSON） */
+function gwError(e: unknown): string {
+  return String((e as Error).message ?? e);
+}
+
+interface GwNotification {
+  seq: number;
+  kind: string;
+  code?: string;
+  params?: Record<string, unknown>;
+  read: boolean;
+  createdTs: number;
+}
+interface GwMemoryItem {
+  id: string;
+  kind: string;
+  status: string;
+  topic: string;
+  content: string;
+  importance: number;
+  createdTs: number;
+}
+
+/** 本地 fetch：仅用于 api.ts 未封装的网关端点（不修改 api.ts） */
+async function gwFetch<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(path, {
+    ...init,
+    headers: { "Content-Type": "application/json", ...(init?.headers ?? {}) },
+  });
+  if (!res.ok) {
+    let message = `请求失败（HTTP ${res.status}）`;
+    try {
+      const body = (await res.json()) as { error?: string; code?: string };
+      message = body.error || (body.code ? `${body.code}（HTTP ${res.status}）` : message);
+    } catch {
+      /* 保持状态码文案 */
+    }
+    throw new Error(message);
+  }
+  return (await res.json()) as T;
+}
+
+function notificationText(n: GwNotification): string {
+  const p = n.params;
+  for (const key of ["text", "message", "content", "summary"]) {
+    const v = p?.[key];
+    if (typeof v === "string" && v.trim() !== "") return v;
+  }
+  return n.kind;
+}
+
+/** 对齐网关 /api/today 响应：补齐旧前端依赖的确定性状态与派生字段 */
+function normalizeToday(data: TodayView): TodayView {
+  const date = data.date || localYmd(Date.now());
+  const plans: TodayPlanView[] = (data.plans ?? []).map((p) => {
+    const doneAt = p.doneAt ?? (typeof p.checkinTs === "number" ? p.checkinTs : undefined);
+    const state =
+      p.state ??
+      (p.done ? "done" : p.due !== undefined && p.due < date ? "overdue" : p.due === date ? "dueToday" : "todo");
+    return {
+      ...p,
+      state,
+      doneAt,
+      doneToday: p.doneToday ?? (p.done && doneAt !== undefined && localYmd(doneAt) === date),
+      hasDetails: p.hasDetails ?? (typeof p.details === "string" && p.details.trim() !== ""),
+    };
+  });
+  // 网关 top3 恒为空：按逾期 > 今日截止 > 未完成的确定性规则折叠出今日必做
+  const top3: TopItemLoose[] =
+    Array.isArray(data.top3) && data.top3.length > 0
+      ? data.top3
+      : plans
+          .filter((p) => !p.done)
+          .sort((a, b) => {
+            const rank = (p: TodayPlanView) => (p.state === "overdue" ? 0 : p.state === "dueToday" ? 1 : 2);
+            return rank(a) - rank(b) || (a.due ?? "").localeCompare(b.due ?? "") || a.planId.localeCompare(b.planId);
+          })
+          .slice(0, 3)
+          .map((p) => ({
+            kind: p.state === "overdue" ? "overdue" : p.state === "dueToday" ? "dueToday" : "today",
+            title: p.title,
+            planId: p.planId,
+            ...(p.due !== undefined ? { due: p.due } : {}),
+            ...(p.timesPerPeriod !== undefined ? { progress: `${p.periodCount ?? 0}/${p.timesPerPeriod}` } : {}),
+            ...(p.hasDetails ? { hasDetails: true } : {}),
+          }));
+  return {
+    ...data,
+    date,
+    plans,
+    top3,
+    flows: data.flows ?? [],
+    totalByCategory: data.totalByCategory ?? [],
+    streakDays: data.streakDays ?? 0,
+  };
+}
+
+/** 网关 /api/widgets 对 metric/habit_grid 回传的是 RTC 锚点参数，非前端计算视图：缺字段则安全置空 */
+function normalizeWidgets(list: WidgetLoose[]): WidgetLoose[] {
+  return (list ?? []).map((w) => {
+    const comp = w.computed as { kind?: string; sparkline?: unknown; rows?: unknown } | undefined;
+    if (w.kind === "metric" && (comp?.kind !== "metric" || !Array.isArray(comp.sparkline))) {
+      return { ...w, computed: undefined };
+    }
+    if (w.kind === "habit_grid" && (comp?.kind !== "habit_grid" || !Array.isArray(comp.rows))) {
+      return { ...w, computed: undefined };
+    }
+    return w;
+  });
 }
 
 /** 计划行（2026-09-29 提取为组件以承载行内交互）：打卡/撤销 + 编辑（标题/due，planId 稳定）+ 周期补卡（date ≤ 今天） */
@@ -360,7 +470,7 @@ function PlanRow({
         >
           编辑
         </button>
-        {(state === "overdue" || (state === "upcoming" && plan.scope === "deadline")) && (
+        {plan.seq !== undefined && (state === "overdue" || (state === "upcoming" && plan.scope === "deadline")) && (
           <button
             className="shrink-0 rounded px-1.5 py-0.5 text-[10px] text-ink3 transition hover:bg-warm/10 hover:text-warm"
             title="这事不做了：作废该计划（留痕可审计）——未来的独立待办/孤儿打卡点也可在此取消"
@@ -930,6 +1040,7 @@ export function Today({ onOpenExperiments }: { onOpenExperiments?: () => void } 
   const [pendingTop, setPendingTop] = useState<string | null>(null); // Top3 打卡在途的 planId（防二击重复落账）
   const [widgets, setWidgets] = useState<WidgetLoose[]>([]);
   const [widgetsError, setWidgetsError] = useState(false);
+  const [widgetsErrorMsg, setWidgetsErrorMsg] = useState<string | null>(null);
   const [addWidgetOpen, setAddWidgetOpen] = useState(false);
   const [wKind, setWKind] = useState<WidgetLoose["kind"]>("note");
   const [wTitle, setWTitle] = useState("");
@@ -946,6 +1057,7 @@ export function Today({ onOpenExperiments }: { onOpenExperiments?: () => void } 
   const cockpitReqRef = useRef(0);
   const [cockpit, setCockpit] = useState<CockpitExtrasLoose | null>(null);
   const [cockpitError, setCockpitError] = useState(false);
+  const [cockpitErrorMsg, setCockpitErrorMsg] = useState<string | null>(null);
   const [activeExp, setActiveExp] = useState<ExperimentViewLoose | null>(null);
   const [briefExpanded, setBriefExpanded] = useState(false);
   const [dismissedMissed, setDismissedMissed] = useState<string[]>(() => {
@@ -965,30 +1077,66 @@ export function Today({ onOpenExperiments }: { onOpenExperiments?: () => void } 
     const reqId = ++todayReqRef.current;
     lastRefreshRef.current = Date.now();
     try {
-      const next = await api.today();
-      if (reqId === todayReqRef.current) setView(next);
+      const next = normalizeToday(await api.today());
+      if (reqId === todayReqRef.current) {
+        setView(next);
+        setError(null);
+      }
     } catch (e) {
-      if (reqId === todayReqRef.current) setError(String((e as Error).message));
+      if (reqId === todayReqRef.current) setError(gwError(e));
     }
   }, []);
 
+  // 网关无 /api/cockpit：以已实现的 /api/notifications + /api/memory/items 投影出简报与待整理箱
   const reloadCockpit = useCallback(async () => {
     const reqId = ++cockpitReqRef.current;
     try {
-      const data = await apiCockpit.get();
+      const [notifs, pending] = await Promise.all([
+        gwFetch<GwNotification[]>("/api/notifications"),
+        gwFetch<{ items: GwMemoryItem[] }>("/api/memory/items?status=pending&limit=20"),
+      ]);
+      if (reqId !== cockpitReqRef.current) return;
+      const unread = (notifs ?? []).find((n) => !n.read) ?? null;
+      setCockpit({
+        brief: unread
+          ? {
+              seq: unread.seq,
+              ts: unread.createdTs,
+              title: unread.code || unread.kind,
+              text: notificationText(unread),
+              read: unread.read,
+            }
+          : null,
+        nextTask: null,
+        inbox: {
+          pendingMemories: (pending?.items ?? []).map((m) => ({
+            id: m.id,
+            kind: m.kind,
+            content: m.content,
+            createdTs: m.createdTs,
+          })),
+          yesterdayMissed: [],
+          candidateTopics: [],
+        },
+        habitStrips: [],
+        onThisDay: [],
+      });
+      setCockpitError(false);
+      setCockpitErrorMsg(null);
+    } catch (e) {
       if (reqId === cockpitReqRef.current) {
-        setCockpit(data);
-        setCockpitError(false);
+        setCockpitError(true);
+        setCockpitErrorMsg(gwError(e));
       }
-    } catch {
-      if (reqId === cockpitReqRef.current) setCockpitError(true);
     }
     void apiExperiments
       .list()
       .then((list) => {
         if (reqId === cockpitReqRef.current) setActiveExp(list.find((e) => e.status === "active") ?? null);
       })
-      .catch(() => undefined);
+      .catch(() => {
+        if (reqId === cockpitReqRef.current) setActiveExp(null);
+      });
   }, []);
 
   const reloadWidgets = useCallback(() => {
@@ -996,10 +1144,14 @@ export function Today({ onOpenExperiments }: { onOpenExperiments?: () => void } 
     void apiW
       .listWidgets()
       .then((list) => {
-        setWidgets(list);
+        setWidgets(normalizeWidgets(list));
         setWidgetsError(false);
+        setWidgetsErrorMsg(null);
       })
-      .catch(() => setWidgetsError(true));
+      .catch((e) => {
+        setWidgetsError(true);
+        setWidgetsErrorMsg(gwError(e));
+      });
   }, []);
 
   const refreshAll = useCallback(async () => {
@@ -1436,7 +1588,7 @@ export function Today({ onOpenExperiments }: { onOpenExperiments?: () => void } 
       {/* 今日简报 / 下一提醒 */}
       {cockpitError && (
         <div className="mb-4 flex items-center justify-between rounded-xl border border-line bg-surface px-4 py-2.5 text-xs text-ink3">
-          <span>驾驶舱摘要加载失败</span>
+          <span>驾驶舱摘要加载失败{cockpitErrorMsg ? `：${cockpitErrorMsg}` : ""}</span>
           <button type="button" className="text-accent hover:underline" onClick={() => void reloadCockpit()}>
             重试
           </button>
@@ -1758,7 +1910,7 @@ export function Today({ onOpenExperiments }: { onOpenExperiments?: () => void } 
         )}
         {widgetsError ? (
           <div className="rounded-xl border border-line bg-surface px-4 py-3 text-sm text-ink3">
-            卡片加载失败，稍后重试
+            卡片加载失败，稍后重试{widgetsErrorMsg ? `：${widgetsErrorMsg}` : ""}
           </div>
         ) : widgets.length > 0 ? (
           <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
