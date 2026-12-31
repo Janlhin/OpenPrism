@@ -63,9 +63,11 @@ export function TzOnboarding({ me, onMe }: { me: MeLoose; onMe: (m: MeLoose) => 
   const restoreFocusRef = useRef<HTMLElement | null>(null);
 
   // 首启判定（S6）：档案未确认过 + 本机没引导过 → 弹一次；探测时区异步取缝 A
-  // 只在挂载时判定一次（me 引用变化不重弹），故不把 me 声明为依赖
+  // 只有服务端档案明确 tzConfirmed=false 才引导：undefined（登录竞态下 App 先以 stub
+  // setMe({ username, face }) 起壳、档案尚未从 /api/auth/me 回填）时不判定，避免误弹；
+  // 依赖 [me.tzConfirmed]，stub → false/true 的转变会触发重判
   useEffect(() => {
-    if (me.tzConfirmed === true) return;
+    if (me.tzConfirmed !== false) return;
     if (localStorage.getItem(LS_KEY)) return;
     setOpen(true);
     api
@@ -77,8 +79,7 @@ export function TzOnboarding({ me, onMe }: { me: MeLoose; onMe: (m: MeLoose) => 
       .catch(() => {
         setChoice(Intl.DateTimeFormat().resolvedOptions().timeZone ?? "Asia/Shanghai");
       });
-    // eslint 挂载即判定：me 首次加载即够判据，后续变化不需要重新弹出
-  }, []);
+  }, [me.tzConfirmed]);
 
   // a11y 焦点管理：开→困在弹层内；Esc 关；关→焦点归还触发元素
   useEffect(() => {
