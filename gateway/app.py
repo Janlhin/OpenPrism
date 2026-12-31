@@ -15,6 +15,7 @@ from typing import Any, Mapping
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from . import auth, i18n
+from .routes import dispatch
 from .config import GatewayConfig
 from .db import GatewayDB, now_ms
 from .rtc_client import RtcClient, RtcCommand, RtcContractError
@@ -411,6 +412,12 @@ class GatewayHandler(BaseHTTPRequestHandler):
             body = self._read_json()
             title = str(body.get("title") or "").strip()
             return app.db.insert_conversation(uid, uuid.uuid4().hex, title)
+
+        # 扩展路由（缝 A）：命中返回 (status, body)，未命中返回 None
+        ext = dispatch(method, path, query, self._read_json(), uid, {"db": app.db, "rtc": app.rtc, "config": app.config})
+        if ext is not None:
+            status, body = ext
+            return status, body, None
 
         raise ApiError(404, "not found", "NOT_FOUND")
 
