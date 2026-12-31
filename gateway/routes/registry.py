@@ -8,7 +8,8 @@ app.py 一行接入（在登录门取得 uid 之后）：
     if result is not None:
         return result
 
-未命中返回 None；命中则统一返回 (status, body)，异常已归一，不要求 app.py 追加 except 分支。
+未命中返回 None；命中则返回 (status, body) 或 Download（附件下载），异常已归一，
+不要求 app.py 追加 except 分支；Download 由 app.py 的 _send_download 以非 JSON 形态发送。
 """
 
 from __future__ import annotations
@@ -104,6 +105,8 @@ ROUTES: tuple[Route, ...] = (
 
     # export（仅本人数据）
     _route("GET", r"/api/export/data\.json", H.get_export_data, "export.dataJson"),
+    _route("GET", r"/api/export/data\.md", H.get_export_data_md, "export.dataMd"),
+    _route("GET", r"/api/memory/export", H.get_memory_export, "memory.export"),
 
     # tz 时区事实与确认（S6/S7/S8，Rules_Todo_Cron#184）
     _route("GET", r"/api/tzinfo", H.get_tzinfo, "tz.info"),
@@ -134,8 +137,8 @@ def dispatch(
     body: Mapping[str, Any] | None,
     uid: str | None,
     deps: Any,
-) -> tuple[int, dict[str, Any]] | None:
-    """命中扩展路由时统一返回 (status, body)；未命中返回 None。"""
+) -> tuple[int, dict[str, Any]] | H.Download | None:
+    """命中扩展路由时统一返回 (status, body) 或 Download（附件下载）；未命中返回 None。"""
     matched = match_route(method, path)
     if matched is None:
         return None
