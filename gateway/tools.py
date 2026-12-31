@@ -201,6 +201,11 @@ def _command_for(name: str, args: Mapping[str, Any]) -> tuple[str, dict[str, Any
         params = dict(args)
         window = params.pop("window", None)
         if window is not None:
+            # add-window 需要核的 UUIDv4@rtc-kit 身份；网关侧未指定时确定性生成，
+            # 保证同一幂等键重放仍命中缝 B 幂等缓存。
+            if isinstance(window, dict) and not window.get("id"):
+                window = dict(window)
+                window["id"] = f"{uuid.uuid4()}@rtc-kit"
             params["window"] = window
             return RtcCommand.ADD_WINDOW, params
         return RtcCommand.CREATE, params
