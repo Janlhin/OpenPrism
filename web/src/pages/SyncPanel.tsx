@@ -459,8 +459,7 @@ export function SyncPanel() {
     <section className="mt-6 space-y-4">
       {unready !== null && (
         <div className="rounded-xl border border-warm bg-surface p-4 text-sm text-warm">
-          {t("im.qq.gatewayDown")} · 网关暂不可达或服务异常：{unready}。
-          同步设置、远端管理与推送/拉取已禁用。
+          {t("im.qq.gatewayDown")} · 网关暂不可达或服务异常：{unready}。 同步设置、远端管理与推送/拉取已禁用。
         </div>
       )}
       <fieldset disabled={unready !== null} className="min-w-0 space-y-4">
