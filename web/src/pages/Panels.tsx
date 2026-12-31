@@ -153,9 +153,10 @@ export function Panels() {
     setLoading(true);
     setLoadError(null);
     try {
-      const today = localYmd(Date.now());
+      // S4/S5 客户端零换算：today 由网关响应给出（RTC 权威日期），不再读本地时钟
       if (target === "全部") {
         const raw = await api4.overview(targetPeriod);
+        const today = typeof raw.today === "string" ? raw.today : "";
         const flows = normalizeFlows(raw.flows);
         const periodFlows = flows.filter((f) => inPeriod(f.time, targetPeriod, today));
         const last = raw.lastPeriod as { count?: number } | undefined;
@@ -175,6 +176,7 @@ export function Panels() {
         return { kind: "all" as const, data: next };
       }
       const raw = await api4.categoryPanel(target, targetPeriod);
+      const today = typeof raw.today === "string" ? raw.today : "";
       const flows = normalizeFlows(raw.flows);
       const periodFlows = flows.filter((f) => inPeriod(f.time, targetPeriod, today));
       const values = periodFlows.filter((f) => f.value !== undefined).map((f) => f.value!);

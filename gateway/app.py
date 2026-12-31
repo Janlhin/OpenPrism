@@ -157,6 +157,10 @@ class GatewayApp:
         flows.reverse()
         return {
             "date": date,
+            # S4/S5 客户端零换算（RTC#184 / 本仓 #250）：前端 today 只认这里的 date/today，
+            # tzOffsetMinutes 回显服务端校验后的用户时区（客户端只上报、不换算）。
+            "today": date,
+            "tzOffsetMinutes": tz,
             "flows": flows,
             "plans": plans,
             "totalByCategory": list(totals.values()),

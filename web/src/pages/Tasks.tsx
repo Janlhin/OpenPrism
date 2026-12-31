@@ -10,6 +10,7 @@ import {
   type TaskRunLoose,
   type TaskTriggerLoose,
 } from "../api";
+import { browserTzOffsetMinutes } from "../days";
 import { Toggle } from "../ui";
 
 const WEEKDAY = ["", "一", "二", "三", "四", "五", "六", "日"];
@@ -63,7 +64,8 @@ const SECONDS = MINUTES; // 秒与分同为 0..59
 /** 本地日期串 YYYY-MM-DD（input[type=date] 的值格式） */
 const localDateStr = (d: Date): string => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 const DAYS_31 = Array.from({ length: 31 }, (_, i) => i + 1);
-const TZ_OFFSET_MINUTES = -new Date().getTimezoneOffset(); // 本地时区（如 UTC+8 → 480）
+// 本地时区（如 UTC+8 → 480）；S4/S5：仅上报时区，today/日差仍由服务端供给
+const TZ_OFFSET_MINUTES = browserTzOffsetMinutes();
 
 function triggerShort(trigger: TaskTriggerLoose): string {
   // 左侧时间列：每日 → HH:mm；每小时 → 每小时；每周 → 周X HH:mm；每月 → N日 HH:mm；其余 → 触发摘要
@@ -141,6 +143,7 @@ function reverseMapTrigger(t: TaskTriggerLoose | undefined): SchedState {
     minuteOfHour: 0,
     weekdays: WORKDAYS,
     monthDay: 1,
+    // eslint-disable-next-line no-restricted-syntax -- 壳内本地定时提醒的默认触发时刻（明天 09:00），属本地提醒调度链路，非 today/日差语义
     onceDate: localDateStr(new Date(Date.now() + 86400000)),
     onceHour: 9,
     onceMinute: 0,
@@ -165,6 +168,7 @@ function reverseMapTrigger(t: TaskTriggerLoose | undefined): SchedState {
     case "monthly":
       return { ...base, kind: "monthly", monthDay: t.day ?? 1, hour, minuteOfHour };
     case "once": {
+      // eslint-disable-next-line no-restricted-syntax -- 壳内本地定时提醒：缺省触发时刻回退，属本地提醒调度链路
       const d = new Date(t.at ?? Date.now() + 86400000);
       return {
         ...base,
@@ -211,6 +215,7 @@ function buildSchedTrigger(s: SchedState): TaskTriggerLoose | null {
       return { kind: "monthly", day: s.monthDay, time: createTime };
     case "once": {
       const at = new Date(`${s.onceDate}T${pad(s.onceHour)}:${pad(s.onceMinute)}:${pad(s.onceSecond)}`).getTime();
+      // eslint-disable-next-line no-restricted-syntax -- 过去时刻校验（本地提醒不可设在过去），相对时长语义
       if (s.onceDate === "" || !Number.isFinite(at) || at <= Date.now()) return null;
       return { kind: "once", at };
     }
@@ -218,6 +223,7 @@ function buildSchedTrigger(s: SchedState): TaskTriggerLoose | null {
       if (s.customEnd === "date" && s.customEndDate === "") return null;
       const every = Math.max(1, Math.floor(s.customEvery) || 1);
       const timed = isTimedUnit(s.customUnit);
+      // eslint-disable-next-line no-restricted-syntax -- 壳内本地提醒「从现在起算」的锚点，属本地提醒调度链路，非 today/日差语义
       const start = new Date();
       if (timed) start.setHours(s.hour, s.minuteOfHour, 0, 0); // 天及以上锚今天 HH:mm；分钟/小时从现在起算
       const endTs = s.customEnd === "date" ? new Date(`${s.customEndDate}T23:59:59`).getTime() : undefined; // 含结束日当天
@@ -831,7 +837,7 @@ export function Tasks({ unread, onUnreadChange }: { unread: number; onUnreadChan
               await api3.runTask(task.id);
               setMessage("已触发，执行中…（跑完在这里报结果，回复落「定时提醒」会话）");
               if (pollRef.current !== null) window.clearInterval(pollRef.current);
-              const startedAt = Date.now();
+              const startedAt = Date.now(); // eslint-disable-line no-restricted-syntax -- 非日期语义：轮询超时计时（90 秒）
               pollRef.current = window.setInterval(async () => {
                 const runs = await api3.taskRuns(task.id).catch(() => null);
                 if (runs === null) return; // 网络抖动：等下一轮
@@ -843,10 +849,13 @@ export function Tasks({ unread, onUnreadChange }: { unread: number; onUnreadChan
                   else if (last.status === "skipped") setMessage(`⏭️ 本次跳过：${last.detail ?? "错过触发窗口"}`);
                   else setMessage("✅ 已完成——回复在「定时提醒」会话和通知里");
                   void reload(); // 刷新任务行的「上次失败」徽标
-                } else if (Date.now() - startedAt > 90_000) {
-                  if (pollRef.current !== null) window.clearInterval(pollRef.current);
-                  pollRef.current = null;
-                  setMessage("还在跑（已超 90 秒）——稍后点「历史」看结果");
+                } else {
+                  const elapsed = Date.now() - startedAt; // eslint-disable-line no-restricted-syntax -- 非日期语义：轮询超时判断（90 秒）
+                  if (elapsed > 90_000) {
+                    if (pollRef.current !== null) window.clearInterval(pollRef.current);
+                    pollRef.current = null;
+                    setMessage("还在跑（已超 90 秒）——稍后点「历史」看结果");
+                  }
                 }
               }, 2000);
             }}

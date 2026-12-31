@@ -8,6 +8,7 @@ import {
   type ModelProvider,
   type SkillLoose,
 } from "../api";
+import { formatTs } from "../days";
 import { ArrowLeftIcon } from "../icons";
 import { AgentWizard } from "../components/AgentWizard";
 import { FaceAvatar, FaceEditor } from "../components/FaceEditor";
@@ -73,7 +74,7 @@ export function Agents({ onEdit, onCreated }: { onEdit: (id: string) => void; on
               <div className="min-w-0 flex-1">
                 <div className="text-[15px] font-semibold text-ink">{agent.name}</div>
                 <div className="truncate text-xs text-ink3">
-                  {agent.identity.description || `创建于 ${new Date(agent.createdTs).toLocaleDateString()}`}
+                  {agent.identity.description || `创建于 ${formatTs(agent.createdTs)}`}
                 </div>
               </div>
               <span className="rounded-full bg-surface2 px-2.5 py-1 text-xs text-ink3">点击编辑</span>

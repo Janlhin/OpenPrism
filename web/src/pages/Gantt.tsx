@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { catColor } from "../catcolor";
+import { browserTzOffsetMinutes } from "../days";
 import { seamErrorText, seamFetch } from "./PlanRow";
 
 const WEEKS_OPTIONS = [2, 4] as const;
@@ -106,7 +107,7 @@ export function Gantt() {
 
   const load = useCallback(async () => {
     try {
-      const tz = -new Date().getTimezoneOffset();
+      const tz = browserTzOffsetMinutes();
       setView(await seamFetch<GanttGatewayView>(`/api/plans/gantt?tz=${tz}&offset=${offset}&weeks=${weeks}`));
       setError(null);
     } catch (e) {
