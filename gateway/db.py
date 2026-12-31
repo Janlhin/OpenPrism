@@ -137,7 +137,6 @@ class GatewayDB:
         conn = sqlite3.connect(str(self.path), timeout=15.0)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA foreign_keys = ON")
-        conn.execute("PRAGMA journal_mode = WAL")
         return conn
 
     @contextmanager
@@ -149,8 +148,40 @@ class GatewayDB:
         finally:
             conn.close()
 
+    @contextmanager
+    def write_transaction(self) -> Iterator[sqlite3.Connection]:
+        """BEGIN IMMEDIATE：先拿写锁再判重，避免 DEFERRED 事务读后升级写锁的 SQLITE_BUSY 竞态。
+
+        对 Windows/WAL 下多连接同时抢占写锁时偶发的 SQLITE_READONLY/SQLITE_BUSY
+        做有界退避重试（不改变事务语义，仍保证同一时刻只有一个写者）。
+        """
+        for attempt in range(10):
+            conn = self.connect()
+            try:
+                try:
+                    conn.execute("BEGIN IMMEDIATE")
+                except sqlite3.OperationalError as exc:
+                    msg = str(exc).lower()
+                    transient = "locked" in msg or "busy" in msg or "readonly" in msg
+                    if transient and attempt < 9:
+                        time.sleep(0.02 * (attempt + 1))
+                        continue
+                    raise
+                try:
+                    yield conn
+                except BaseException:
+                    conn.rollback()
+                    raise
+                else:
+                    conn.commit()
+                return
+            finally:
+                conn.close()
+
     def init_schema(self) -> None:
         with self.transaction() as conn:
+            # WAL 是库级持久设置：只在初始化时设置一次，避免每次连接抢占写锁
+            conn.execute("PRAGMA journal_mode = WAL")
             current = int(conn.execute("PRAGMA user_version").fetchone()[0])
             for version in sorted(_MIGRATIONS):
                 if version > current:
@@ -240,23 +271,56 @@ class GatewayDB:
             conn.execute("UPDATE ledger SET voided = 1 WHERE seq = ?", (target_seq,))
             return True
 
-    def list_ledger(self, uid: str, *, limit: int = 200) -> list[dict[str, Any]]:
+    @staticmethod
+    def _ledger_row(r: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "seq": r["seq"],
+            "kind": r["kind"],
+            "source": r["source"],
+            "ts": r["ts"],
+            "voided": bool(r["voided"]),
+            "targetSeq": r["target_seq"],
+            "payload": json.loads(r["payload_json"]),
+        }
+
+    def iter_ledger(
+        self,
+        uid: str,
+        *,
+        limit: int = 200,
+        kind: str | None = None,
+        ts_from: int | None = None,
+        ts_to: int | None = None,
+    ) -> Iterator[dict[str, Any]]:
+        """逐行流式产出账本（导出等大体量只读场景使用，避免 100k 行一次性驻留内存）。"""
+        sql = "SELECT * FROM ledger WHERE uid = ?"
+        args: list[Any] = [uid]
+        if kind is not None:
+            sql += " AND kind = ?"
+            args.append(kind)
+        if ts_from is not None:
+            sql += " AND ts >= ?"
+            args.append(ts_from)
+        if ts_to is not None:
+            sql += " AND ts < ?"
+            args.append(ts_to)
+        sql += " ORDER BY seq DESC LIMIT ?"
+        args.append(limit)
         with self.transaction() as conn:
-            rows = conn.execute(
-                "SELECT * FROM ledger WHERE uid = ? ORDER BY seq DESC LIMIT ?", (uid, limit)
-            ).fetchall()
-        return [
-            {
-                "seq": r["seq"],
-                "kind": r["kind"],
-                "source": r["source"],
-                "ts": r["ts"],
-                "voided": bool(r["voided"]),
-                "targetSeq": r["target_seq"],
-                "payload": json.loads(r["payload_json"]),
-            }
-            for r in rows
-        ]
+            cursor = conn.execute(sql, args)
+            for r in cursor:
+                yield self._ledger_row(r)
+
+    def list_ledger(
+        self,
+        uid: str,
+        *,
+        limit: int = 200,
+        kind: str | None = None,
+        ts_from: int | None = None,
+        ts_to: int | None = None,
+    ) -> list[dict[str, Any]]:
+        return list(self.iter_ledger(uid, limit=limit, kind=kind, ts_from=ts_from, ts_to=ts_to))
 
     # ── plans（任务图结构；提醒窗口真相在 RTC） ───────────────
     def upsert_plan(self, uid: str, plan_id: str, fields: dict[str, Any]) -> dict[str, Any]:

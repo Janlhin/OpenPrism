@@ -21,14 +21,17 @@ from . import auth, i18n
 from .conversation.engine import ConversationEngine
 from .conversation.llm import LLMClient, LLMConfig
 from .conversation.memory import MemoryStore
+from .im.persist import BoundedSeenKeyStore, DbReceiptLedger, PersistentBindingStore
 from .im.registry import ImRegistry
 from .routes import crypto as route_crypto, dispatch
 from .routes import skills as route_skills
 from .routes.handlers import RouteError
+from .routes import Download, crypto as route_crypto, dispatch
 from .routes.store import RouteStore
 from .config import GatewayConfig
 from .db import GatewayDB, now_ms
 from .rtc_client import RtcClient, RtcCommand, RtcContractError
+from .scheduler import Scheduler
 from .tools import ToolRegistry
 
 BODY_LIMIT = 1024 * 1024
@@ -62,7 +65,8 @@ class GatewayApp:
         self.sessions = auth.SessionStore(self.db, config.session_ttl_seconds)
         self.tools = ToolRegistry(self.rtc)
         self.route_store = RouteStore(self.db)
-        self.im = ImRegistry()
+        # #247 剩余项①：回执账 / 绑定存储落 gateway.db，重启不丢
+        self.im = ImRegistry(ledger=DbReceiptLedger(self.db), bindings=PersistentBindingStore(self.db))
         self.log_dir = config.data_dir / "conversations"
         self.log_dir.mkdir(parents=True, exist_ok=True)
         # 安装停滞自愈：进程重启后把卡在 installing 的技能标记失败
@@ -72,9 +76,15 @@ class GatewayApp:
             name = name.strip().lower()
             if name:
                 try:
-                    self.im.register_default(name)
+                    # #158/#247：入站去重键经公开构造参数注入持久化 store，不写适配器私有属性
+                    self.im.register_default(name, seen_store=BoundedSeenKeyStore(self.db, channel=name))
                 except KeyError:
                     pass
+        # 定时任务（离线回合）与定时简报由网关调度（#248：不再依赖 OP 的 JobTrigger）；
+        # OP_SCHEDULER_DISABLED=1 时跳过后台线程（测试确定性用，tick 仍可手动驱动）
+        self.scheduler = Scheduler(self.db)
+        if os.environ.get("OP_SCHEDULER_DISABLED") != "1":
+            self.scheduler.start()
 
     def make_server(self) -> ThreadingHTTPServer:
         app = self
@@ -362,6 +372,15 @@ class GatewayHandler(BaseHTTPRequestHandler):
 
     def _read_raw(self) -> bytes:
         return self._read_raw_bounded(BODY_LIMIT)
+    def _send_download(self, download: Download) -> None:
+        raw = download.text.encode("utf-8")
+        self.send_response(download.status)
+        self.send_header("Content-Type", download.content_type)
+        self.send_header("Content-Disposition", f'attachment; filename="{download.filename}"')
+        self.send_header("Content-Length", str(len(raw)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(raw)
 
     def _read_json(self) -> dict[str, Any]:
         length = int(self.headers.get("Content-Length") or 0)
@@ -397,6 +416,9 @@ class GatewayHandler(BaseHTTPRequestHandler):
                 self._serve_static(method, path)
                 return
             result = self._route(method, path, query)
+            if isinstance(result, Download):
+                self._send_download(result)
+                return
             if isinstance(result, tuple):
                 if len(result) == 3:
                     status, body, cookie = result
@@ -540,8 +562,11 @@ class GatewayHandler(BaseHTTPRequestHandler):
             return self._stream_skill_events(uid, sid)
 
         # 扩展路由（缝 A）：命中返回 (status, body)，未命中返回 None
+        # 扩展路由（缝 A）：命中返回 (status, body) 或 Download，未命中返回 None
         ext = dispatch(method, path, query, self._read_json(), uid, {"db": app.db, "rtc": app.rtc, "config": app.config})
         if ext is not None:
+            if isinstance(ext, Download):
+                return ext
             status, body = ext
             return status, body, None
 

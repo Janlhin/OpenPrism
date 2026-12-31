@@ -201,6 +201,22 @@ export interface TzInfo {
   utcOffset?: string | null;
 }
 
+/** GET /api/rtc/ics-reconcile（S10）：ICS 导出对账事实来自缝 B；缝 B 未提供对账命令前 available=false */
+export interface RtcIcsReconcile {
+  /** 对账事实可读；缝 B 尚未提供对账命令时恒为 false */
+  available: boolean;
+  /** available=false 的原因：rtc_unreachable=缝 B 不可达；seam_b_no_reconcile_command=缝 B 未提供对账命令 */
+  reason: "rtc_unreachable" | "seam_b_no_reconcile_command" | null;
+  /** 最近一次对账时间（ISO 8601）；未知 = null */
+  lastReconciledAt: string | null;
+  /** 漂移清单（影子账本 vs .ics 真相层逐条说明）；空数组 = 一致；未知 = null */
+  drift: string[] | null;
+  /** 日历快照状态（快照 CAS 自愈用）；未知 = null */
+  snapshotOk: boolean | null;
+  /** 缝 B 是否已提供「重新对账」触发命令（rebuild-ics）；未提供 = false */
+  canReconcile: boolean;
+}
+
 /** 一条待发附件（浏览器加工后的形态） */
 export interface AttachmentInput {
   kind: "image" | "file";
@@ -367,6 +383,9 @@ export const api = {
       method: "POST",
       body: JSON.stringify(input ?? {}),
     }),
+
+  // ── ICS 导出对账（S10，Rules_Todo_Cron#184） ─────────────
+  getIcsReconcile: () => request<RtcIcsReconcile>("/api/rtc/ics-reconcile"),
 
   // ── 模型接入（BYOK 多供应商） ──────────────────────────
   getModels: () => request<{ activeId: string | null; providers: ModelProvider[] }>("/api/models"),
@@ -838,6 +857,10 @@ export interface JobLoose {
   toolAllowlist: string[];
   outputDir: string;
   requireReview: boolean;
+  /** 网关侧轻量 cron（5 段）；为 null 表示未配置到点调度 */
+  cron?: string | null;
+  /** 下次到点时刻（毫秒）；仅启用且配置了 cron 的任务有值 */
+  nextRunAt?: number | null;
   createdTs: number;
   updatedTs: number;
 }
@@ -863,8 +886,10 @@ export const apiJ = {
       method: "POST",
       body: JSON.stringify({ enabled }),
     }),
-  /** 手动跑一次（后端串行执行，返回收尾后的 run 记录） */
+  /** 手动跑一次（后端串行执行，返回收尾后的 run 记录；同日已在跑时 409 RUN_CONFLICT） */
   runJob: (id: string) => request<JobRunLoose>(`/api/jobs/${encodeURIComponent(id)}/run`, { method: "POST" }),
+  /** 运行记录（job_runs 视图，按时间升序） */
+  jobRuns: (id: string) => request<JobRunLoose[]>(`/api/jobs/${encodeURIComponent(id)}/runs`),
 };
 
 export const api3 = {
@@ -1157,6 +1182,7 @@ export interface AnalyticsViewLoose {
     paceCheckinsDeltaPct: number | null;
     paceFlowsDeltaPct: number | null;
     calendar90d: { date: string; flows: number; checkins: number; total: number }[];
+    truncated?: boolean;
     insights: string[];
   };
   execution: {
@@ -1302,6 +1328,23 @@ export interface ArtifactsViewLoose {
   planGuides: { planId: string; title: string; scope: string; details: string; ts: number }[];
 }
 
+export interface JournalEntryLoose {
+  id: string;
+  date: string;
+  kind: "note" | "highlight" | "milestone";
+  title: string;
+  content: string;
+  payload?: Record<string, unknown>;
+  createdTs: number;
+  updatedTs: number;
+}
+export interface JournalEntriesPageLoose {
+  items: JournalEntryLoose[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
 export const apiJournal = {
   index: () => request<JournalIndexLoose>(`/api/journal/index?tz=${browserTzOffsetMinutes()}`),
   day: (date: string) =>
@@ -1311,6 +1354,29 @@ export const apiJournal = {
       `/api/journal/edition?kind=${encodeURIComponent(kind)}&key=${encodeURIComponent(key)}&tz=${browserTzOffsetMinutes()}`,
     ),
   artifacts: () => request<ArtifactsViewLoose>("/api/artifacts"),
+  entries: (input: { date?: string; kind?: string; limit?: number; offset?: number }) => {
+    const params = new URLSearchParams({ tz: String(browserTzOffsetMinutes()) });
+    if (input.date) params.set("date", input.date);
+    if (input.kind) params.set("kind", input.kind);
+    if (input.limit !== undefined) params.set("limit", String(input.limit));
+    if (input.offset !== undefined) params.set("offset", String(input.offset));
+    return request<JournalEntriesPageLoose>(`/api/journal/entries?${params.toString()}`);
+  },
+  createEntry: (input: { date: string; kind?: JournalEntryLoose["kind"]; title?: string; content: string }) =>
+    request<{ entry: JournalEntryLoose }>("/api/journal/entries", {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+  updateEntry: (
+    id: string,
+    input: { date?: string; kind?: JournalEntryLoose["kind"]; title?: string; content?: string },
+  ) =>
+    request<{ entry: JournalEntryLoose }>(`/api/journal/entries/${encodeURIComponent(id)}`, {
+      method: "PUT",
+      body: JSON.stringify(input),
+    }),
+  deleteEntry: (id: string) =>
+    request<{ ok: boolean }>(`/api/journal/entries/${encodeURIComponent(id)}`, { method: "DELETE" }),
 };
 
 // ── P3: 7 天实验 & 跨四域全局搜索 ──────────────────────────────────
@@ -1344,6 +1410,8 @@ export interface GlobalSearchResultLoose {
   query: string;
   memories: { id: string; kind: string; content: string; date: string; route: string }[];
   ledger: { seq: number; kind: "event" | "plan"; title: string; snippet: string; date: string; route: string }[];
+  /** 缝 A 回填（#246/#249）：生活志条目命中 */
+  journal?: { id: string; title: string; content: string; date: string; route: string }[];
   conversations: { cid: string; title: string; snippet: string; date: string; route: string }[];
   notifications: { seq: number; snippet: string; date: string; route: string }[];
 }

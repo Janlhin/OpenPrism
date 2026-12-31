@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  apiJournal,
   type ArtifactsViewLoose,
   type DayCapsuleLoose,
   type JournalIndexLoose,
@@ -26,15 +27,6 @@ function fmtSize(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-function localYmd(ts: number): string {
-  const d = new Date(ts);
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-}
-
-function asArray<T>(v: unknown): T[] {
-  return Array.isArray(v) ? (v as T[]) : [];
-}
-
 function gwMessage(e: unknown): string {
   return String((e as Error).message ?? e);
 }
@@ -55,87 +47,12 @@ async function gwFetch<T>(path: string): Promise<T> {
   return (await res.json()) as T;
 }
 
-interface GwNotification {
-  seq: number;
-  kind: string;
-  code?: string;
-  params?: Record<string, unknown>;
-  read: boolean;
-  createdTs: number;
-}
-interface GwMemoryItem {
-  id: string;
-  kind: string;
-  status: string;
-  topic: string;
-  content: string;
-  createdTs: number;
-}
-interface GwFlow {
-  seq?: number;
-  ts?: number;
-  time?: number;
-  category?: string;
-  note?: string;
-  value?: number;
-  unit?: string;
-}
-
-function notificationText(n: GwNotification): string {
-  const p = n.params;
-  for (const key of ["text", "message", "content", "summary"]) {
-    const v = p?.[key];
-    if (typeof v === "string" && v.trim() !== "") return v;
-  }
-  return n.kind;
-}
-
-function emptyCapsule(date: string): DayCapsuleLoose {
-  return { date, flows: [], checkins: [], highlights: [], photos: [], memories: [], notifications: [] };
-}
-
-/** 网关无 /api/journal/*：用 /api/today + /api/memory/items + /api/notifications 投影今日胶囊 */
-function buildCapsule(
-  date: string,
-  today: TodayView,
-  memories: GwMemoryItem[],
-  notifications: GwNotification[],
-): DayCapsuleLoose {
-  return {
-    date,
-    flows: asArray<GwFlow>(today.flows).map((f, i) => ({
-      seq: typeof f.seq === "number" ? f.seq : i,
-      time: typeof f.time === "number" ? f.time : typeof f.ts === "number" ? f.ts : 0,
-      category: f.category ?? "",
-      ...(f.note !== undefined ? { note: f.note } : {}),
-      ...(typeof f.value === "number" ? { value: f.value } : {}),
-      ...(f.unit !== undefined ? { unit: f.unit } : {}),
-    })),
-    checkins: (today.plans ?? [])
-      .filter((p) => p.done)
-      .map((p, i) => ({
-        seq: i,
-        planId: p.planId,
-        title: p.title,
-        at: p.doneAt ?? (typeof p.checkinTs === "number" ? p.checkinTs : Date.now()), // eslint-disable-line no-restricted-syntax -- 非日期语义：打卡展示时间戳的兜底，today/日差仍来自服务端
-      })),
-    highlights: [],
-    photos: [],
-    memories: memories
-      .filter((m) => localYmd(m.createdTs) === date)
-      .map((m) => ({ id: m.id, kind: m.kind, content: m.content, validFrom: m.createdTs })),
-    notifications: notifications
-      .filter((n) => localYmd(n.createdTs) === date)
-      .map((n) => ({ seq: n.seq, ts: n.createdTs, kind: n.kind, text: notificationText(n) })),
-  };
-}
-
 export function Journal({ initialTab = "day", initialDate }: { initialTab?: JournalTab; initialDate?: string }) {
   const openLightbox = useLightbox();
   const [tab, setTab] = useState<JournalTab>(initialTab);
-  const [index] = useState<JournalIndexLoose | null>(null);
+  const [index, setIndex] = useState<JournalIndexLoose | null>(null);
   const [date, setDate] = useState<string>(
-    // S4/S5 客户端零换算：无深链日期时置空，等 /api/today 的服务端 date 回填（不再本地取「今天」）
+    // S4/S5 客户端零换算：无深链日期时置空，等 /api/journal/day 的服务端 date 回填（不再本地取「今天」）
     initialDate && /^\d{4}-\d{2}-\d{2}$/.test(initialDate) ? initialDate : "",
   );
   const [capsule, setCapsule] = useState<DayCapsuleLoose | null>(null);
@@ -158,28 +75,25 @@ export function Journal({ initialTab = "day", initialDate }: { initialTab?: Jour
     if (initialDate && /^\d{4}-\d{2}-\d{2}$/.test(initialDate)) setDate(initialDate);
   }, [initialDate]);
 
-  // 网关无 /api/journal/index：索引保持空，不触发 404 错误横幅
+  // 缝 A 回填（#246/#247）：生活志索引服务端聚合 + 分页（limit 教训 #73 内置）
+  useEffect(() => {
+    apiJournal
+      .index()
+      .then(setIndex)
+      .catch(() => setIndex(null)); // 索引失败不打断主视图
+  }, []);
+
   const loadDay = useCallback(async (d: string) => {
     const reqId = ++dayReqRef.current;
     setLoading(true);
     setError(null);
     setNotice(null);
     try {
-      const [today, memRes, notifs] = await Promise.all([
-        gwFetch<TodayView>(`/api/today?tz=${browserTzOffsetMinutes()}`),
-        gwFetch<{ items: GwMemoryItem[] }>("/api/memory/items?limit=200").catch(() => ({ items: [] })),
-        gwFetch<GwNotification[]>("/api/notifications").catch(() => [] as GwNotification[]),
-      ]);
+      // date 为空时网关以 RTC 权威「今天」作答（S4/S5 零换算）
+      const data = await apiJournal.day(d);
       if (reqId !== dayReqRef.current) return;
-      // 无深链日期时以服务端 today 回填选中日
-      const target = d === "" ? today.date : d;
-      if (d === "" && target !== "") setDate(target);
-      if (today.date !== target) {
-        setCapsule(emptyCapsule(target));
-        setNotice("网关仅提供今日胶囊（/api/journal/day 尚未实现），历史日暂不可查看");
-        return;
-      }
-      setCapsule(buildCapsule(target, today, memRes.items ?? [], notifs ?? []));
+      if (d === "" && data.date) setDate(data.date);
+      setCapsule(data);
     } catch (e) {
       if (reqId === dayReqRef.current) setError(gwMessage(e));
     } finally {
@@ -188,13 +102,31 @@ export function Journal({ initialTab = "day", initialDate }: { initialTab?: Jour
   }, []);
 
   const loadEdition = useCallback(async (kind: "week" | "month", key: string) => {
-    void kind;
-    void key;
-    setLoading(false);
+    if (!key) {
+      setEdition(null);
+      return;
+    }
+    setLoading(true);
     setError(null);
-    setEdition(null);
-    setNotice("网关暂未提供 /api/journal/edition，周期刊不可用");
+    setNotice(null);
+    try {
+      const data = await apiJournal.edition(kind, key);
+      setEdition(data);
+    } catch (e) {
+      setEdition(null);
+      setError(gwMessage(e));
+    } finally {
+      setLoading(false);
+    }
   }, []);
+
+  // 索引到达后为周期刊补默认期号
+  useEffect(() => {
+    if (!editionKey && index) {
+      const list = editionKind === "week" ? index.weeks : index.months;
+      if (list.length > 0) setEditionKey(list[0]!);
+    }
+  }, [index, editionKind, editionKey]);
 
   const loadArtifacts = useCallback(async () => {
     const reqId = ++artReqRef.current;
