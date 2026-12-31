@@ -444,7 +444,9 @@ export function Settings() {
           <p className="mt-1.5 font-mono text-sm text-ink">
             {icsReconcile.available
               ? (icsReconcile.lastReconciledAt ?? "对账时间未知")
-              : "对账状态未知（缝 B 暂未提供对账查询）"}
+              : icsReconcile.reason === "rtc_unreachable"
+                ? "缝 B 当前不可达，暂无法获取对账状态"
+                : "对账状态未知（缝 B 暂未提供对账查询）"}
             {icsReconcile.available &&
               icsReconcile.snapshotOk !== null &&
               ` · 快照${icsReconcile.snapshotOk ? "正常" : "已自愈重试"}`}
@@ -455,7 +457,7 @@ export function Settings() {
                 ? ".ics 与影子账本对账不一致，导出已被 RTC 拒绝（不静默用旧值）；请先重新对账收口再导出。"
                 : ".ics 与影子账本对账一致，导出可安全进行。"
               : icsReconcile.reason === "rtc_unreachable"
-                ? "缝 B 不可达，暂取不到对账事实；恢复后自动重试。"
+                ? "缝 B 不可达，暂取不到对账事实；重新打开设置页刷新。"
                 : "RTC 侧 export 已内置逐条对账（不一致即拒绝导出），但缝 B 契约尚未提供对账查询/重建命令，待 RTC 仓推进后此处自动显示对账时间与漂移。"}
           </p>
           {icsReconcile.available && icsReconcile.drift && icsReconcile.drift.length > 0 && (
