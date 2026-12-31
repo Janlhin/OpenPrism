@@ -9,9 +9,7 @@
 from __future__ import annotations
 
 import copy
-import hashlib
 import json
-import re
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -22,7 +20,7 @@ from .. import i18n
 from ..rtc_client import RtcContractError
 from ..tools import ToolRegistry, ToolValidationError, WRITE_TOOLS
 from .llm import LLMClient, LLMError, LLMEvent
-from .log import EventLog
+from .log import EventLog, log_path_for
 from .memory import MemoryStore
 
 RETRYABLE_LLM_CODES = frozenset({"RATE_LIMIT", "SERVER", "TIMEOUT", "TRANSPORT"})
@@ -187,11 +185,7 @@ class ConversationEngine:
             return self.log
         assert self.log_dir is not None
         self.log_dir.mkdir(parents=True, exist_ok=True)
-        raw = str(conversation_id)
-        safe = re.sub(r"[^A-Za-z0-9_-]", "_", raw)[:64] or "conv"
-        if safe != raw:
-            safe += "_" + hashlib.sha256(raw.encode("utf-8")).hexdigest()[:12]
-        return EventLog(self.log_dir / f"{safe}.jsonl")
+        return EventLog(log_path_for(self.log_dir, conversation_id))
 
     def _step_llm(
         self,

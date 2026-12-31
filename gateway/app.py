@@ -20,7 +20,7 @@ from .conversation.engine import ConversationEngine
 from .conversation.llm import LLMClient, LLMConfig
 from .conversation.memory import MemoryStore
 from .im.registry import ImRegistry
-from .routes import crypto as route_crypto, dispatch
+from .routes import Download, crypto as route_crypto, dispatch
 from .routes.store import RouteStore
 from .config import GatewayConfig
 from .db import GatewayDB, now_ms
@@ -344,6 +344,16 @@ class GatewayHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(raw)
 
+    def _send_download(self, download: Download) -> None:
+        raw = download.text.encode("utf-8")
+        self.send_response(download.status)
+        self.send_header("Content-Type", download.content_type)
+        self.send_header("Content-Disposition", f'attachment; filename="{download.filename}"')
+        self.send_header("Content-Length", str(len(raw)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(raw)
+
     def _read_json(self) -> dict[str, Any]:
         length = int(self.headers.get("Content-Length") or 0)
         if length > BODY_LIMIT:
@@ -378,6 +388,9 @@ class GatewayHandler(BaseHTTPRequestHandler):
                 self._serve_static(method, path)
                 return
             result = self._route(method, path, query)
+            if isinstance(result, Download):
+                self._send_download(result)
+                return
             if isinstance(result, tuple):
                 status, body, cookie = result
             else:
@@ -503,9 +516,11 @@ class GatewayHandler(BaseHTTPRequestHandler):
                 "steps": result.steps,
             }
 
-        # 扩展路由（缝 A）：命中返回 (status, body)，未命中返回 None
+        # 扩展路由（缝 A）：命中返回 (status, body) 或 Download，未命中返回 None
         ext = dispatch(method, path, query, self._read_json(), uid, {"db": app.db, "rtc": app.rtc, "config": app.config})
         if ext is not None:
+            if isinstance(ext, Download):
+                return ext
             status, body = ext
             return status, body, None
 

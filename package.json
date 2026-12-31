@@ -10,6 +10,7 @@
     "lint": "eslint . --max-warnings=0",
     "stylelint": "stylelint web/src/**/*.{scss,css}",
     "typecheck:web": "pnpm --dir web run typecheck",
+    "test:web": "vitest run",
     "build:web": "pnpm --dir web build",
     "verify": "pwsh -NoLogo -NoProfile -File scripts/verify.ps1",
     "prepare": "husky",
