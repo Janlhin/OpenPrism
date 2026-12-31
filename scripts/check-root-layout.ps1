@@ -18,7 +18,7 @@ $root = Split-Path -Parent $PSScriptRoot
 
 $approved = @(
   # 目录
-  '.agents', '.claude', '.github', '.husky', 'deploy', 'docs', 'mydocs',
+  '.agents', '.claude', '.github', '.husky', 'deploy', 'docs', 'gateway', 'mydocs',
   'prototype', 'scripts', 'src', 'src-tauri', 'test', 'tools', 'web',
   # 文件
   '.editorconfig', '.gitattributes', '.gitignore', '.nvmrc', '.npmrc',
