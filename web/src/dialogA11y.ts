@@ -15,8 +15,7 @@ export function useDialogA11y(open: boolean, onClose: () => void) {
 
   useEffect(() => {
     if (!open) return;
-    const previous =
-      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const raf = requestAnimationFrame(() => {
       const container = ref.current;
       if (!container) return;
