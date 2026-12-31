@@ -6,21 +6,32 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
+import http.client
+import http.cookiejar
+import http.server
 import io
 import json
 import os
+import queue
 import re
+import socket
 import struct
 import subprocess
+import tarfile
 import tempfile
+import threading
 import time
 import unittest
+import urllib.error
+import urllib.request
 import zipfile
 from pathlib import Path
 from typing import Any
 from unittest import mock
 
+from gateway.app import GatewayApp
 from gateway.config import GatewayConfig
 from gateway.db import GatewayDB
 from gateway.routes import dispatch
@@ -231,8 +242,13 @@ class McpEndpointsTest(SyncRoutesBaseTest):
             status, body = self.call("POST", "/api/mcps", {"name": "bad", "url": url})
             self.assertEqual(status, 400, url)
 
+    def stub_resolve(self, ips: list[str]) -> None:
+        orig = MCP._resolve_host
+        self.addCleanup(setattr, MCP, "_resolve_host", orig)
+        MCP._resolve_host = lambda host: ips  # type: ignore[assignment] - 测试替身
+
     def test_register_accepts_public_url_and_lists(self) -> None:
-        MCP._resolve_host = lambda host: ["93.184.216.34"]  # type: ignore[assignment] - 测试替身
+        self.stub_resolve(["93.184.216.34"])
         status, res = self.call("POST", "/api/mcps", {"name": "tavily", "url": "https://server.example/mcp"})
         self.assertEqual(status, 200)
         status, listed = self.call("GET", "/api/mcps")
@@ -246,12 +262,12 @@ class McpEndpointsTest(SyncRoutesBaseTest):
         self.assertEqual(status, 200)
 
     def test_dns_to_private_ip_rejected(self) -> None:
-        MCP._resolve_host = lambda host: ["192.168.0.9"]  # type: ignore[assignment]
+        self.stub_resolve(["192.168.0.9"])
         status, _ = self.call("POST", "/api/mcps", {"name": "rebind", "url": "https://evil.example/mcp"})
         self.assertEqual(status, 400)
 
     def test_tools_call_maps_timeout_to_504(self) -> None:  # #236
-        MCP._resolve_host = lambda host: ["93.184.216.34"]  # type: ignore[assignment]
+        self.stub_resolve(["93.184.216.34"])
         status, res = self.call("POST", "/api/mcps", {"name": "t", "url": "https://server.example/mcp"})
         mid = res["id"]
         orig = MCP.mcp_call
@@ -283,8 +299,10 @@ class McpEndpointsTest(SyncRoutesBaseTest):
 
         threading.Thread(target=accept_forever, daemon=True).start()
         start = time.monotonic()
-        with self.assertRaises(MCP.McpCallError) as caught:
-            MCP.mcp_call(f"http://127.0.0.1:{port}/mcp", "tools/list", {}, timeout_s=0.2)
+        # 仅在本测试中放行环回 stub；生产路径仍由 netguard 拒内网
+        with mock.patch.object(netguard, "assert_public_ip"):
+            with self.assertRaises(MCP.McpCallError) as caught:
+                MCP.mcp_call(f"http://127.0.0.1:{port}/mcp", "tools/list", {}, timeout_s=0.2)
         self.assertLess(time.monotonic() - start, 5.0)
         self.assertEqual(caught.exception.code, "MCP_TIMEOUT")
         srv.close()
@@ -403,8 +421,8 @@ class DeviceSyncTest(SyncRoutesBaseTest):
 
 
 class GitSyncTest(SyncRoutesBaseTest):
-    def make_repo(self, uid_dir: str = "repo") -> Path:
-        repo = self.data / uid_dir
+    def make_repo(self, uid: str = UID1, uid_dir: str = "repo") -> Path:
+        repo = SYNC._allowed_repo_root(self.data, uid) / uid_dir
         repo.mkdir(parents=True, exist_ok=True)
         return repo
 
@@ -700,6 +718,496 @@ class McpRebindingTest(SyncRoutesBaseTest):
             MCP.mcp_call = orig_call  # type: ignore[assignment]
         self.assertEqual(status, 400)  # 与注册期拒绝语义一致（INVALID_ARGUMENT 400）
         self.assertEqual(calls, [])  # 校验未通过绝不发起远端调用
+
+
+# ── 回归补测：跨 uid 回灌 / DNS pinning / Git 加固 / 进度中枢 / P0 HTTP ──
+
+
+def make_tar(files: dict[str, bytes], *, symlink: tuple[str, str] | None = None, mode: str = "w:gz") -> bytes:
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode=mode) as tf:
+        for name, payload in files.items():
+            info = tarfile.TarInfo(name)
+            info.size = len(payload)
+            tf.addfile(info, io.BytesIO(payload))
+        if symlink:
+            info = tarfile.TarInfo(symlink[0])
+            info.type = tarfile.SYMTYPE
+            info.linkname = symlink[1]
+            tf.addfile(info)
+    return buf.getvalue()
+
+
+class SyncApplyOwnershipTest(SyncRoutesBaseTest):
+    def seed_victim_rows(self) -> dict[str, str]:
+        ids = {"plans": "p-victim", "containers": "box-victim", "conversations": "c-victim",
+               "tasks": "t-victim", "memory_items": "m-victim", "gw_widgets": "w-victim",
+               "gw_agents": "a-victim"}
+        with self.db.transaction() as conn:
+            conn.execute("INSERT INTO plans (plan_id, uid, title, created_ts, updated_ts) VALUES (?, ?, ?, 1, 1)",
+                         (ids["plans"], UID2, "乙的私人计划"))
+            conn.execute("INSERT INTO containers (container_id, uid, name, created_ts) VALUES (?, ?, ?, 1)",
+                         (ids["containers"], UID2, "乙的容器"))
+            conn.execute("INSERT INTO conversations (id, uid, title, created_ts, updated_ts) VALUES (?, ?, ?, 1, 1)",
+                         (ids["conversations"], UID2, "乙的会话"))
+            conn.execute("INSERT INTO tasks (id, uid, title, created_ts, updated_ts) VALUES (?, ?, ?, 1, 1)",
+                         (ids["tasks"], UID2, "乙的任务"))
+            conn.execute("INSERT INTO memory_items (id, uid, content, created_ts, updated_ts) VALUES (?, ?, ?, 1, 1)",
+                         (ids["memory_items"], UID2, "乙的记忆"))
+            conn.execute("INSERT INTO gw_widgets (id, uid, kind, title, created_ts, updated_ts) VALUES (?, ?, 'note', ?, 1, 1)",
+                         (ids["gw_widgets"], UID2, "乙的组件"))
+            conn.execute("INSERT INTO gw_agents (id, uid, name, created_ts, updated_ts) VALUES (?, ?, ?, 1, 1)",
+                         (ids["gw_agents"], UID2, "乙的 Agent"))
+        return ids
+
+    def test_cross_uid_record_ids_rejected_without_overwriting(self) -> None:
+        """甲用乙的全局主键构造回灌包：403 且整单回滚，乙的 7 张表数据完好。"""
+        ids = self.seed_victim_rows()
+        repo = SYNC._allowed_repo_root(self.data, UID1) / "repo"
+        repo.mkdir(parents=True, exist_ok=True)
+        self.call("PUT", "/api/sync/settings", {"repoDir": str(repo)})
+        bundle = {"uid": UID1, "data": {
+            "plans": [{"planId": ids["plans"], "title": "劫持计划"}],
+            "containers": [{"containerId": ids["containers"], "name": "劫持容器"}],
+            "conversations": [{"id": "c-own", "title": "甲自己的新会话"}],
+            "tasks": [{"id": ids["tasks"], "title": "劫持任务"}],
+            "memoryItems": [{"id": ids["memory_items"], "content": "劫持记忆"}],
+            "widgets": [{"id": ids["gw_widgets"], "title": "劫持组件"}],
+            "agents": [{"id": ids["gw_agents"], "name": "劫持 Agent"}],
+        }}
+        (repo / "openprism-sync.json").write_text(json.dumps(bundle), encoding="utf-8")
+        status, body = self.call("POST", "/api/sync/apply")
+        self.assertEqual((status, body.get("code")), (403, "SYNC_UID_CONFLICT"))
+        with self.db.transaction() as conn:
+            self.assertEqual(conn.execute("SELECT uid, title FROM plans WHERE plan_id = ?", (ids["plans"],)).fetchone()["title"], "乙的私人计划")
+            self.assertEqual(conn.execute("SELECT uid FROM conversations WHERE id = ?", (ids["conversations"],)).fetchone()["uid"], UID2)
+            self.assertEqual(conn.execute("SELECT title FROM tasks WHERE id = ?", (ids["tasks"],)).fetchone()["title"], "乙的任务")
+            self.assertEqual(conn.execute("SELECT content FROM memory_items WHERE id = ?", (ids["memory_items"],)).fetchone()["content"], "乙的记忆")
+            self.assertEqual(conn.execute("SELECT title FROM gw_widgets WHERE id = ?", (ids["gw_widgets"],)).fetchone()["title"], "乙的组件")
+            self.assertEqual(conn.execute("SELECT name FROM gw_agents WHERE id = ?", (ids["gw_agents"],)).fetchone()["name"], "乙的 Agent")
+            self.assertIsNone(conn.execute("SELECT id FROM conversations WHERE id = 'c-own'").fetchone())  # 整单回滚
+
+    def test_apply_updates_own_existing_record_and_bounds_bundle(self) -> None:
+        repo = SYNC._allowed_repo_root(self.data, UID1) / "repo"
+        repo.mkdir(parents=True, exist_ok=True)
+        self.call("PUT", "/api/sync/settings", {"repoDir": str(repo)})
+        self.db.insert_conversation(UID1, "c-own", "旧标题")
+        bundle = {"uid": UID1, "data": {"conversations": [{"id": "c-own", "title": "新标题"}]}}
+        (repo / "openprism-sync.json").write_text(json.dumps(bundle), encoding="utf-8")
+        status, _ = self.call("POST", "/api/sync/apply")
+        self.assertEqual(status, 200)
+        with self.db.transaction() as conn:
+            row = conn.execute("SELECT uid, title FROM conversations WHERE id = 'c-own'").fetchone()
+        self.assertEqual((row["uid"], row["title"]), (UID1, "新标题"))
+        (repo / "openprism-sync.json").write_bytes(b"x" * (SYNC.MAX_APPLY_BUNDLE_BYTES + 1))
+        status, body = self.call("POST", "/api/sync/apply")
+        self.assertEqual((status, body.get("code")), (400, "ARCHIVE_TOO_LARGE"))
+
+
+class NetGuardPinningTest(SyncRoutesBaseTest):
+    def test_opener_pins_ip_preserves_host_and_ignores_proxy(self) -> None:
+        """连接已验证 IP、保留原始 Host、禁环境代理（直接连 pin 的 IP）。"""
+        received: list[str] = []
+        srv = http.server.HTTPServer(("127.0.0.1", 0), type(
+            "H", (http.server.BaseHTTPRequestHandler,), {
+                "do_GET": lambda self: (received.append(self.headers.get("Host", "")),
+                                        self.send_response(200), self.end_headers(), self.wfile.write(b"ok")),
+                "log_message": lambda *a: None,
+            }))
+        port = srv.server_address[1]
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.shutdown)
+        self.addCleanup(srv.server_close)
+        url = f"http://public.example:{port}/probe"
+        with mock.patch.object(netguard, "assert_public_ip"), \
+                mock.patch.object(netguard, "_resolve_host", lambda host: ["127.0.0.1"]), \
+                mock.patch.dict(os.environ, {"HTTP_PROXY": "http://127.0.0.1:9", "http_proxy": "http://127.0.0.1:9"}):
+            with netguard.OPENER.open(urllib.request.Request(url), timeout=3) as resp:
+                self.assertEqual(resp.read(), b"ok")
+        self.assertEqual(received, [f"public.example:{port}"])
+
+    def test_dns_rebinding_between_validation_and_connect_rejected(self) -> None:
+        """预检 resolve 返回公网、连接期 resolve 漂移到私网：连接时拒绝，绝不建连。"""
+        self._answers = [["93.184.216.34"], ["169.254.169.254"]]
+        with mock.patch.object(netguard, "_resolve_host", lambda host: self._answers.pop(0)), \
+                mock.patch.object(netguard.socket, "create_connection", side_effect=AssertionError("不应发起连接")) as connect:
+            with self.assertRaises(H.RouteError) as caught:
+                SK.fetch_archive("http://rebind.example/pack.zip")
+        self.assertEqual(caught.exception.status, 400)
+        self.assertEqual(self._answers, [])
+        self.assertEqual(connect.call_count, 0)
+
+    def test_opener_preserves_http_error_status(self) -> None:
+        srv = http.server.HTTPServer(("127.0.0.1", 0), type(
+            "H", (http.server.BaseHTTPRequestHandler,), {
+                "do_GET": lambda self: (self.send_response(503), self.end_headers(), self.wfile.write(b"nope")),
+                "log_message": lambda *a: None,
+            }))
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.shutdown)
+        self.addCleanup(srv.server_close)
+        port = srv.server_address[1]
+        with mock.patch.object(netguard, "assert_public_ip"), \
+                mock.patch.object(netguard, "_resolve_host", lambda host: ["127.0.0.1"]):
+            with self.assertRaises(urllib.error.HTTPError) as caught:
+                netguard.OPENER.open(f"http://public.example:{port}/x", timeout=3)
+        self.assertEqual(caught.exception.code, 503)
+
+    def test_guarded_opener_rejects_redirect(self) -> None:
+        srv = http.server.HTTPServer(("127.0.0.1", 0), type(
+            "H", (http.server.BaseHTTPRequestHandler,), {
+                "do_GET": lambda self: (self.send_response(302),
+                                        self.send_header("Location", "http://169.254.169.254/"),
+                                        self.end_headers()),
+                "log_message": lambda *a: None,
+            }))
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.shutdown)
+        self.addCleanup(srv.server_close)
+        port = srv.server_address[1]
+        with mock.patch.object(netguard, "assert_public_ip"), \
+                mock.patch.object(netguard, "_resolve_host", lambda host: ["127.0.0.1"]):
+            with self.assertRaises(netguard.RedirectBlocked):
+                netguard.OPENER.open(f"http://public.example:{port}/x", timeout=3)
+
+
+class GitHardeningTest(SyncRoutesBaseTest):
+    def create_remote(self, token: str = "ghp_SUPER_SECRET_9876") -> str:
+        repo = SYNC._allowed_repo_root(self.data, UID1) / "repo"
+        repo.mkdir(parents=True, exist_ok=True)
+        self.call("PUT", "/api/sync/settings", {"repoDir": str(repo)})
+        status, res = self.call("POST", "/api/sync/remotes", {
+            "name": "origin", "url": "https://github.com/alice/demo.git", "authUser": "alice",
+            "token": token, "enabled": True, "platform": "github", "repoType": "",
+        })
+        self.assertEqual(status, 200)
+        return res["id"]
+
+    def test_git_injects_safe_config_and_env(self) -> None:
+        calls: list[dict[str, Any]] = []
+        fake = lambda args, **kw: (  # noqa: E731
+            calls.append({"args": args, "kw": kw}),
+            subprocess.CompletedProcess(args, 0, b"", b""),
+        )[1]
+        with mock.patch.object(SYNC.subprocess, "run", fake):
+            SYNC._git(["status", "--porcelain"], cwd=self.data)
+        self.assertEqual(len(calls), 1)
+        args = calls[0]["args"][1:]  # 跳过 git exe
+        pairs = list(zip(args, args[1:]))
+        self.assertIn(("-c", "core.fsmonitor=false"), pairs)
+        self.assertIn(("-c", f"core.hooksPath={os.devnull}"), pairs)
+        self.assertIn(("-c", "protocol.ext.allow=never"), pairs)
+        self.assertEqual(args[-2:], ["status", "--porcelain"])
+        env = calls[0]["kw"]["env"]
+        self.assertEqual(env["GIT_CONFIG_NOSYSTEM"], "1")
+        self.assertEqual(env["GIT_CONFIG_GLOBAL"], os.devnull)
+
+    def test_repo_dir_resolves_symlinks_and_enforces_uid_root(self) -> None:
+        outside = self.data / "outside"
+        outside.mkdir()
+        allowed = SYNC._allowed_repo_root(self.data, UID1)
+        allowed.mkdir(parents=True, exist_ok=True)
+        link = allowed / "escape"
+        link.mkdir()
+        for bad in (str(outside), str(self.data), str(self.data / "sync" / "ledger" / UID1)):
+            status, body = self.call("PUT", "/api/sync/settings", {"repoDir": bad})
+            self.assertEqual((status, body.get("code")), (400, "INVALID_ARGUMENT"), bad)
+        # 模拟符号链接：Windows 无管理员权限时 os.symlink 不可用，用 resolve/is_symlink 替身覆盖两类绕过
+        with mock.patch.object(Path, "is_symlink", lambda p: p == link):
+            status, body = self.call("PUT", "/api/sync/settings", {"repoDir": str(link)})
+        self.assertEqual((status, body.get("code")), (400, "INVALID_ARGUMENT"))
+        real_resolve = Path.resolve
+        with mock.patch.object(Path, "resolve", lambda p, **kw: outside if p == link else real_resolve(p, **kw)):
+            status, body = self.call("PUT", "/api/sync/settings", {"repoDir": str(link)})
+        self.assertEqual((status, body.get("code")), (400, "INVALID_ARGUMENT"))
+        # 乙不能把甲的允许根设为自己的 repoDir
+        status, _ = self.call("PUT", "/api/sync/settings", {"repoDir": str(allowed)}, uid=UID2)
+        self.assertEqual(status, 400)
+        status, _ = self.call("PUT", "/api/sync/settings", {"repoDir": str(allowed / "repo")})
+        self.assertEqual(status, 200)
+
+    def test_remote_url_scheme_whitelist(self) -> None:
+        for url in ("file:///etc/passwd", "ssh://git@github.com/a/b.git", "ext::sh -c touch /tmp/pwned",
+                    "https://user:pw@github.com/a/b.git"):
+            status, _ = self.call("POST", "/api/sync/remotes", {
+                "name": "origin", "url": url, "enabled": False, "platform": "github", "repoType": "",
+            })
+            self.assertEqual(status, 400, url)
+
+    def test_credentials_via_extra_header_not_url(self) -> None:
+        rid = self.create_remote()
+        captured: list[dict[str, Any]] = []
+        def fake_git(args: list[str], **kw: Any) -> str:
+            captured.append({"args": args, "extra_env": kw.get("extra_env")})
+            return ""
+        with mock.patch.object(SYNC, "_git", fake_git):
+            status, body = self.call("POST", f"/api/sync/remotes/{rid}/test")
+        self.assertEqual((status, body["ok"]), (200, True))
+        self.assertEqual(len(captured), 1)
+        self.assertIn("https://github.com/alice/demo.git", captured[0]["args"])
+        self.assertFalse(any("@" in str(a) for a in captured[0]["args"]))
+        env = captured[0]["extra_env"]
+        self.assertEqual(env["GIT_CONFIG_KEY_0"], "http.extraHeader")
+        self.assertTrue(env["GIT_CONFIG_VALUE_0"].startswith("Authorization: Basic "))
+        b64 = env["GIT_CONFIG_VALUE_0"].split("Basic ", 1)[1]
+        self.assertEqual(base64.b64decode(b64).decode(), "alice:ghp_SUPER_SECRET_9876")
+
+    def test_stderr_with_token_never_returned_or_persisted(self) -> None:
+        rid = self.create_remote()
+        token = "ghp_SUPER_SECRET_9876"
+        with mock.patch.object(SYNC, "_git", side_effect=SYNC._GitFailure(
+                "auth", f"fatal: Authentication failed for 'https://oauth2:{token}@github.com/alice/demo.git'")):
+            status, body = self.call("POST", f"/api/sync/remotes/{rid}/test")
+        self.assertEqual(status, 200)
+        self.assertFalse(body["ok"])
+        self.assertNotIn(token, json.dumps(body, ensure_ascii=False))
+        self.assertIn("***@", body["error"])
+        with self.db.transaction() as conn:
+            last_error = conn.execute("SELECT last_error FROM gw_sync_remotes WHERE id = ?", (rid,)).fetchone()["last_error"]
+        self.assertNotIn(token, last_error or "")
+        self.assertIn("***@", last_error or "")
+        # _git 自身对原始 stderr 也应脱敏
+        proc = subprocess.CompletedProcess([], 128, b"", f"fatal: https://oauth2:{token}@github.com/a/b.git".encode())
+        with mock.patch.object(SYNC.subprocess, "run", return_value=proc):
+            with self.assertRaises(SYNC._GitFailure) as caught:
+                SYNC._git(["ls-remote", "--", "https://github.com/a/b.git"])
+        self.assertNotIn(token, str(caught.exception))
+        self.assertIn("***@", str(caught.exception))
+
+
+class ProgressHubBoundsTest(SyncRoutesBaseTest):
+    def test_entries_bounded_by_lru_and_ttl(self) -> None:
+        hub = SK.ProgressHub()
+        with mock.patch.object(SK, "MAX_HUB_ENTRIES", 3), mock.patch.object(SK, "HUB_ENTRY_TTL_S", 0.02):
+            for i in range(8):
+                hub.emit(f"u/s{i}", {"phase": "init", "percent": 0})
+            self.assertLessEqual(len(hub._entries), 3)
+            time.sleep(0.04)
+            hub.snapshot("u/s7")  # 触发淘汰
+            self.assertEqual(len(hub._entries), 1)
+
+    def test_slow_subscriber_deregistered_and_subscriber_count_bounded(self) -> None:
+        hub = SK.ProgressHub()
+        with mock.patch.object(SK, "MAX_SUBSCRIBER_QUEUE", 2), \
+                mock.patch.object(SK, "MAX_SUBSCRIBERS_PER_ENTRY", 3):
+            subs = [hub.subscribe("u/s") for _ in range(5)]
+            entry = hub._entries["u/s"]
+            self.assertLessEqual(len(entry.subscribers), 3)
+            for i in range(10):
+                hub.emit("u/s", {"phase": "copyin", "percent": i})
+            self.assertEqual(len(entry.subscribers), 0)  # 消费慢的订阅者全部注销
+
+    def test_pipeline_exception_converges_to_readable_summary(self) -> None:
+        sid = SK._create_skill_row(self.db, UID1, name="boom-skill", description="",
+                                   when_to_use="", body="x", status="installing", install_mode="local")
+        job = SK._Job(UID1, sid, db=self.db, data_dir=self.data)
+        with mock.patch.object(SK, "run_install_pipeline", side_effect=RuntimeError("sensitive /tmp/secret-path leak")):
+            SK.QUEUE.enqueue(job)
+            time.sleep(0.5)  # 不与工作线程并发开 SQLite 连接（Windows WAL 限制）
+        with self.db.transaction() as conn:
+            row = conn.execute("SELECT status, install_error FROM gw_skills WHERE id = ?", (sid,)).fetchone()
+        self.assertEqual(row["status"], "failed")
+        self.assertIn("SKILL_INSTALL_FAILED", row["install_error"])
+        self.assertNotIn("sensitive", row["install_error"])
+        self.assertNotIn("/tmp/secret-path", row["install_error"])
+        events = SK.HUB.snapshot(f"{UID1}/{sid}")
+        self.assertTrue(events)
+        self.assertEqual(events[-1].get("code"), "SKILL_INSTALL_FAILED")
+        self.assertNotIn("RuntimeError", json.dumps(events, ensure_ascii=False))
+
+
+class TarArchiveTest(SyncRoutesBaseTest):
+    """P0-1：tar/tar.gz 分支的路径穿越、非常规成员、坏包 400 与 tar bomb。"""
+
+    def test_tar_path_traversal_and_symlink_rejected_as_400(self) -> None:
+        for raw in (
+            make_tar({"SKILL.md": SKILL_MD, "../evil.txt": b"x"}),
+            make_tar({"SKILL.md": SKILL_MD}, symlink=("link", "/etc/passwd")),
+            make_tar({"SKILL.md": SKILL_MD, "/abs/evil.txt": b"x"}, mode="w"),
+        ):
+            with self.assertRaises(SK.ArchiveError):
+                SK.unpack_archive(raw, self.data / "tar-out")
+            with self.assertRaises(H.RouteError) as caught:
+                SK.install_zip_upload(UID1, make_multipart(raw), "multipart/form-data; boundary=x", self.ctx())
+            self.assertEqual(caught.exception.status, 400)
+
+    def test_corrupt_tar_and_zip_normalized_to_400(self) -> None:
+        with self.assertRaises(H.RouteError) as caught:
+            SK.install_zip_upload(UID1, make_multipart(b"not a tar nor zip"),
+                                  "multipart/form-data; boundary=x", self.ctx())
+        self.assertEqual(caught.exception.status, 400)
+
+    def test_tar_bomb_and_single_count_semantics(self) -> None:
+        bomb = make_tar({"SKILL.md": SKILL_MD, "bomb.bin": b"\0" * (2 * 1024 * 1024)})
+        with mock.patch.object(SK, "MAX_FILE_BYTES", 1024):
+            with self.assertRaises(H.RouteError) as caught:
+                SK.install_zip_upload(UID1, make_multipart(bomb),
+                                      "multipart/form-data; boundary=x", self.ctx())
+        self.assertEqual(caught.exception.status, 400)
+        # 与 zip 同标准：3 个 100B 条目在总量 250B 时应仅第 3 个触发（修复 tar 重复计数）
+        three = make_tar({f"f{i}.txt": b"x" * 100 for i in range(3)}, mode="w")
+        dest = self.data / "tar-count"
+        with mock.patch.object(SK, "MAX_TOTAL_BYTES", 250):
+            with self.assertRaises(SK.ArchiveError) as caught:
+                SK.unpack_archive(three, dest)
+        self.assertIn("总量", str(caught.exception))
+        self.assertEqual(len(list(dest.glob("*.txt"))), 2)
+
+
+class SkillsHttpPredispatchTest(SyncRoutesBaseTest):
+    """P0-2：真实 HTTP 层验证 install-zip 预分发错误码与 install-events SSE 断连注销/心跳。"""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.app = GatewayApp(GatewayConfig(
+            host="127.0.0.1", port=0, data_dir=self.data, rtc_http_url=self.mock.url,
+        ))
+        self.server = self.app.make_server()
+        self.port = self.server.server_address[1]
+        self.base = f"http://127.0.0.1:{self.port}"
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        self.jar = http.cookiejar.CookieJar()
+        self.opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(self.jar))
+        status, body = self.req_json("POST", "/api/auth/register", {"username": "http-alice", "password": "pw123456"})
+        self.assertEqual(status, 200, body)
+
+    def tearDown(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join(timeout=3)
+        super().tearDown()
+
+    def req_json(self, method: str, path: str, body: dict[str, Any] | None = None) -> tuple[int, Any]:
+        data = json.dumps(body).encode("utf-8") if body is not None else None
+        req = urllib.request.Request(self.base + path, data=data, method=method,
+                                     headers={"Content-Type": "application/json"})
+        try:
+            with self.opener.open(req, timeout=5) as resp:
+                return resp.status, json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            with exc:
+                return exc.code, json.loads(exc.read().decode("utf-8"))
+
+    def req_raw(self, method: str, path: str, raw: bytes, content_type: str) -> tuple[int, bytes]:
+        req = urllib.request.Request(self.base + path, data=raw, method=method,
+                                     headers={"Content-Type": content_type})
+        try:
+            with self.opener.open(req, timeout=5) as resp:
+                return resp.status, resp.read()
+        except urllib.error.HTTPError as exc:
+            with exc:
+                return exc.code, exc.read()
+
+    def test_install_zip_http_413_400_and_success(self) -> None:
+        # 超长 Content-Length 直接 413（不实际传输 65MB，避免 Windows 连接重置掩盖状态码）
+        cookie = "; ".join(f"{c.name}={c.value}" for c in self.jar)
+        sock = socket.create_connection(("127.0.0.1", self.port), timeout=3)
+        sock.sendall((
+            f"POST /api/skills/install-zip HTTP/1.1\r\nHost: 127.0.0.1:{self.port}\r\n"
+            f"Cookie: {cookie}\r\nContent-Type: multipart/form-data; boundary=x\r\n"
+            f"Content-Length: {SK.MAX_ZIP_BYTES + (1 << 20) + 1}\r\n\r\n"
+        ).encode("ascii"))
+        f = sock.makefile("rb")
+        status = int(f.readline().split()[1])
+        headers = {}
+        while True:
+            line = f.readline()
+            if not line.strip():
+                break
+            k, _, v = line.decode("latin-1").partition(":")
+            headers[k.lower()] = v.strip()
+        body = f.read(int(headers.get("content-length", 0)))
+        sock.close()
+        self.assertEqual(status, 413)
+        self.assertEqual(json.loads(body)["code"], "BODY_TOO_LARGE")
+        status, body = self.req_raw("POST", "/api/skills/install-zip", b"x", "text/plain")
+        self.assertEqual((status, json.loads(body)["code"]), (400, "INVALID_ARGUMENT"))
+        status, body = self.req_raw("POST", "/api/skills/install-zip",
+                                    make_multipart(b"not a zip"), "multipart/form-data; boundary=x")
+        self.assertEqual((status, json.loads(body)["code"]), (400, "INVALID_ARGUMENT"))
+        status, body = self.req_raw("POST", "/api/skills/install-zip",
+                                    make_multipart(make_zip({"SKILL.md": SKILL_MD})),
+                                    "multipart/form-data; boundary=x")
+        self.assertEqual(status, 200)
+        self.assertTrue(json.loads(body)["id"])
+
+    def test_install_events_http_404_sse_terminal_and_no_double_json(self) -> None:
+        status, body = self.req_json("GET", "/api/skills/no-such/install-events")
+        self.assertEqual((status, body["code"]), (404, "NOT_FOUND"))
+        status, skill = self.req_json("POST", "/api/skills", {"content": SKILL_MD.decode()})
+        self.assertEqual(status, 200)
+        req = urllib.request.Request(self.base + f"/api/skills/{skill['id']}/install-events", method="GET")
+        with self.opener.open(req, timeout=5) as resp:
+            raw = resp.read()
+            self.assertEqual(resp.status, 200)
+            self.assertEqual(resp.headers.get("Cache-Control"), "no-store")
+            self.assertIn("text/event-stream", resp.headers.get("Content-Type", ""))
+        text = raw.decode("utf-8")
+        self.assertIn('"phase": "done"', text)
+        self.assertNotIn("INTERNAL_ERROR", text)  # SseCompleted：无二次 JSON 补发
+
+    def test_install_events_http_disconnect_unsubscribes(self) -> None:
+        _, me = self.req_json("GET", "/api/auth/me")
+        uid = me["uid"]
+        sid = SK._create_skill_row(self.db, uid, name="sse-skill", description="",
+                                   when_to_use="", body="x", status="installing", install_mode="local")
+        key = f"{uid}/{sid}"
+        SK.HUB.emit(key, {"phase": "container", "percent": 5})
+        cookie = "; ".join(f"{c.name}={c.value}" for c in self.jar)
+        sock = socket.create_connection(("127.0.0.1", self.port), timeout=3)
+        sock.sendall((
+            f"GET /api/skills/{sid}/install-events HTTP/1.1\r\n"
+            f"Host: 127.0.0.1:{self.port}\r\nCookie: {cookie}\r\n\r\n"
+        ).encode("ascii"))
+        f = sock.makefile("rb")
+        while f.readline().strip():
+            pass  # 读完响应头
+        first = f.readline()  # 读取首条 SSE 事件，确认服务端已进入生成器
+        self.assertTrue(first.startswith(b"data: "), first)
+        f.close()  # makefile 持 socket 引用，必须先关文件再关 socket
+        sock.close()  # 客户端提前断连
+        deadline = time.monotonic() + 3
+        entry = SK.HUB._entries.get(key)
+        while time.monotonic() < deadline and entry and entry.subscribers:
+            time.sleep(0.02)
+        self.assertTrue(entry is None or len(entry.subscribers) == 0)
+
+    def test_sse_heartbeat_emitted_on_idle(self) -> None:
+        _, me = self.req_json("GET", "/api/auth/me")
+        uid = me["uid"]
+        sid = SK._create_skill_row(self.db, uid, name="hb-skill", description="",
+                                   when_to_use="", body="x", status="installing", install_mode="local")
+        key = f"{uid}/{sid}"
+        SK.HUB.emit(key, {"phase": "container", "percent": 5})
+
+        class _FastQueue:
+            def __init__(self, real: queue.Queue[Any]) -> None:
+                self._real = real
+                self._empty = 0
+
+            def get(self, timeout: float | None = None) -> Any:
+                if self._empty < 1:
+                    self._empty += 1
+                    raise queue.Empty()
+                return SK._TERMINATE
+
+        orig = SK.HUB.subscribe
+
+        def fast_subscribe(k: str) -> Any:
+            real = orig(k)
+            entry = SK.HUB._entries[k]
+            fast = _FastQueue(real)
+            with entry.lock:
+                entry.subscribers.remove(real)
+                entry.subscribers.append(fast)
+            return fast
+
+        with mock.patch.object(SK.HUB, "subscribe", fast_subscribe):
+            gen = SK.progress_stream(uid, sid, self.app.db)
+            chunks = list(gen or [])
+        self.assertIn(": ping\n\n", chunks)
+        self.assertEqual(SK.HUB._entries[key].subscribers, [])
 
 
 if __name__ == "__main__":
