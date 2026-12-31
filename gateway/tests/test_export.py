@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import json
+import os
 import tempfile
 import threading
 import unittest
@@ -264,8 +265,12 @@ class LogPathAndStreamingTest(ExportBaseTest):
         cids = ("conv-a", "../evil", "中文会话/测试", "x" * 80)
         for cid in cids:
             expected = log_path_for(self.log_dir, cid)
-            self.assertEqual(engine._log_for(cid).path, expected)
-            engine._log_for(cid).append_message("user", f"引擎写入-{cid}")
+            log = engine._log_for(cid)
+            # Windows CI 的 temp 目录可能是 8.3 短路径（RUNNER~1），engine 构造时 resolve()
+            # 会得到长路径；这里验证文件名映射一致且两者指向同一文件，而非路径字符串全等。
+            self.assertEqual(log.path.name, expected.name)
+            log.append_message("user", f"引擎写入-{cid}")
+            self.assertTrue(os.path.samefile(log.path, expected))
         self.db.insert_conversation(UID1, cids[0], "引擎会话")
         self.db.insert_conversation(UID1, cids[2], "特殊字符会话")
         text = self.export_md().text
