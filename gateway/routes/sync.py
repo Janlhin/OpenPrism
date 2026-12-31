@@ -8,13 +8,14 @@
 - #83：同一 uid 的 ingest 全程持锁串行，读-追加-重建投影不与并发请求交错；
 - #55：每次 ingest 后按 (ts, dev, seq) 归并序**全量重建**该 uid 投影（单事务），
   迟到旧事件不会覆盖新状态，增量与全量收敛；
-- #36：apply 回灌校验 `openprism-sync.json.uid` 与登录 uid 一致，导入行一律归属当前 uid，
-  绝不改写他人数据；
+- #36：apply 回灌校验 `openprism-sync.json.uid` 与登录 uid 一致，且逐行校验全局主键的既有归属，
+  仅在当前 uid 名下插入/更新，绝不借他人记录 ID 删除或劫持其数据；
 - #40：apply 全程单事务，任一行非法即整体回滚，不留半导入状态。
 """
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import re
@@ -22,9 +23,10 @@ import shutil
 import sqlite3
 import subprocess
 import threading
+import urllib.parse
 import uuid
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterable
 
 from ..db import GatewayDB, now_ms
 from . import crypto
@@ -34,8 +36,11 @@ DEV_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 UID_DIR_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 OPS = frozenset({"append", "patch", "void"})
 MAX_ENTRIES_PER_INGEST = 1000
+MAX_APPLY_BUNDLE_BYTES = 8 * 1024 * 1024  # 回灌 JSON 体积上限（先限文件再解析）
 SYNC_FILE_NAME = "openprism-sync.json"
 GIT_TIMEOUT_S = 60
+ALLOWED_GIT_SCHEMES = frozenset({"http", "https"})
+APPLY_PRIMARY_KEYS = {"plans": "plan_id", "containers": "container_id"}
 
 _INGEST_LOCKS: dict[str, threading.Lock] = {}
 _INGEST_LOCKS_GUARD = threading.Lock()
@@ -220,22 +225,68 @@ def _classify_git_error(stderr: str) -> str:
     return "other"
 
 
+def _sanitize_git_error(text: str, secrets: Iterable[str] = ()) -> str:
+    """git stderr 脱敏：移除已知 token、URL userinfo 与 Basic 凭据后再回传/落库。"""
+    out = str(text or "")
+    for secret in secrets:
+        if isinstance(secret, str) and len(secret) >= 4:
+            out = out.replace(secret, "***")
+    out = re.sub(r"(https?://)([^/\s:@]+):([^/\s@]+)@", r"\1\2:***@", out)
+    out = re.sub(r"(?i)(authorization:\s*basic\s+)[A-Za-z0-9+/=]+", r"\1***", out)
+    out = re.sub(r"(?i)(token|password|secret)=[^\s&'\"]+", r"\1=***", out)
+    return out.strip()[:400]
+
+
 def _assert_safe_remote_row(row: dict[str, Any]) -> None:
-    """git 参数注入防御：远端 name/url/branch 以 ``-`` 开头会被 git 解析为选项
-    （如 ``--upload-pack=<命令>``），可达宿主机任意命令执行。入库时已拒，
-    此处对历史行兜底，任何 git 使用前都必须先过这道断言。"""
+    """git 参数注入与远端 scheme 防御：name/url/branch 以 ``-`` 开头会被 git
+    解析为选项（如 ``--upload-pack=<命令>``）；url 只收 http(s) 且不含内嵌凭据。
+    入库时已拒，此处对历史行兜底，任何 git 使用前都必须先过这道断言。"""
     for field in ("name", "url", "branch"):
         value = str(row.get(field) or "")
         if value.startswith("-"):
             raise RouteError(400, f"远端 {field} 不合法（不允许以 - 开头）", "INVALID_ARGUMENT")
+    url = str(row.get("url") or "")
+    if url:
+        _assert_safe_remote_url(url)
 
 
-def _git(args: list[str], *, cwd: Path | None = None, timeout: int = GIT_TIMEOUT_S) -> str:
+def _assert_safe_remote_url(url: str) -> None:
+    parsed = urllib.parse.urlsplit(url)
+    if parsed.scheme not in ALLOWED_GIT_SCHEMES or not parsed.netloc or parsed.username or parsed.password:
+        raise RouteError(400, "url 仅允许不含凭据的 http(s) 地址", "INVALID_ARGUMENT")
+
+
+def _git(
+    args: list[str], *, cwd: Path | None = None, timeout: int = GIT_TIMEOUT_S,
+    extra_env: dict[str, str] | None = None, secrets: Iterable[str] = (),
+) -> str:
     exe = shutil.which("git")
     if exe is None:
         raise _GitFailure("git-missing", "本机未安装 Git")
-    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C"}
-    full = ["-c", "credential.helper="] + args  # 不读任何凭据助手，凭据只经 URL 临时注入
+    env = {
+        **os.environ,
+        "GIT_TERMINAL_PROMPT": "0",
+        "LC_ALL": "C",
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_CONFIG_GLOBAL": os.devnull,
+    }
+    if extra_env:
+        env.update(extra_env)
+    # 固定注入：禁用仓库级 fsmonitor / hooks / 外部协议与凭据助手，
+    # 防恶意 .git/config 与 core.hooksPath 在网关进程内执行命令。
+    static = [
+        "-c", "core.fsmonitor=false",
+        "-c", f"core.hooksPath={os.devnull}",
+        "-c", "core.pager=cat",
+        "-c", "protocol.ext.allow=never",
+        "-c", "http.followRedirects=false",  # 防 Authorization extraHeader 被重定向外带
+        "-c", "credential.helper=",
+        "-c", "safe.directory=*",
+    ]
+    full = static + list(args)
+    all_secrets = [s for s in secrets if isinstance(s, str) and s]
+    if extra_env:
+        all_secrets.extend(v for k, v in extra_env.items() if k.startswith("GIT_CONFIG_VALUE_"))
     try:
         proc = subprocess.run(  # noqa: S603 - 固定 argv，无 shell 拼接
             [exe, *full], cwd=None if cwd is None else str(cwd), capture_output=True, timeout=timeout, env=env,
@@ -243,10 +294,13 @@ def _git(args: list[str], *, cwd: Path | None = None, timeout: int = GIT_TIMEOUT
     except subprocess.TimeoutExpired as exc:
         raise _GitFailure("network", "git 操作超时") from exc
     except OSError as exc:
-        raise _GitFailure("other", f"git 调用失败：{exc}") from exc
+        raise _GitFailure("other", _sanitize_git_error(f"git 调用失败：{exc}", all_secrets)) from exc
     if proc.returncode != 0:
         stderr = proc.stderr.decode("utf-8", errors="replace")
-        raise _GitFailure(_classify_git_error(stderr), stderr.strip()[:400] or "git 命令失败")
+        raise _GitFailure(
+            _classify_git_error(stderr),
+            _sanitize_git_error(stderr, all_secrets) or "git 命令失败",
+        )
     return proc.stdout.decode("utf-8", errors="replace")
 
 
@@ -276,29 +330,52 @@ def _save_settings(db: GatewayDB, uid: str, fields: dict[str, Any]) -> None:
         )
 
 
-def validate_repo_dir(raw: str, *, config_data_dir: Path | None = None) -> str:
-    """仓库目录校验：绝对化、拒绝盘根与网关数据目录自身、拒绝 NUL。"""
+def _allowed_repo_root(data_dir: Path, uid: str) -> Path:
+    """按 uid 隔离的仓库允许根：`<data>/sync/repos/<uid>`。"""
+    if not UID_DIR_RE.match(uid):
+        raise RouteError(400, "uid 不合法", "INVALID_ARGUMENT")
+    return data_dir / "sync" / "repos" / uid
+
+
+def validate_repo_dir(
+    raw: str, *, config_data_dir: Path | None = None, uid: str | None = None
+) -> str:
+    """仓库目录校验：resolve 解析软链、拒绝路径中符号链接、拒绝盘根与数据目录，
+    并限定在 uid 专属允许根内（防符号链接绕过与跨用户目录访问）。"""
     if not isinstance(raw, str) or not raw.strip():
         raise RouteError(400, "repoDir 必填", "INVALID_ARGUMENT")
     if "\x00" in raw:
         raise RouteError(400, "repoDir 含非法字符", "INVALID_ARGUMENT")
-    path = Path(os.path.abspath(os.path.expanduser(raw.strip())))
-    anchor = Path(path.anchor) if path.anchor else Path("/")
-    if path == anchor:
-        raise RouteError(400, "repoDir 不能是盘根目录", "INVALID_ARGUMENT")
-    if config_data_dir is not None:
-        try:
-            if path == config_data_dir.resolve():
+    expanded = Path(os.path.expanduser(raw.strip()))
+    try:
+        path = expanded.resolve(strict=False)
+        anchor = Path(path.anchor) if path.anchor else Path("/")
+        if path == anchor:
+            raise RouteError(400, "repoDir 不能是盘根目录", "INVALID_ARGUMENT")
+        if config_data_dir is not None:
+            data_root = config_data_dir.resolve(strict=False)
+            if path == data_root or path.is_relative_to(data_root / "sync" / "ledger"):
                 raise RouteError(400, "repoDir 不能是网关数据目录", "INVALID_ARGUMENT")
-        except OSError:
-            pass
+            if uid is not None:
+                allowed = _allowed_repo_root(config_data_dir, uid).resolve(strict=False)
+                if not path.is_relative_to(allowed):
+                    raise RouteError(400, "repoDir 必须位于当前用户的专属目录内", "INVALID_ARGUMENT")
+                # 先查原始路径各级是否含软链（resolve 会把软链指向 allowed 内的成员洗白）
+                for part in (expanded, *expanded.parents):
+                    if part.is_symlink():
+                        raise RouteError(400, "repoDir 不允许包含符号链接", "INVALID_ARGUMENT")
+    except (OSError, RuntimeError) as exc:
+        raise RouteError(400, "repoDir 不合法", "INVALID_ARGUMENT") from exc
     return str(path)
 
 
-def _repo_or_fail(settings: dict[str, Any]) -> Path:
+def _repo_or_fail(settings: dict[str, Any], ctx: Context) -> Path:
     if not settings["repo_dir"]:
         raise RouteError(400, "尚未设置仓库目录", "SYNC_REPO_NOT_SET")
-    repo = Path(settings["repo_dir"])
+    checked = validate_repo_dir(
+        settings["repo_dir"], config_data_dir=ctx.deps.config.data_dir, uid=ctx.uid
+    )
+    repo = Path(checked)
     if not repo.is_dir():
         raise RouteError(400, "仓库目录不存在", "SYNC_REPO_NOT_FOUND")
     return repo
@@ -353,10 +430,15 @@ def get_sync_overview(ctx: Context) -> tuple[int, dict[str, Any]]:
         rows = [dict(r) for r in conn.execute(
             "SELECT * FROM gw_sync_remotes WHERE uid = ? ORDER BY created_ts", (ctx.uid,)
         ).fetchall()]
-    repo = Path(settings["repo_dir"]) if settings["repo_dir"] else None
+    repo: Path | None = None
+    if settings["repo_dir"]:
+        try:
+            repo = _repo_or_fail(settings, ctx)
+        except RouteError:
+            repo = None  # 历史非法 repoDir：只读展示设置，绝不执行 git
     branch = settings["branch"] or "main"
     dirty = False
-    if repo is not None and repo.is_dir():
+    if repo is not None:
         try:
             _git(["rev-parse", "--git-dir"], cwd=repo, timeout=10)
             dirty = _git(["status", "--porcelain"], cwd=repo, timeout=10).strip() != ""
@@ -382,7 +464,9 @@ def put_sync_settings(ctx: Context) -> tuple[int, dict[str, Any]]:
     fields: dict[str, Any] = {}
     if "repoDir" in ctx.body:
         raw = str(ctx.body["repoDir"] or "").strip()
-        fields["repo_dir"] = validate_repo_dir(raw, config_data_dir=ctx.deps.config.data_dir) if raw else ""
+        fields["repo_dir"] = validate_repo_dir(
+            raw, config_data_dir=ctx.deps.config.data_dir, uid=ctx.uid
+        ) if raw else ""
     if "branch" in ctx.body:
         branch = str(ctx.body["branch"] or "").strip()
         if branch and (len(branch) > 120 or branch.startswith("-") or ".." in branch):
@@ -427,6 +511,8 @@ def post_sync_remote(ctx: Context) -> tuple[int, dict[str, Any]]:
         raise RouteError(400, "url 过长", "INVALID_ARGUMENT")
     if name.startswith("-") or url.startswith("-"):
         raise RouteError(400, "name/url 不允许以 - 开头（防 git 参数注入）", "INVALID_ARGUMENT")
+    if url:
+        _assert_safe_remote_url(url)
     platform = str(ctx.body.get("platform") or "github")
     if platform not in _PLATFORMS:
         raise RouteError(400, "platform 不合法", "INVALID_ARGUMENT")
@@ -445,6 +531,8 @@ def post_sync_remote(ctx: Context) -> tuple[int, dict[str, Any]]:
     if not isinstance(enabled, bool):
         raise RouteError(400, "enabled 必须是布尔值", "INVALID_ARGUMENT")
     token = str(ctx.body.get("token") or "").strip()
+    if any(c in auth_user + token for c in ("\r", "\n")):
+        raise RouteError(400, "authUser/token 不允许换行", "INVALID_ARGUMENT")
 
     remote_id = str(ctx.body.get("id") or "").strip()
     existing = _remote_row(ctx.deps.db, ctx.uid, remote_id) if remote_id else None
@@ -484,30 +572,51 @@ def delete_sync_remote(ctx: Context) -> tuple[int, dict[str, Any]]:
     return 200, {"ok": True}
 
 
-def _authenticated_url(db: GatewayDB, ctx: Context, row: dict[str, Any]) -> str:
-    url = row["url"]
+def _remote_token(db: GatewayDB, ctx: Context, row: dict[str, Any]) -> str:
+    if not row["token_enc"]:
+        return ""
+    try:
+        return str(crypto.decrypt(row["token_enc"], ctx.master_key()))
+    except (ValueError, OSError):
+        return ""
+
+
+def _remote_auth_env(db: GatewayDB, ctx: Context, row: dict[str, Any]) -> dict[str, str]:
+    """凭据经 git env config `http.extraHeader` 传递，绝不拼进 URL userinfo。"""
+    url = str(row["url"] or "")
     if not url:
         raise RouteError(400, "远端未配置 URL", "INVALID_ARGUMENT")
-    if not row["token_enc"] or not url.startswith("https://"):
-        return url
-    token = crypto.decrypt(row["token_enc"], ctx.master_key())
-    rest = url[len("https://"):]
-    user = row["auth_user"] or "oauth2"
-    return f"https://{user}:{token}@{rest}"
+    token = _remote_token(db, ctx, row)
+    if not token or not url.startswith("https://"):
+        return {}
+    user = re.sub(r"[\r\n]", "", str(row["auth_user"] or "oauth2"))
+    token = re.sub(r"[\r\n]", "", token)
+    basic = base64.b64encode(f"{user}:{token}".encode("utf-8")).decode("ascii")
+    return {
+        "GIT_CONFIG_COUNT": "1",
+        "GIT_CONFIG_KEY_0": "http.extraHeader",
+        "GIT_CONFIG_VALUE_0": f"Authorization: Basic {basic}",
+    }
 
 
-def _record_remote_result(db: GatewayDB, uid: str, remote_id: str, ok: bool, error: str | None) -> None:
+def _record_remote_result(
+    db: GatewayDB, uid: str, remote_id: str, ok: bool, error: str | None,
+    *, secrets: Iterable[str] = (),
+) -> None:
+    clean = None if error is None else _sanitize_git_error(error, secrets)
     with db.transaction() as conn:
         conn.execute(
             "UPDATE gw_sync_remotes SET last_ok = ?, last_ts = ?, last_error = ?, updated_ts = ? WHERE id = ? AND uid = ?",
-            (1 if ok else 0, now_ms(), error, now_ms(), remote_id, uid),
+            (1 if ok else 0, now_ms(), clean, now_ms(), remote_id, uid),
         )
 
 
-def _sync_result(ok: bool, error: str | None = None, reason: str | None = None) -> dict[str, Any]:
+def _sync_result(
+    ok: bool, error: str | None = None, reason: str | None = None, *, secrets: Iterable[str] = ()
+) -> dict[str, Any]:
     result: dict[str, Any] = {"ok": ok}
     if error:
-        result["error"] = error
+        result["error"] = _sanitize_git_error(error, secrets)
     if reason:
         result["reason"] = reason
     return result
@@ -520,20 +629,22 @@ def _run_remote_action(ctx: Context, args_builder) -> tuple[int, dict[str, Any]]
     _assert_safe_remote_row(row)
     if not bool(row["enabled"]):
         return 200, _sync_result(False, "远端已停用", "other")
-    repo = _repo_or_fail(_settings_row(ctx.deps.db, ctx.uid))
+    repo = _repo_or_fail(_settings_row(ctx.deps.db, ctx.uid), ctx)
+    auth_env = _remote_auth_env(ctx.deps.db, ctx, row)
+    token = _remote_token(ctx.deps.db, ctx, row)
     try:
-        _git(args_builder(row, repo), cwd=repo)
+        _git(args_builder(row, repo), cwd=repo, extra_env=auth_env, secrets=(token,))
     except _GitFailure as exc:
-        _record_remote_result(ctx.deps.db, ctx.uid, row["id"], False, str(exc)[:400])
-        return 200, _sync_result(False, str(exc), exc.reason)
+        _record_remote_result(ctx.deps.db, ctx.uid, row["id"], False, str(exc), secrets=(token,))
+        return 200, _sync_result(False, str(exc), exc.reason, secrets=(token,))
     _record_remote_result(ctx.deps.db, ctx.uid, row["id"], True, None)
     return 200, _sync_result(True)
 
 
 def post_sync_remote_test(ctx: Context) -> tuple[int, dict[str, Any]]:
     def build(row: dict[str, Any], repo: Path) -> list[str]:
-        # ``--`` 分隔符：即使历史行漏过校验，url 也不会被解析为 git 选项
-        return ["ls-remote", "--", _authenticated_url(ctx.deps.db, ctx, row)]
+        # ``--`` 分隔符：即使历史行漏过校验，url 也不会被解析为 git 选项；凭据只走 extraHeader
+        return ["ls-remote", "--", row["url"]]
     return _run_remote_action(ctx, build)
 
 
@@ -546,7 +657,7 @@ def post_sync_remote_push(ctx: Context) -> tuple[int, dict[str, Any]]:
 
     def build(row: dict[str, Any], repo: Path) -> list[str]:
         head = _git(["rev-parse", "--abbrev-ref", "HEAD"], cwd=repo).strip() or "main"
-        args = ["push", "--", _authenticated_url(ctx.deps.db, ctx, row), f"{head}:{row['branch'] or branch}"]
+        args = ["push", "--", row["url"], f"{head}:{row['branch'] or branch}"]
         if force:
             args.insert(1, "--force")
         return args
@@ -555,7 +666,7 @@ def post_sync_remote_push(ctx: Context) -> tuple[int, dict[str, Any]]:
 
 def post_sync_commit(ctx: Context) -> tuple[int, dict[str, Any]]:
     settings = _settings_row(ctx.deps.db, ctx.uid)
-    repo = _repo_or_fail(settings)
+    repo = _repo_or_fail(settings, ctx)
     try:
         _git(["rev-parse", "--git-dir"], cwd=repo, timeout=10)
         _git(["add", "-A"], cwd=repo)
@@ -568,7 +679,7 @@ def post_sync_commit(ctx: Context) -> tuple[int, dict[str, Any]]:
         sha = _git(["rev-parse", "HEAD"], cwd=repo).strip()
     except _GitFailure as exc:
         reason = "git-missing" if exc.reason == "git-missing" else "commit-failed"
-        return 200, {"ok": False, "reason": reason, "error": str(exc)[:400]}
+        return 200, {"ok": False, "reason": reason, "error": _sanitize_git_error(str(exc))}
     return 200, {"ok": True, "sha": sha, "files": files[:200]}
 
 
@@ -577,7 +688,7 @@ def post_sync_pull(ctx: Context) -> tuple[int, dict[str, Any]]:
         raise RouteError(400, "拉取可能覆盖本机未提交改动，需要 confirm", "INVALID_ARGUMENT")
     remote_id = str(ctx.body.get("remoteId") or "").strip()
     settings = _settings_row(ctx.deps.db, ctx.uid)
-    repo = _repo_or_fail(settings)
+    repo = _repo_or_fail(settings, ctx)
     with ctx.deps.db.transaction() as conn:
         if remote_id:
             row = conn.execute(
@@ -592,20 +703,22 @@ def post_sync_pull(ctx: Context) -> tuple[int, dict[str, Any]]:
         return 200, _sync_result(False, "没有可用的启用远端", "other")
     remote = dict(row)
     _assert_safe_remote_row(remote)
+    auth_env = _remote_auth_env(ctx.deps.db, ctx, remote)
+    token = _remote_token(ctx.deps.db, ctx, remote)
     try:
-        url = _authenticated_url(ctx.deps.db, ctx, remote)
         settings_branch = settings["branch"] or "main"
-        _git(["fetch", "--", url, remote["branch"] or settings_branch], cwd=repo, timeout=120)
+        _git(["fetch", "--", remote["url"], remote["branch"] or settings_branch],
+             cwd=repo, timeout=120, extra_env=auth_env, secrets=(token,))
         _git(["merge", "FETCH_HEAD", "--ff-only"], cwd=repo, timeout=60)
     except _GitFailure as exc:
-        _record_remote_result(ctx.deps.db, ctx.uid, remote["id"], False, str(exc)[:400])
-        return 200, _sync_result(False, str(exc), exc.reason)
+        _record_remote_result(ctx.deps.db, ctx.uid, remote["id"], False, str(exc), secrets=(token,))
+        return 200, _sync_result(False, str(exc), exc.reason, secrets=(token,))
     _record_remote_result(ctx.deps.db, ctx.uid, remote["id"], True, None)
     _save_settings(ctx.deps.db, ctx.uid, {"last_sync_ts": now_ms()})
     return 200, _sync_result(True)
 
 
-# ── apply 回灌（#36/#40） ────────────────────────────────────
+# ── apply 回灌（#36/#40 + 跨 uid 归属守卫） ──────────────────
 def _ts_or_now(value: Any) -> int:
     if value is None:
         return now_ms()
@@ -614,12 +727,25 @@ def _ts_or_now(value: Any) -> int:
     return int(value)
 
 
+def _upsert_owned(conn: sqlite3.Connection, table: str, pk: str, values: dict[str, Any]) -> None:
+    """按全局主键 upsert，仅在已存在行归属当前 uid 时允许更新（双保险）。"""
+    cols = list(values)
+    assignments = ", ".join(f"{c} = excluded.{c}" for c in cols if c not in (pk, "uid"))
+    sql = (
+        f"INSERT INTO {table} ({', '.join(cols)}) VALUES ({', '.join('?' for _ in cols)})"
+        f" ON CONFLICT({pk}) DO UPDATE SET {assignments} WHERE {table}.uid = excluded.uid"
+    )
+    conn.execute(sql, tuple(values[c] for c in cols))
+
+
 def post_sync_apply(ctx: Context) -> tuple[int, dict[str, Any]]:
     settings = _settings_row(ctx.deps.db, ctx.uid)
-    repo = _repo_or_fail(settings)
+    repo = _repo_or_fail(settings, ctx)
     bundle_path = repo / SYNC_FILE_NAME
     if not bundle_path.is_file():
         raise RouteError(400, f"仓库缺少 {SYNC_FILE_NAME}，无法回灌", "SYNC_BUNDLE_MISSING")
+    if bundle_path.stat().st_size > MAX_APPLY_BUNDLE_BYTES:
+        raise RouteError(400, f"{SYNC_FILE_NAME} 超过大小上限", "ARCHIVE_TOO_LARGE")
     try:
         bundle = json.loads(bundle_path.read_text(encoding="utf-8", errors="replace"))
     except ValueError as exc:
@@ -658,68 +784,85 @@ def post_sync_apply(ctx: Context) -> tuple[int, dict[str, Any]]:
     imported = {"conversations": 0, "tasks": 0, "taskRuns": 0, "memoryItems": 0, "topics": 0}
     try:
         with ctx.deps.db.transaction() as conn:  # 单事务：异常即 ROLLBACK（#40）
+            # 写前归属校验：全局主键若已属于他人，整单 403 拒绝，绝不删除/劫持其记录
             for table, rows in parsed.items():
+                pk = APPLY_PRIMARY_KEYS.get(table, "id")
+                id_field = id_fields.get(table, "id")
                 for row in rows:
-                    row_id = row[id_fields.get(table, "id")]
+                    existing = conn.execute(
+                        f"SELECT uid FROM {table} WHERE {pk} = ?", (row[id_field],)
+                    ).fetchone()
+                    if existing is not None and existing["uid"] != ctx.uid:
+                        raise RouteError(403, "回灌包含其他用户的数据记录，已拒绝", "SYNC_UID_CONFLICT")
+            for table, rows in parsed.items():
+                pk = APPLY_PRIMARY_KEYS.get(table, "id")
+                id_field = id_fields.get(table, "id")
+                for row in rows:
+                    row_id = row[id_field]
                     if table == "plans":
-                        conn.execute(
-                            "INSERT OR REPLACE INTO plans (plan_id, uid, title, scope, due, status, done, details, meta_json, created_ts, updated_ts)"
-                            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                            (row_id, ctx.uid, str(row.get("title", "")), str(row.get("scope", "day")),
-                             row.get("due"), str(row.get("status", "todo")), 1 if row.get("done") else 0,
-                             row.get("details"), json.dumps(row.get("meta") or {}, ensure_ascii=False),
-                             _ts_or_now(row.get("createdTs")), _ts_or_now(row.get("updatedTs"))),
-                        )
+                        values = {
+                            "plan_id": row_id, "uid": ctx.uid, "title": str(row.get("title", "")),
+                            "scope": str(row.get("scope", "day")), "due": row.get("due"),
+                            "status": str(row.get("status", "todo")), "done": 1 if row.get("done") else 0,
+                            "details": row.get("details"),
+                            "meta_json": json.dumps(row.get("meta") or {}, ensure_ascii=False),
+                            "created_ts": _ts_or_now(row.get("createdTs")),
+                            "updated_ts": _ts_or_now(row.get("updatedTs")),
+                        }
                     elif table == "containers":
-                        conn.execute(
-                            "INSERT OR REPLACE INTO containers (container_id, uid, name, created_ts) VALUES (?, ?, ?, ?)",
-                            (row_id, ctx.uid, str(row.get("name", "")), _ts_or_now(row.get("createdTs"))),
-                        )
+                        values = {
+                            "container_id": row_id, "uid": ctx.uid, "name": str(row.get("name", "")),
+                            "created_ts": _ts_or_now(row.get("createdTs")),
+                        }
                     elif table == "conversations":
-                        conn.execute(
-                            "INSERT OR REPLACE INTO conversations (id, uid, title, pinned, scene, created_ts, updated_ts)"
-                            " VALUES (?, ?, ?, ?, ?, ?, ?)",
-                            (row_id, ctx.uid, str(row.get("title", "")), 1 if row.get("pinned") else 0,
-                             row.get("scene"), _ts_or_now(row.get("createdTs")), _ts_or_now(row.get("updatedTs"))),
-                        )
+                        values = {
+                            "id": row_id, "uid": ctx.uid, "title": str(row.get("title", "")),
+                            "pinned": 1 if row.get("pinned") else 0, "scene": row.get("scene"),
+                            "created_ts": _ts_or_now(row.get("createdTs")),
+                            "updated_ts": _ts_or_now(row.get("updatedTs")),
+                        }
                         imported["conversations"] += 1
                     elif table == "tasks":
-                        conn.execute(
-                            "INSERT OR REPLACE INTO tasks (id, uid, title, instruction, trigger_json, enabled, created_ts, updated_ts)"
-                            " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                            (row_id, ctx.uid, str(row.get("title", "")), str(row.get("instruction", "")),
-                             json.dumps(row.get("trigger") or {}, ensure_ascii=False),
-                             1 if row.get("enabled", True) else 0,
-                             _ts_or_now(row.get("createdTs")), _ts_or_now(row.get("updatedTs"))),
-                        )
+                        values = {
+                            "id": row_id, "uid": ctx.uid, "title": str(row.get("title", "")),
+                            "instruction": str(row.get("instruction", "")),
+                            "trigger_json": json.dumps(row.get("trigger") or {}, ensure_ascii=False),
+                            "enabled": 1 if row.get("enabled", True) else 0,
+                            "created_ts": _ts_or_now(row.get("createdTs")),
+                            "updated_ts": _ts_or_now(row.get("updatedTs")),
+                        }
                         imported["tasks"] += 1
                     elif table == "memory_items":
-                        conn.execute(
-                            "INSERT OR REPLACE INTO memory_items (id, uid, kind, status, topic, content, importance, created_ts, updated_ts)"
-                            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                            (row_id, ctx.uid, str(row.get("kind", "note")), str(row.get("status", "active")),
-                             str(row.get("topic", "")), str(row.get("content", "")), int(row.get("importance") or 0),
-                             _ts_or_now(row.get("createdTs")), _ts_or_now(row.get("updatedTs"))),
-                        )
+                        values = {
+                            "id": row_id, "uid": ctx.uid, "kind": str(row.get("kind", "note")),
+                            "status": str(row.get("status", "active")), "topic": str(row.get("topic", "")),
+                            "content": str(row.get("content", "")), "importance": int(row.get("importance") or 0),
+                            "created_ts": _ts_or_now(row.get("createdTs")),
+                            "updated_ts": _ts_or_now(row.get("updatedTs")),
+                        }
                         imported["memoryItems"] += 1
                     elif table == "gw_widgets":
-                        conn.execute(
-                            "INSERT OR REPLACE INTO gw_widgets (id, uid, kind, title, payload_json, sort, created_ts, updated_ts)"
-                            " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                            (row_id, ctx.uid, str(row.get("kind", "note")), str(row.get("title", "")),
-                             json.dumps(row.get("payload") or {}, ensure_ascii=False), int(row.get("sort") or 0),
-                             _ts_or_now(row.get("createdTs")), _ts_or_now(row.get("updatedTs"))),
-                        )
-                    elif table == "gw_agents":
-                        conn.execute(
-                            "INSERT OR REPLACE INTO gw_agents (id, uid, name, persona, identity_json, binding_json, created_ts, updated_ts)"
-                            " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                            (row_id, ctx.uid, str(row.get("name", "")), str(row.get("persona", "")),
-                             json.dumps(row.get("identity") or {}, ensure_ascii=False),
-                             json.dumps(row.get("binding") or {"skills": [], "mcps": []}, ensure_ascii=False),
-                             _ts_or_now(row.get("createdTs")), _ts_or_now(row.get("updatedTs"))),
-                        )
+                        values = {
+                            "id": row_id, "uid": ctx.uid, "kind": str(row.get("kind", "note")),
+                            "title": str(row.get("title", "")),
+                            "payload_json": json.dumps(row.get("payload") or {}, ensure_ascii=False),
+                            "sort": int(row.get("sort") or 0),
+                            "created_ts": _ts_or_now(row.get("createdTs")),
+                            "updated_ts": _ts_or_now(row.get("updatedTs")),
+                        }
+                    else:  # gw_agents
+                        values = {
+                            "id": row_id, "uid": ctx.uid, "name": str(row.get("name", "")),
+                            "persona": str(row.get("persona", "")),
+                            "identity_json": json.dumps(row.get("identity") or {}, ensure_ascii=False),
+                            "binding_json": json.dumps(row.get("binding") or {"skills": [], "mcps": []}, ensure_ascii=False),
+                            "created_ts": _ts_or_now(row.get("createdTs")),
+                            "updated_ts": _ts_or_now(row.get("updatedTs")),
+                        }
+                    _upsert_owned(conn, table, pk, values)
             # 不可在此事务内再开 db.transaction()（SQLite 单写者会锁库）；last_sync_ts 在事务外落
+    except RouteError:
+        raise
     except sqlite3.IntegrityError as exc:
         raise RouteError(400, f"回灌数据违反约束，已整体回滚：{exc}", "INVALID_ARGUMENT") from exc
     _save_settings(ctx.deps.db, ctx.uid, {"last_sync_ts": now_ms()})

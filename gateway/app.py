@@ -8,6 +8,8 @@ from __future__ import annotations
 import json
 import mimetypes
 import os
+import select
+import socket
 import sys
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -22,6 +24,7 @@ from .conversation.memory import MemoryStore
 from .im.registry import ImRegistry
 from .routes import crypto as route_crypto, dispatch
 from .routes import skills as route_skills
+from .routes.handlers import RouteError
 from .routes.store import RouteStore
 from .config import GatewayConfig
 from .db import GatewayDB, now_ms
@@ -395,13 +398,19 @@ class GatewayHandler(BaseHTTPRequestHandler):
                 return
             result = self._route(method, path, query)
             if isinstance(result, tuple):
-                status, body, cookie = result
+                if len(result) == 3:
+                    status, body, cookie = result
+                else:  # 预分发处理器可直接返回 (status, body)
+                    status, body = result
+                    cookie = None
             else:
                 status, body, cookie = 200, result, None
             self._send_json(status, body, cookie)
         except auth.AuthError as exc:
             self._send_json(exc.status, {"error": exc.message, "code": exc.code})
         except ApiError as exc:
+            self._send_json(exc.status, {"error": exc.message, "code": exc.code})
+        except RouteError as exc:  # 预分发端点（install-zip 等）直接抛 RouteError：归一状态码
             self._send_json(exc.status, {"error": exc.message, "code": exc.code})
         except SseCompleted:
             pass  # SSE 已写完并关闭
@@ -553,7 +562,18 @@ class GatewayHandler(BaseHTTPRequestHandler):
     def _stream_skill_events(self, uid: str, sid: str) -> None:
         """SSE 安装进度：断连立即终止推送并注销订阅者（#205），带心跳。"""
         app = self.gateway
-        gen = route_skills.progress_stream(uid, sid, app.db)
+        conn = self.connection
+
+        def client_alive() -> bool:
+            try:
+                readable, _, _ = select.select([conn], [], [], 0)
+                if not readable:
+                    return True
+                return conn.recv(1, socket.MSG_PEEK) != b""
+            except OSError:
+                return False
+
+        gen = route_skills.progress_stream(uid, sid, app.db, client_alive=client_alive)
         if gen is None:
             raise ApiError(404, "技能不存在", "NOT_FOUND")
         self.send_response(200)
@@ -568,7 +588,9 @@ class GatewayHandler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError, OSError):
             pass  # 客户端断连：生成器 finally 会注销订阅者
         finally:
-            gen.close()
+            close = getattr(gen, "close", None)
+            if close is not None:
+                close()
         raise SseCompleted()
 
     def _serve_static(self, method: str, path: str) -> None:

@@ -19,12 +19,14 @@ import queue
 import re
 import shutil
 import subprocess
+import sys
 import tarfile
 import threading
+import time
 import uuid
 import zipfile
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Callable, Iterator
 from urllib.request import Request
 
 from ..db import GatewayDB, now_ms
@@ -65,8 +67,12 @@ class InstallError(Exception):
     """安装管线内可预期失败：转 failed 事件而非未捕获异常。"""
 
 
-# ── 进度中枢（#41/#205） ─────────────────────────────────────
+# ── 进度中枢（#41/#205 + 内存上限） ──────────────────────────
 _TERMINATE = object()
+MAX_HUB_ENTRIES = 512                # _entries LRU 上限（防历史安装无限堆积）
+HUB_ENTRY_TTL_S = 3600.0             # 条目空闲淘汰 TTL
+MAX_SUBSCRIBERS_PER_ENTRY = 64       # 单条目的订阅者上限
+MAX_SUBSCRIBER_QUEUE = 64            # 订阅队列 maxsize：慢订阅者主动注销
 
 
 class _ProgressEntry:
@@ -74,14 +80,32 @@ class _ProgressEntry:
         self.history: list[dict[str, Any]] = []
         self.subscribers: list[queue.Queue[Any]] = []
         self.lock = threading.Lock()
+        self.last_touch = time.monotonic()
 
 
 class ProgressHub:
-    """安装进度：history + 订阅者广播；重复入队复用条目只清 history，不丢订阅者（#41）。"""
+    """安装进度：history + 订阅者广播；重复入队复用条目只清 history，不丢订阅者（#41）。
+
+    内存有界：条目按 TTL/LRU 淘汰；订阅队列设 maxsize，满时注销慢订阅者；
+    单条目订阅数设上限，防止 stalled SSE 客户端长期堆积（#205）。
+    """
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._entries: dict[str, _ProgressEntry] = {}
+
+    def _evict_locked(self) -> None:
+        now = time.monotonic()
+        expired = [k for k, e in self._entries.items() if now - e.last_touch > HUB_ENTRY_TTL_S]
+        for key in expired:
+            entry = self._entries.pop(key)
+            with entry.lock:
+                entry.subscribers.clear()
+        while len(self._entries) > MAX_HUB_ENTRIES:
+            key = min(self._entries, key=lambda k: self._entries[k].last_touch)
+            entry = self._entries.pop(key)
+            with entry.lock:
+                entry.subscribers.clear()
 
     def _entry(self, key: str) -> _ProgressEntry:
         with self._lock:
@@ -89,33 +113,57 @@ class ProgressHub:
             if entry is None:
                 entry = _ProgressEntry()
                 self._entries[key] = entry
+            else:
+                entry.last_touch = time.monotonic()
+            self._evict_locked()  # 插入后再淘汰：保证 _entries 长度始终 ≤ 上限
             return entry
 
     def reset(self, key: str) -> None:
         """新一轮安装：复用条目、仅重置 history（#41）。"""
-        with self._entry(key).lock:
-            self._entry(key).history.clear()
+        entry = self._entry(key)
+        with entry.lock:
+            entry.history.clear()
+
+    @staticmethod
+    def _drop_slow(entry: _ProgressEntry, sub: queue.Queue[Any]) -> None:
+        """队列已满：注销慢订阅者，绝不阻塞安装工作线程。"""
+        with entry.lock:
+            if sub in entry.subscribers:
+                entry.subscribers.remove(sub)
 
     def emit(self, key: str, event: dict[str, Any]) -> None:
         entry = self._entry(key)
         with entry.lock:
             entry.history.append(event)
             del entry.history[:-MAX_PROGRESS_HISTORY]
+            entry.last_touch = time.monotonic()
             subscribers = list(entry.subscribers)
-        for sub in subscribers:
-            sub.put(dict(event))
+        events = [dict(event)]
         if event.get("phase") in ("done", "failed"):
-            for sub in subscribers:
-                sub.put(_TERMINATE)
+            events.append(_TERMINATE)
+        for sub in subscribers:
+            for item in events:
+                try:
+                    sub.put_nowait(item)
+                except queue.Full:
+                    self._drop_slow(entry, sub)
+                    break
 
     def subscribe(self, key: str) -> queue.Queue[Any]:
-        sub: queue.Queue[Any] = queue.Queue()
-        with self._entry(key).lock:
-            self._entry(key).subscribers.append(sub)
+        sub: queue.Queue[Any] = queue.Queue(maxsize=MAX_SUBSCRIBER_QUEUE)
+        entry = self._entry(key)
+        with entry.lock:
+            if len(entry.subscribers) >= MAX_SUBSCRIBERS_PER_ENTRY:
+                entry.subscribers.pop(0)  # 淘汰最早的订阅者，保持有界
+            entry.subscribers.append(sub)
+            entry.last_touch = time.monotonic()
         return sub
 
     def unsubscribe(self, key: str, sub: queue.Queue[Any]) -> None:
-        entry = self._entry(key)
+        with self._lock:
+            entry = self._entries.get(key)
+        if entry is None:
+            return
         with entry.lock:
             if sub in entry.subscribers:
                 entry.subscribers.remove(sub)
@@ -160,10 +208,14 @@ class InstallQueue:
             try:
                 run_install_pipeline(job)
             except Exception as exc:  # noqa: BLE001 - 管线兜底：转 failed 事件
+                # 详细异常只写服务端日志；对用户只给可读摘要 + 稳定错误码，不泄漏路径/子进程输出
+                sys.stderr.write(f"[gateway] skill install pipeline failed: {exc!r}\n")
+                message = "安装管线异常，请稍后重试（SKILL_INSTALL_FAILED）"
                 HUB.emit(f"{job.uid}/{job.sid}", {
-                    "percent": 100, "phase": "failed", "error": f"安装管线异常：{exc!r}",
+                    "percent": 100, "phase": "failed", "error": message,
+                    "code": "SKILL_INSTALL_FAILED",
                 })
-                _mark_failed(job.db, job.uid, job.sid, f"安装管线异常：{exc!r}")
+                _mark_failed(job.db, job.uid, job.sid, message)
 
 
 QUEUE = InstallQueue()
@@ -240,15 +292,20 @@ def _safe_member_path(name: str) -> Path | None:
     return Path(*parts)
 
 
-def _check_entry_limit(name: str, size: int, state: dict[str, int]) -> None:
+def _precheck_entry_limit(name: str, size: int, state: dict[str, int]) -> None:
+    """落盘前只读预检（不累加计数，避免与提交计数重复）。"""
     if size > MAX_FILE_BYTES:
         raise ArchiveError(f"归档条目过大：{name}")
+    if state["total"] + size > MAX_TOTAL_BYTES:
+        raise ArchiveError("归档展开总量超过上限")
+    if state["count"] + 1 > MAX_ENTRIES:
+        raise ArchiveError("归档条目数超过上限")
+
+
+def _check_entry_limit(name: str, size: int, state: dict[str, int]) -> None:
+    _precheck_entry_limit(name, size, state)
     state["total"] += size
     state["count"] += 1
-    if state["total"] > MAX_TOTAL_BYTES:
-        raise ArchiveError("归档展开总量超过上限")
-    if state["count"] > MAX_ENTRIES:
-        raise ArchiveError("归档条目数超过上限")
 
 
 def unpack_archive(data: bytes, dest: Path) -> list[str]:
@@ -276,8 +333,7 @@ def unpack_archive(data: bytes, dest: Path) -> list[str]:
                     raise ArchiveError(f"归档包含不安全路径：{info.filename}")
                 if info.is_dir():
                     continue
-                if info.file_size > MAX_FILE_BYTES:
-                    raise ArchiveError(f"归档条目过大：{info.filename}")  # 展开前拒绝（#43）
+                _precheck_entry_limit(info.filename, info.file_size, state)  # 展开前拒绝（#43）
                 # 分块解压限幅：绝不把条目一次性读进内存（zip bomb 防御，与 tar 分支同标准），
                 # 边解压边落盘、64KB 分块、累计超 MAX_FILE_BYTES 即拒；
                 # 伪造头/CRC 损坏统一收敛为 ArchiveError（原 BadZipFile 会逃逸成 500）
@@ -308,14 +364,27 @@ def unpack_archive(data: bytes, dest: Path) -> list[str]:
                         raise ArchiveError(f"归档包含不安全路径：{member.name}")
                     if not member.isfile():
                         raise ArchiveError(f"归档包含非常规成员：{member.name}")
-                    _check_entry_limit(member.name, member.size, state)  # 展开前检查（#43/#44）
+                    _precheck_entry_limit(member.name, member.size, state)  # 展开前拒绝（#43）
                     extracted = tf.extractfile(member)
                     if extracted is None:
                         continue
-                    payload = extracted.read(MAX_FILE_BYTES + 1)
-                    if len(payload) > MAX_FILE_BYTES:
-                        raise ArchiveError(f"归档条目过大：{member.name}")
-                    write_member(target, payload, 0o600)
+                    # 与 zip 分支同标准：流式分块解压限幅，避免 tar bomb 全量入内存；
+                    # 计数只在 write_member 中累加一次（不再预检重复计数）
+                    full = dest / target
+                    full.parent.mkdir(parents=True, exist_ok=True)
+                    written = 0
+                    with extracted as src, open(full, "wb") as out:
+                        while True:
+                            chunk = src.read(64 * 1024)
+                            if not chunk:
+                                break
+                            written += len(chunk)
+                            if written > MAX_FILE_BYTES:
+                                raise ArchiveError(f"归档条目过大：{member.name}")
+                            out.write(chunk)
+                    os.chmod(full, 0o600)
+                    _check_entry_limit(member.name, written, state)
+                    record(full, written)
         except tarfile.TarError as exc:
             raise ArchiveError(f"归档无法解析：{exc}") from exc
     return names
@@ -435,7 +504,7 @@ def run_install_pipeline(job: _Job) -> None:
         return
 
     if not docker_up:
-        # 降级：本地校验通过即就绪，无沙箱镜像（响应与列表注明 install_mode=local）
+        # 降级：本地校验通过即就绪，无沙箱镜像（响应与列表注明 installMode='local'）
         _update_skill(job.db, uid, sid, {"status": "ready", "install_mode": "local", "install_error": None})
         _emit(uid, sid, "done", 100, "本地校验通过（无 Docker，未固化沙箱镜像）")
         return
@@ -689,15 +758,29 @@ def delete_skill(ctx: Context) -> tuple[int, dict[str, Any]]:
     return 200, {"ok": True}
 
 
-def progress_stream(uid: str, sid: str, db: GatewayDB) -> Iterator[str] | None:
-    """SSE 事件流：无技能返回 None（404）；终态后结束；心跳由调用方超时产生。"""
+def progress_stream(
+    uid: str, sid: str, db: GatewayDB, *, client_alive: Callable[[], bool] | None = None
+) -> Iterator[str] | None:
+    """SSE 事件流：无技能返回 None（404）；终态后结束；15s 心跳与断连检测（#205）。
+
+    HTTP 层传入 client_alive 后每 1s 探测对端是否关闭，断连立即 return 注销订阅者，
+    不等下一个 15s 心跳周期；无 client_alive 时保持原有 15s 超时心跳语义。
+    """
     row = _skill_row(db, uid, sid)
     if row is None:
         return None
     key = f"{uid}/{sid}"
+    history = HUB.snapshot(key)
+    if row["status"] in ("ready", "failed") and not any(
+        e.get("phase") in ("done", "failed") for e in history
+    ):
+        # 已终态但无历史进度（如粘贴安装/进程重启）：直接补发终态事件并关闭，避免 SSE 空等心跳
+        terminal = {"phase": "done" if row["status"] == "ready" else "failed", "percent": 100}
+        return iter([f"data: {json.dumps(terminal, ensure_ascii=False)}\n\n"])
 
     def gen() -> Iterator[str]:
         sub = HUB.subscribe(key)
+        last_ping = time.monotonic()
         try:
             for event in HUB.snapshot(key):
                 yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
@@ -705,9 +788,13 @@ def progress_stream(uid: str, sid: str, db: GatewayDB) -> Iterator[str] | None:
                     return
             while True:
                 try:
-                    item = sub.get(timeout=15.0)
+                    item = sub.get(timeout=1.0 if client_alive is not None else 15.0)
                 except queue.Empty:
-                    yield ": ping\n\n"  # 心跳保活（#205）
+                    if client_alive is not None and not client_alive():
+                        return  # 断连立即注销订阅者（#205）
+                    if client_alive is None or time.monotonic() - last_ping >= 15.0:
+                        last_ping = time.monotonic()
+                        yield ": ping\n\n"  # 心跳保活（#205）
                     continue
                 if item is _TERMINATE:
                     return
