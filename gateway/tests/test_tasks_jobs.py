@@ -71,6 +71,35 @@ class ScheduleSemanticsTest(unittest.TestCase):
         ended = validate_trigger({"kind": "interval", "every": 1, "unit": "day", "startTs": ts("2026-12-01T00:00:00"), "endTs": ts("2026-12-05T23:59:59")})
         self.assertIsNone(next_due(ended, ts("2026-12-06T00:00:00"), 0))
 
+    def test_next_due_with_nonzero_tz(self) -> None:
+        # P0（#272 测试缺口）：tz≠0 的换日与归星期——此前调度数学几乎全部 tz=0
+        from datetime import timedelta
+
+        def local_at(ms: int, tz: int) -> datetime:
+            return datetime.fromtimestamp(ms / 1000, tz=timezone(timedelta(minutes=tz)))
+
+        # tz=480（UTC+8）：cron "5 0 * * *" 本地 00:05 = UTC 前一日 16:05，跨午夜换日
+        due = next_due({"kind": "cron", "expr": "5 0 * * *"}, ts("2026-06-10T10:00:00"), 480)
+        self.assertEqual(due, ts("2026-06-10T16:05:00"))
+        self.assertEqual(local_at(due, 480).strftime("%Y-%m-%d %H:%M"), "2026-06-11 00:05")
+
+        # tz=480：weekly days=[1]（周一）本地 00:30 = UTC 周日 16:30——按 UTC 归星期会错一天
+        due = next_due({"kind": "weekly", "days": [1], "time": "00:30"}, ts("2026-06-08T12:00:00"), 480)
+        self.assertEqual(due, ts("2026-06-14T16:30:00"))
+        self.assertEqual(local_at(due, 480).isoweekday(), 1)  # 本地是周一
+        self.assertEqual(local_at(due, 0).isoweekday(), 7)  # UTC 是周日
+
+        # tz=-720 极值：daily 08:00 本地 = UTC 同日 20:00
+        due = next_due({"kind": "daily", "time": "08:00"}, ts("2026-06-10T05:00:00"), -720)
+        self.assertEqual(due, ts("2026-06-10T20:00:00"))
+        self.assertEqual(local_at(due, -720).strftime("%Y-%m-%d %H:%M"), "2026-06-10 08:00")
+
+        # tz=-720：weekly days=[7]（周日）本地 23:00 = UTC 次日 11:00——跨日归星期
+        due = next_due({"kind": "weekly", "days": [7], "time": "23:00"}, ts("2026-06-08T10:00:00"), -720)
+        self.assertEqual(due, ts("2026-06-08T11:00:00"))
+        self.assertEqual(local_at(due, -720).isoweekday(), 7)
+        self.assertEqual(local_at(due, 0).isoweekday(), 1)
+
     def test_input_validation_rejects_bad_values(self) -> None:
         # #136：非法 tz / enabled / 触发器在写入前拒绝
         with self.assertRaises(TriggerError):
@@ -317,9 +346,12 @@ class SeamTasksJobsTest(unittest.TestCase):
 
     def test_job_run_conflict_on_running(self) -> None:
         # #109：同 (job, runDate) 已有 running 行时 409
+        # （running 行需新鲜：超 30 分钟的遗留行按 stale 自愈转 failed，见 JobGuardrailsTest）
+        from gateway.db import now_ms
+
         self.seed_job(output_dir=str(Path(self.tmp.name) / "output3"))
         uid = self.req_uid
-        self.store.begin_job_run(uid, "job-test-1", "2026-12-31", "run-running", 0)
+        self.store.begin_job_run(uid, "job-test-1", "2026-12-31", "run-running", now_ms() - 60_000)
         status, body = self.req("POST", "/api/jobs/job-test-1/run")
         self.assertEqual(status, 409)
         self.assertEqual(body["code"], "RUN_CONFLICT")
@@ -395,6 +427,70 @@ class SchedulerDispatchTest(unittest.TestCase):
         # 再次 tick：锚点已推进到 run 记录，不重复触发
         summary = self.scheduler.tick(now + 60_000)
         self.assertEqual(summary["jobsRan"], 0)
+
+
+class JobGuardrailsTest(unittest.TestCase):
+    """#272 审查修复回归：源 scheme 白名单 / outputDir 越界拒绝 / stale running 自愈。"""
+
+    def _make_store(self) -> tuple[RouteStore, Path]:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        data = Path(tmp.name) / "data"
+        db = GatewayDB(data / "gateway.db")
+        store = RouteStore(db)
+        return store, data
+
+    def test_fetch_source_rejects_non_http_schemes(self) -> None:
+        # 🟠 #272：file:// 可经 urlopen 读本地文件写进产出 md——仅放行 http/https
+        from gateway.routes.handlers import _fetch_source
+
+        for url in ("file:///etc/passwd", "file:///C:/Windows/win.ini", "ftp://example.com/x", "", "C:/boot.ini"):
+            with self.assertRaises(ValueError, msg=url):
+                _fetch_source(url)
+
+    def test_run_job_rejects_unsafe_output_dir(self) -> None:
+        # 🟠 #272：outputDir 无校验可写宿主机任意目录——写入前拒绝并留 failed 痕
+        from gateway.routes.handlers import run_job
+
+        store, data = self._make_store()
+        now = ts("2026-12-31T09:00:00")
+        # 拒绝：数据目录本身、其上层（含临时根）、裸 ~ 主目录
+        for i, bad in enumerate((str(data), str(data.parent), "~")):
+            store.insert_job("u1", f"job-guard-{i}", {"title": "越界简报", "outputDir": bad, "cron": "0 9 * * *"})
+            job = store.get_job("u1", f"job-guard-{i}")
+            assert job is not None
+            outcome, run = run_job(store, "u1", job, run_date="2026-12-31", now=now, fetcher=lambda url: "")
+            self.assertEqual(outcome, "failed", bad)
+            self.assertEqual(run["errorCode"], "OUTPUT_DIR_INVALID", bad)
+            self.assertIsNone(run["outputPath"], bad)
+        # 合法目录仍可正常产出
+        ok_dir = data.parent / "out-ok"
+        store.insert_job("u1", "job-ok", {"title": "正常简报", "outputDir": str(ok_dir), "cron": "0 9 * * *"})
+        job = store.get_job("u1", "job-ok")
+        assert job is not None
+        outcome, run = run_job(store, "u1", job, run_date="2026-12-31", now=now, fetcher=lambda url: "内容")
+        self.assertEqual(outcome, "ok")
+        self.assertTrue(Path(run["outputPath"]).exists())
+
+    def test_stale_running_self_heals(self) -> None:
+        # 🟠 #272：进程在 begin 与 finish 之间崩溃遗留 running 行，(job, run_date)
+        # 永久 conflict、调度器每 tick 重试——超阈值自动转 failed 并放行新 run
+        from gateway.db import now_ms
+
+        store, _data = self._make_store()
+        uid, job_id = "u1", "job-stale"
+        # 1 分钟前的 running 行：未超阈值，仍 conflict
+        store.begin_job_run(uid, job_id, "2026-12-31", "run-old", now_ms() - 60_000)
+        self.assertEqual(store.begin_job_run(uid, job_id, "2026-12-31", "run-new", now_ms()), "conflict")
+        # 把遗留行拨到 31 分钟前：超阈值 → 自动转 failed 并放行
+        stale_ts = now_ms() - 31 * 60 * 1000
+        with store.transaction() as conn:
+            conn.execute("UPDATE gw_job_runs SET started_ts = ? WHERE run_id = 'run-old'", (stale_ts,))
+        self.assertEqual(store.begin_job_run(uid, job_id, "2026-12-31", "run-new", now_ms()), "created")
+        with store.transaction() as conn:
+            row = conn.execute("SELECT status, error_code FROM gw_job_runs WHERE run_id = 'run-old'").fetchone()
+        self.assertEqual(row["status"], "failed")
+        self.assertEqual(row["error_code"], "STALE_RUNNING_TIMEOUT")
 
 
 if __name__ == "__main__":
