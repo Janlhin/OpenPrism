@@ -10,18 +10,23 @@ import hashlib
 import io
 import json
 import os
+import re
+import struct
+import subprocess
 import tempfile
 import time
 import unittest
 import zipfile
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
 from gateway.config import GatewayConfig
 from gateway.db import GatewayDB
 from gateway.routes import dispatch
 from gateway.routes import handlers as H
 from gateway.routes import mcps as MCP
+from gateway.routes import netguard
 from gateway.routes import skills as SK
 from gateway.routes import sync as SYNC
 from gateway.routes.store import RouteStore
@@ -483,6 +488,218 @@ class GitSyncTest(SyncRoutesBaseTest):
             ids = [r["id"] for r in conn.execute("SELECT id FROM conversations WHERE uid = ?", (UID1,)).fetchall()]
         self.assertNotIn("c2", ids)  # 回滚：坏行之前的写全部撤销
         self.assertIn("c-keep", ids)
+
+    def test_remote_rejects_leading_dash_name_and_url(self) -> None:  # git 参数注入
+        self.call("PUT", "/api/sync/settings", {"repoDir": str(self.make_repo())})
+        for payload in (
+            {"name": "-oProxyCommand=calc", "url": "https://github.com/a/b.git"},
+            {"name": "origin", "url": "--upload-pack=touch /tmp/pwned"},
+        ):
+            status, _ = self.call("POST", "/api/sync/remotes", {
+                **payload, "enabled": False, "platform": "github", "repoType": "",
+            })
+            self.assertEqual(status, 400, payload)
+
+    def test_legacy_malicious_remote_row_blocked_before_git(self) -> None:
+        # 历史行兜底：绕过入库校验直接插入恶意 url，git 调用前必须被拒绝
+        with self.db.transaction() as conn:
+            conn.execute(
+                "INSERT INTO gw_sync_remotes (id, uid, name, url, branch, auth_user, token_enc, enabled,"
+                " platform, repo_type, created_ts, updated_ts)"
+                " VALUES ('r-evil', ?, 'origin', '--upload-pack=touch /tmp/pwned', 'main', '', '', 1,"
+                " 'github', '', 1, 1)",
+                (UID1,),
+            )
+        status, _ = self.call("POST", "/api/sync/remotes/r-evil/test")
+        self.assertEqual(status, 400)
+
+
+class SkillsDockerPipelineTest(SyncRoutesBaseTest):
+    """Docker 安装管线测试（此前全程 OP_SKILLS_DOCKER=0 零覆盖）。
+
+    注入 fake `_docker` 函数 + 假 docker 可执行路径，验证 inspect→run→cp→exec→commit
+    成功链、各阶段超时/失败转 failed、失败容器的独立 rm -f 清理且保留原始错误。
+    """
+
+    def setUp(self) -> None:
+        super().setUp()
+        os.environ["OP_SKILLS_DOCKER"] = "1"  # 本类强制启用 docker 分支（fake 执行器）
+
+    def make_installing_skill(self) -> tuple[str, Path, SK._Job]:
+        sid = SK._create_skill_row(self.db, UID1, name="docker-skill", description="",
+                                   when_to_use="", body="x", status="installing", install_mode="local")
+        root = SK.skill_dir(self.data, UID1, sid)
+        root.mkdir(parents=True)
+        (root / "SKILL.md").write_bytes(SKILL_MD)
+        (root / "run.py").write_bytes(GOOD_PY)
+        return sid, root, SK._Job(UID1, sid, db=self.db, data_dir=self.data)
+
+    def fake_docker(self, calls: list[tuple[list[str], int]], *,
+                    fail_stage: str | None = None, timeout_stage: str | None = None):
+        def fake(args: list[str], *, timeout: int, input_bytes: bytes | None = None):
+            calls.append((list(args), timeout))
+            if args[0] == timeout_stage:
+                # 模拟 SK._docker 对 TimeoutExpired 的收敛行为
+                raise SK.InstallError(f"docker {' '.join(args[:2])} 超时（{timeout}s）")
+            if args[0] == fail_stage:
+                return subprocess.CompletedProcess(args, 1, b"", b"boom")
+            return subprocess.CompletedProcess(args, 0, b"ok", b"")
+        return fake
+
+    def run_pipeline(self, fake) -> None:
+        sid, root, job = self.make_installing_skill()
+        with mock.patch.object(SK, "_docker", fake), \
+                mock.patch.object(SK.shutil, "which", return_value="/fake/docker"):
+            SK.run_install_pipeline(job)
+        return sid
+
+    def test_docker_pipeline_success_chain(self) -> None:
+        calls: list[tuple[list[str], int]] = []
+        sid = self.run_pipeline(self.fake_docker(calls))
+        stages = [list(args) for args, _ in calls]
+        self.assertEqual(stages, [
+            ["image", "inspect", SK._BASE_IMAGE],
+            ["run", "-d", "--name", mock.ANY, SK._BASE_IMAGE, "sleep", "600"],
+            ["cp", mock.ANY, mock.ANY],
+            ["exec", mock.ANY, "python", "-c", mock.ANY],
+            ["commit", mock.ANY, mock.ANY],
+            ["rm", "-f", mock.ANY],  # 成功链也清理临时容器（#32）
+        ])
+        timeouts = {args[0]: t for args, t in calls}
+        self.assertEqual(timeouts, {"image": 30, "run": 60, "cp": 120, "exec": 180, "commit": 120, "rm": 5})
+        with self.db.transaction() as conn:
+            row = conn.execute("SELECT status, install_mode, image_tag, install_error FROM gw_skills WHERE id = ?", (sid,)).fetchone()
+        self.assertEqual(row["status"], "ready")
+        self.assertEqual(row["install_mode"], "docker")
+        self.assertEqual(row["image_tag"], f"gw-skill-{UID1[:8]}-{sid[:8]}:1")
+        self.assertIsNone(row["install_error"])
+
+    def test_docker_stage_timeout_marks_failed_and_cleans_container(self) -> None:
+        calls: list[tuple[list[str], int]] = []
+        sid = self.run_pipeline(self.fake_docker(calls, timeout_stage="cp"))
+        stages = [list(args) for args, _ in calls]
+        self.assertEqual(stages, [
+            ["image", "inspect", SK._BASE_IMAGE],
+            ["run", "-d", "--name", mock.ANY, SK._BASE_IMAGE, "sleep", "600"],
+            ["cp", mock.ANY, mock.ANY],
+            ["rm", "-f", mock.ANY],  # 失败容器独立清理
+        ])
+        self.assertEqual(calls[-1][1], SK._DOCKER_TIMEOUTS["cleanup"])  # 清理走 5s 短超时
+        with self.db.transaction() as conn:
+            row = conn.execute("SELECT status, install_error FROM gw_skills WHERE id = ?", (sid,)).fetchone()
+        self.assertEqual(row["status"], "failed")
+        self.assertIn("超时", row["install_error"])  # 保留原始错误
+
+    def test_docker_exec_failure_preserves_error_and_cleans(self) -> None:
+        calls: list[tuple[list[str], int]] = []
+        sid = self.run_pipeline(self.fake_docker(calls, fail_stage="exec"))
+        rm_calls = [args for args, _ in calls if args[0] == "rm"]
+        self.assertEqual(len(rm_calls), 1)
+        self.assertEqual(rm_calls[0][:2], ["rm", "-f"])
+        with self.db.transaction() as conn:
+            row = conn.execute("SELECT status, install_error FROM gw_skills WHERE id = ?", (sid,)).fetchone()
+        self.assertEqual(row["status"], "failed")
+        self.assertIn("容器内验证未通过", row["install_error"])
+
+    def test_docker_base_image_missing_fails_without_cleanup(self) -> None:
+        calls: list[tuple[list[str], int]] = []
+        sid = self.run_pipeline(self.fake_docker(calls, fail_stage="image"))
+        self.assertEqual([list(args) for args, _ in calls], [["image", "inspect", SK._BASE_IMAGE]])
+        self.assertFalse(any(a[0] == "rm" for a, _ in calls))  # 容器未启动：无清理
+        with self.db.transaction() as conn:
+            row = conn.execute("SELECT status, install_error FROM gw_skills WHERE id = ?", (sid,)).fetchone()
+        self.assertEqual(row["status"], "failed")
+        self.assertIn("基础镜像", row["install_error"])
+
+
+class NetGuardSecurityTest(SyncRoutesBaseTest):
+    """fetch_archive 共享 SSRF 防御 + zip bomb 有界解压 + git 参数注入回归。"""
+
+    def test_fetch_archive_rejects_internal_targets_without_request(self) -> None:
+        class _Boom:
+            def open(self, *a: Any, **kw: Any) -> Any:
+                raise AssertionError("校验失败不应发起任何网络请求")
+
+        with mock.patch.object(netguard, "_resolve_host", lambda host: ["192.168.0.9"]), \
+                mock.patch.object(netguard, "OPENER", _Boom()):
+            for url in ("http://rebind.example/pack.zip",  # DNS 解析到私网
+                        "http://127.0.0.1:9/pack.zip",     # IP 直写环回
+                        "http://169.254.169.254/pack.zip",  # 链路本地
+                        "http://user:pw@example.com/pack.zip",  # 内嵌凭据
+                        "ftp://example.com/pack.zip"):
+                with self.assertRaises(H.RouteError) as caught:
+                    SK.fetch_archive(url)
+                self.assertEqual(caught.exception.status, 400, url)
+
+    def test_fetch_archive_rejects_redirect(self) -> None:
+        class _RedirectOpener:
+            def open(self, *a: Any, **kw: Any) -> Any:
+                raise netguard.RedirectBlocked("目标返回重定向，已拒绝")
+
+        with mock.patch.object(netguard, "OPENER", _RedirectOpener()):
+            with self.assertRaises(H.RouteError) as caught:
+                SK.fetch_archive("https://public.example/pack.zip")
+            self.assertEqual(caught.exception.status, 400)
+
+    def test_install_url_rejects_private_source(self) -> None:
+        with mock.patch.object(netguard, "_resolve_host", lambda host: ["10.0.0.5"]):
+            status, body = self.call("POST", "/api/skills/install", {"source": "http://rebind.example/pack.zip"})
+            self.assertEqual(status, 400)
+
+    def test_zip_bomb_with_forged_header_rejected(self) -> None:
+        # 构造声明 file_size=10、实际解压 2MB 的炸弹：改写本地头与中央目录的 uncompressed size。
+        # 旧实现 zf.read(info) 会把伪造头的损坏包炸成未捕获 BadZipFile（500）；
+        # 新实现分块流式落盘 + CRC 损坏统一收敛 ArchiveError → 400
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("SKILL.md", SKILL_MD)
+            zf.writestr("bomb.bin", b"\0" * (2 * 1024 * 1024))
+        raw = bytearray(buf.getvalue())
+        lie = struct.pack("<I", 10)
+        cds = [m.start() for m in re.finditer(b"PK\x01\x02", bytes(raw))]
+        lfhs = [m.start() for m in re.finditer(b"PK\x03\x04", bytes(raw))]
+        raw[cds[1] + 24:cds[1] + 28] = lie
+        raw[lfhs[1] + 22:lfhs[1] + 26] = lie
+        with self.assertRaises(H.RouteError) as caught:
+            SK.install_zip_upload(UID1, make_multipart(bytes(raw)),
+                                  "multipart/form-data; boundary=x", self.ctx())
+        self.assertEqual(caught.exception.status, 400)
+
+    def test_zip_chunked_read_rejects_over_limit_member(self) -> None:
+        # 收紧单文件上限，验证超大成员解压被拒且收敛为 400（上限回归）
+        data = make_zip({"SKILL.md": SKILL_MD, "big.bin": b"\0" * (2 * 1024 * 1024)})
+        with mock.patch.object(SK, "MAX_FILE_BYTES", 1024):
+            with self.assertRaises(H.RouteError) as caught:
+                SK.install_zip_upload(UID1, make_multipart(data),
+                                      "multipart/form-data; boundary=x", self.ctx())
+        self.assertEqual(caught.exception.status, 400)
+
+
+class McpRebindingTest(SyncRoutesBaseTest):
+    """MCP 调用期 DNS rebinding 回归：注册公网合法、调用时解析漂移到私网 → 拒绝。"""
+
+    def test_tools_call_rechecks_url_at_call_time(self) -> None:
+        orig_resolve = MCP._resolve_host
+        self.addCleanup(setattr, MCP, "_resolve_host", orig_resolve)
+        MCP._resolve_host = lambda host: ["93.184.216.34"]  # 注册时解析为公网
+        status, res = self.call("POST", "/api/mcps", {"name": "rebind", "url": "https://rebind.example/mcp"})
+        self.assertEqual(status, 200)
+        mid = res["id"]
+        MCP._resolve_host = lambda host: ["10.0.0.9"]  # 调用期 DNS 漂移到私网
+        calls: list[Any] = []
+        orig_call = MCP.mcp_call
+
+        def spy(*a: Any, **kw: Any) -> Any:
+            calls.append(1)
+            return orig_call(*a, **kw)
+
+        MCP.mcp_call = spy  # type: ignore[assignment]
+        try:
+            status, body = self.call("POST", f"/api/mcps/{mid}/tools")
+        finally:
+            MCP.mcp_call = orig_call  # type: ignore[assignment]
+        self.assertEqual(status, 400)  # 与注册期拒绝语义一致（INVALID_ARGUMENT 400）
+        self.assertEqual(calls, [])  # 校验未通过绝不发起远端调用
 
 
 if __name__ == "__main__":
