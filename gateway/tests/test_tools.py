@@ -56,7 +56,7 @@ class ControlledToolsTest(unittest.TestCase):
             preview = tools.call("rtc_preview", {"title": "交报表", "when": "明天下午三点"}, uid="u1")
             self.assertTrue(preview["ok"])
             self.assertEqual(mock.last_body["command"], "due")
-            self.assertTrue(mock.last_body["params"]["dryRun"])
+            self.assertTrue(mock.last_body["params"]["dry_run"])
             self.assertIsNone(mock.last_body["idempotencyKey"])
 
             created = tools.call("rtc_create", {"title": "交报表", "when": "明天下午三点"}, uid="u1", locale="en", idempotency_key="fixed-key")

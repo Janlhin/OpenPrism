@@ -87,6 +87,55 @@ def workspace_for_uid(uid: str, data_dir: Path | str) -> Path:
     return workspace
 
 
+
+# 缝 B 参数白名单：网关侧字段（planId/done/scope/tz 等）不得透传给 RTC 核 CLI，
+# 只把与提醒相关的字段按核参数名映射过去；日期/时间判定全在 RTC 核内。
+_RTC_ALLOWED: dict[str, frozenset[str]] = {
+    "status": frozenset({"context", "now"}),
+    "schedule": frozenset({"date", "from", "days", "month", "json"}),
+    "history": frozenset({"date", "month", "range", "json"}),
+    "due": frozenset({"now", "dry_run", "bootstrap", "dryRun"}),
+    "plan": frozenset({"force", "reset_ringing", "for_date", "dry_run", "preview", "now", "dryRun"}),
+    "create": frozenset({"title", "when", "start", "end", "rrule", "owner", "deadline", "pre_remind", "ddl_ladder", "snooze", "uid"}),
+    "add-window": frozenset({"id", "label", "start", "end", "interval", "repeat", "ack", "ack_policy", "checklist", "oneoff", "date", "update", "dry_run", "window", "title", "window_id"}),
+    "edit": frozenset({"uid", "alias", "title", "start", "end", "rrule", "owner", "deadline", "pre_remind", "ddl_ladder", "snooze"}),
+    "ack": frozenset({"window", "text", "date", "source", "event_id", "snooze", "windowId", "note"}),
+    "postpone": frozenset({"window", "to", "days", "deadline", "windowId"}),
+    "cancel": frozenset({"window", "uid", "alias", "date", "undo", "windowId", "taskId"}),
+    "simulate": frozenset({"date", "now"}),
+}
+
+def translate_params(command: str, params: Mapping[str, Any]) -> dict[str, Any]:
+    """把网关侧参数规整为缝 B 严格参数集，不透传宿主壳元数据。"""
+    allowed = _RTC_ALLOWED.get(str(command).lower())
+    if allowed is None:
+        return {k: v for k, v in params.items() if v is not None}
+    out: dict[str, Any] = {}
+    for k, v in params.items():
+        if v is None:
+            continue
+        if k == "dryRun":
+            out["dry_run"] = v
+        elif k == "windowId":
+            out["window"] = v
+        elif k == "note":
+            out["text"] = v
+        elif k == "taskId":
+            out["uid"] = v
+        elif k in allowed:
+            out[k] = v
+    if command == "create":
+        if "deadline" not in out and params.get("due") and params.get("scope") == "deadline":
+            out["deadline"] = params["due"]
+        if "uid" not in out and params.get("planId"):
+            out["uid"] = params["planId"]
+    elif command == "edit":
+        if "uid" not in out and params.get("planId"):
+            out["uid"] = params["planId"]
+        if "deadline" not in out and params.get("due") and params.get("scope") == "deadline":
+            out["deadline"] = params["due"]
+    return out
+
 class RtcClient:
     def __init__(
         self,
@@ -121,7 +170,7 @@ class RtcClient:
             "contractVersion": self.contract_version,
             "workspace": str(workspace),
             "command": command,
-            "params": dict(params or {}),
+            "params": translate_params(command, params or {}),
             "idempotencyKey": idempotency_key,
         }
         raw = json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
@@ -228,10 +277,5 @@ class RtcClient:
         )
 
     def overview(self, uid: str) -> RtcResponse:
-        """read-only 总览；命令不存在时回退 status，兼容两种缝 B 实现。"""
-        try:
-            return self.call_for_uid(uid, RtcCommand.OVERVIEW)
-        except RtcContractError as exc:
-            if exc.code in ("UNKNOWN_COMMAND", "UNKNOWN_CMD", "COMMAND_NOT_FOUND"):
-                return self.call_for_uid(uid, RtcCommand.STATUS)
-            raise
+        """read-only 总览：RTC 核无 overview 命令，直接取 status --json。"""
+        return self.call_for_uid(uid, RtcCommand.STATUS)
