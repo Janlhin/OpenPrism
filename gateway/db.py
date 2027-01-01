@@ -431,11 +431,14 @@ class GatewayDB:
             )
         return {"id": cid, "title": title, "pinned": False, "createdTs": ts, "scene": None}
 
-    def list_conversations(self, uid: str) -> list[dict[str, Any]]:
+    def list_conversations(self, uid: str, *, limit: int | None = None) -> list[dict[str, Any]]:
+        sql = "SELECT * FROM conversations WHERE uid = ? ORDER BY updated_ts DESC"
+        args: list[Any] = [uid]
+        if limit is not None:
+            sql += " LIMIT ?"
+            args.append(limit)
         with self.transaction() as conn:
-            rows = conn.execute(
-                "SELECT * FROM conversations WHERE uid = ? ORDER BY updated_ts DESC", (uid,)
-            ).fetchall()
+            rows = conn.execute(sql, args).fetchall()
         return [
             {
                 "id": r["id"],

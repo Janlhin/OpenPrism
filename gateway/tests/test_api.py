@@ -182,6 +182,28 @@ class SeamAApiTest(unittest.TestCase):
         self.assertEqual(body["code"], "TIME_AMBIGUOUS")
         self.assertNotIn("raw", body["error"])
 
+    def test_conversations_list_limit(self) -> None:
+        """#371：会话目录请求带上限，非法 limit 归一为 400；全量导出仍由 db 层不传 limit 获得。"""
+        self.req("POST", "/api/auth/register", {"username": "carol", "password": "password123"})
+        for i in range(5):
+            status, _ = self.req("POST", "/api/conversations", {"title": f"会话 {i}"})
+            self.assertEqual(status, 200)
+
+        status, body = self.req("GET", "/api/conversations")
+        self.assertEqual(status, 200)
+        self.assertEqual(len(body), 5)
+        status, body = self.req("GET", "/api/conversations?limit=2")
+        self.assertEqual(status, 200)
+        self.assertEqual(len(body), 2)
+        status, body = self.req("GET", "/api/conversations?limit=0")
+        self.assertEqual(status, 200)
+        self.assertEqual(len(body), 1)
+        status, body = self.req("GET", "/api/conversations?limit=abc")
+        self.assertEqual(status, 400)
+        self.assertEqual(body["code"], "INVALID_ARGUMENT")
+        uid = self.req("GET", "/api/auth/me")[1]["uid"]
+        self.assertEqual(len(self.app.db.list_conversations(uid)), 5)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -508,7 +508,12 @@ class GatewayHandler(BaseHTTPRequestHandler):
             app.db.insert_container(uid, cid, name)
             return {"containerId": cid}
         if method == "GET" and path == "/api/conversations":
-            return app.db.list_conversations(uid)
+            raw_limit = query.get("limit", ["200"])[0]
+            try:
+                limit = min(max(int(raw_limit), 1), 200)
+            except ValueError as exc:
+                raise ApiError(400, "limit 需为整数", "INVALID_ARGUMENT") from exc
+            return app.db.list_conversations(uid, limit=limit)
         if method == "POST" and path == "/api/conversations":
             body = self._read_json()
             title = str(body.get("title") or "").strip()

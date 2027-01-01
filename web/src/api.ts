@@ -431,7 +431,8 @@ export const api = {
       signal: AbortSignal.timeout(60_000),
     }),
 
-  listConversations: () => request<ConversationEntry[]>("/api/conversations"),
+  /** 会话目录：默认只取最近 200 条，避免全量拉取（#371） */
+  listConversations: (limit = 200) => request<ConversationEntry[]>(`/api/conversations?limit=${limit}`),
   createConversation: (title?: string) =>
     request<ConversationEntry>("/api/conversations", { method: "POST", body: JSON.stringify(title ? { title } : {}) }),
   deleteConversation: (cid: string) => request<{ ok: boolean }>(`/api/conversations/${cid}`, { method: "DELETE" }),
