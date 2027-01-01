@@ -250,6 +250,23 @@ class EventLogTest(unittest.TestCase):
         self.assertEqual(self.log.last_seq, 5)
         self.assertEqual(project_surface(self.log.iter_events())["seq"], 5)
 
+    def test_append_skips_rescan_when_file_unchanged(self) -> None:
+        # #339：文件未被外部改写时增量追加，不重扫整个 JSONL；外部写入后指纹变化才重扫
+        from unittest import mock
+        from gateway.conversation import log as log_mod
+
+        with mock.patch.object(log_mod, "_scan", wraps=log_mod._scan) as scan:
+            for i in range(20):
+                ev = self.log.append("turn.start", {"i": i})
+                self.assertEqual(ev["seq"], i + 1)
+            self.assertEqual(scan.call_count, 0)
+        other = EventLog(self.path)
+        other.append("turn.end", {"i": 20})
+        with mock.patch.object(log_mod, "_scan", wraps=log_mod._scan) as scan:
+            ev = self.log.append("turn.end", {"i": 21})
+            self.assertEqual(ev["seq"], 22)
+            self.assertEqual(scan.call_count, 1)
+
     def test_corrupt_tail_tolerated_and_repaired(self) -> None:
         self.log.append_message("system", "sys")
         self.log.append_message("user", "你好")
