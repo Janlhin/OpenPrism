@@ -75,6 +75,7 @@ class SeamAApiTest(unittest.TestCase):
         status, body = self.req("GET", "/api/health")
         self.assertEqual(status, 200)
         self.assertTrue(body["ok"])
+        self.assertEqual(body["version"], "0.2.0")
         status, body = self.req("GET", "/api/auth/me")
         self.assertEqual(status, 401)
 
