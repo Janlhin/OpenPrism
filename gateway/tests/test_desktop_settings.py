@@ -87,19 +87,52 @@ class DesktopSettingsApiTest(unittest.TestCase):
         self.req("POST", "/api/auth/register", {"username": "shell-user", "password": "password123"})
         status, body = self.req("GET", "/api/desktop/settings")
         self.assertEqual(status, 200)
-        self.assertEqual(body, {"desktop": False, "trayIcon": True, "minimizeToTray": False, "keepGatewayOnClose": False})
+        self.assertEqual(
+            body,
+            {
+                "desktop": False,
+                "trayIcon": True,
+                "minimizeToTray": False,
+                "keepGatewayOnClose": False,
+                "autostart": False,
+                "gatewayOnlyOnAutostart": True,
+            },
+        )
 
         os.environ["OP_DESKTOP_SHELL"] = "1"
         status, body = self.req("GET", "/api/desktop/settings")
         self.assertEqual(status, 200)
         self.assertTrue(body["desktop"])
 
-        status, body = self.req("PUT", "/api/desktop/settings", {"trayIcon": False, "minimizeToTray": True})
+        status, body = self.req(
+            "PUT",
+            "/api/desktop/settings",
+            {"trayIcon": False, "minimizeToTray": True, "autostart": True, "gatewayOnlyOnAutostart": False},
+        )
         self.assertEqual(status, 200)
-        self.assertEqual(body, {"desktop": True, "trayIcon": False, "minimizeToTray": True, "keepGatewayOnClose": False})
+        self.assertEqual(
+            body,
+            {
+                "desktop": True,
+                "trayIcon": False,
+                "minimizeToTray": True,
+                "keepGatewayOnClose": False,
+                "autostart": True,
+                "gatewayOnlyOnAutostart": False,
+            },
+        )
         raw = json.loads(settings_path(self.data).read_text(encoding="utf-8"))
-        self.assertEqual(raw, {"trayIcon": False, "minimizeToTray": True, "keepGatewayOnClose": False})
-        self.assertEqual(load(self.data), DesktopSettings(False, True, False))
+        self.assertEqual(
+            raw,
+            {
+                "trayIcon": False,
+                "minimizeToTray": True,
+                "keepGatewayOnClose": False,
+                "autostart": True,
+                "gatewayOnlyOnAutostart": False,
+            },
+        )
+        self.assertEqual(load(self.data), DesktopSettings(False, True, False, True, False))
 
         status, _ = self.req("PUT", "/api/desktop/settings", {"unknownKey": True})
         self.assertEqual(status, 400)

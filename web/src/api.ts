@@ -187,6 +187,8 @@ export interface DesktopSettingsLoose {
   trayIcon: boolean;
   minimizeToTray: boolean;
   keepGatewayOnClose: boolean;
+  autostart: boolean;
+  gatewayOnlyOnAutostart: boolean;
 }
 
 export interface MeLoose {

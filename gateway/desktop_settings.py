@@ -16,6 +16,9 @@ class DesktopSettings:
     trayIcon: bool = True
     minimizeToTray: bool = False
     keepGatewayOnClose: bool = False
+    # #279：开机启动默认关，开机只启动网关默认开
+    autostart: bool = False
+    gatewayOnlyOnAutostart: bool = True
 
     @classmethod
     def from_mapping(cls, raw: Mapping[str, Any]) -> "DesktopSettings":

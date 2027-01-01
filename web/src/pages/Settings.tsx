@@ -434,6 +434,8 @@ export function Settings() {
           trayIcon: patch.trayIcon ?? desktop.trayIcon,
           minimizeToTray: patch.minimizeToTray ?? desktop.minimizeToTray,
           keepGatewayOnClose: patch.keepGatewayOnClose ?? desktop.keepGatewayOnClose,
+          autostart: patch.autostart ?? desktop.autostart,
+          gatewayOnlyOnAutostart: patch.gatewayOnlyOnAutostart ?? desktop.gatewayOnlyOnAutostart,
         }),
       );
       setMessage({ ok: true, text: "桌面设置已保存" });
@@ -940,6 +942,20 @@ export function Settings() {
               checked={desktop.keepGatewayOnClose}
               disabled={desktopBusy || !desktop.trayIcon}
               onChange={(keepGatewayOnClose) => void saveDesktop({ keepGatewayOnClose })}
+            />
+            <DesktopToggle
+              label="开机启动"
+              desc="开启后系统登录时自动启动 OpenPrism（写入系统登录项）。"
+              checked={desktop.autostart}
+              disabled={desktopBusy}
+              onChange={(autostart) => void saveDesktop({ autostart })}
+            />
+            <DesktopToggle
+              label="开机只启动网关"
+              desc="开启后开机只拉起本地网关（无窗口、无托盘）；关闭则开机直接打开桌面窗口。"
+              checked={desktop.gatewayOnlyOnAutostart}
+              disabled={desktopBusy || !desktop.autostart}
+              onChange={(gatewayOnlyOnAutostart) => void saveDesktop({ gatewayOnlyOnAutostart })}
             />
           </div>
           <div className="mt-3 border-t border-line pt-3">

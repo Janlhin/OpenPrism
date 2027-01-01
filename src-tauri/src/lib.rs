@@ -1,5 +1,7 @@
 use std::fs::{self, File, OpenOptions};
-use std::io::Write;
+use std::io::{Read, Write};
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
 use std::net::{Ipv4Addr, SocketAddrV4, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -18,7 +20,10 @@ use url::Url;
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(60);
 const IDENTIFIER: &str = "com.janlhin.openprism.desktop";
 const DEFAULT_RTC_HTTP_URL: &str = "http://127.0.0.1:8788";
+const DEFAULT_GATEWAY_PORT: u16 = 8787;
 const SETTINGS_FILE: &str = "desktop-settings.json";
+const ENDPOINT_FILE: &str = "gateway.endpoint.json";
+const GATEWAY_ONLY_ARG: &str = "--gateway-only";
 
 /// 本地前端页 origin（Tauri 资产协议），网关停止页靠它回到壳自带页面。
 #[cfg(windows)]
@@ -32,6 +37,8 @@ struct DesktopSettings {
   tray_icon: bool,
   minimize_to_tray: bool,
   keep_gateway_on_close: bool,
+  autostart: bool,
+  gateway_only_on_autostart: bool,
 }
 
 impl Default for DesktopSettings {
@@ -40,6 +47,8 @@ impl Default for DesktopSettings {
       tray_icon: true,
       minimize_to_tray: false,
       keep_gateway_on_close: false,
+      autostart: false,
+      gateway_only_on_autostart: true,
     }
   }
 }
@@ -57,6 +66,8 @@ impl DesktopSettings {
       tray_icon: bool_field("trayIcon", true),
       minimize_to_tray: bool_field("minimizeToTray", false),
       keep_gateway_on_close: bool_field("keepGatewayOnClose", false),
+      autostart: bool_field("autostart", false),
+      gateway_only_on_autostart: bool_field("gatewayOnlyOnAutostart", true),
     }
   }
 
@@ -71,6 +82,8 @@ impl DesktopSettings {
       "trayIcon": true,
       "minimizeToTray": false,
       "keepGatewayOnClose": false,
+      "autostart": false,
+      "gatewayOnlyOnAutostart": true,
     });
     let _ = fs::write(path, serde_json::to_string_pretty(&json).unwrap_or_default());
   }
@@ -129,12 +142,41 @@ struct ShellState {
   settings: Mutex<DesktopSettings>,
   settings_mtime: Mutex<Option<SystemTime>>,
   gateway_url: Mutex<Url>,
+  autostart_state: Mutex<Option<(bool, bool)>>,
   exiting: AtomicBool,
 }
 
 impl ShellState {
   fn settings_path(&self) -> PathBuf {
     self.base.join("data").join(SETTINGS_FILE)
+  }
+
+  /// 只在开机项配置变化时读写系统登录项，避免托盘开关触发重复注册。
+  fn sync_autostart(&self, settings: DesktopSettings) {
+    let desired = if settings.autostart {
+      Some((true, settings.gateway_only_on_autostart))
+    } else {
+      None
+    };
+    let mut current = self.autostart_state.lock().unwrap_or_else(|e| e.into_inner());
+    if *current == desired {
+      return;
+    }
+    let exe = match std::env::current_exe() {
+      Ok(exe) => exe,
+      Err(err) => {
+        log_line(&self.log, &format!("[shell] autostart exe lookup failed: {err}"));
+        return;
+      }
+    };
+    let outcome = match desired {
+      Some((_, gateway_only)) => register_autostart(&exe, gateway_only),
+      None => unregister_autostart(),
+    };
+    match outcome {
+      Ok(()) => *current = desired,
+      Err(reason) => log_line(&self.log, &format!("[shell] autostart sync failed: {reason}")),
+    }
   }
 
   fn current_settings(&self) -> DesktopSettings {
@@ -187,6 +229,183 @@ fn log_line(log: &Option<File>, line: &str) {
   }
 }
 
+/// 网关端点文件：开机只启动网关写入，GUI 启动时据此探活复用，避免重复 spawn。
+fn endpoint_path(data_dir: &Path) -> PathBuf {
+  data_dir.join(ENDPOINT_FILE)
+}
+
+fn write_endpoint(data_dir: &Path, port: u16, pid: u32) {
+  let started_at = SystemTime::now()
+    .duration_since(SystemTime::UNIX_EPOCH)
+    .unwrap_or_default()
+    .as_millis();
+  let json = serde_json::json!({ "port": port, "pid": pid, "startedAt": started_at });
+  let _ = fs::create_dir_all(data_dir);
+  let _ = fs::write(endpoint_path(data_dir), serde_json::to_string_pretty(&json).unwrap_or_default());
+}
+
+fn read_endpoint_port(data_dir: &Path) -> Option<u16> {
+  let raw = fs::read_to_string(endpoint_path(data_dir)).ok()?;
+  let value = serde_json::from_str::<serde_json::Value>(&raw).ok()?;
+  value.get("port")?.as_u64()?.try_into().ok()
+}
+
+/// 探活 /api/health：仅当网关 HTTP 服务返回 200 才认定可复用。
+fn health_ok(port: u16) -> bool {
+  let address: std::net::SocketAddr = SocketAddrV4::new(Ipv4Addr::LOCALHOST, port).into();
+  let Ok(mut stream) = TcpStream::connect_timeout(&address, Duration::from_millis(600)) else {
+    return false;
+  };
+  let _ = stream.set_read_timeout(Some(Duration::from_millis(600)));
+  let _ = stream.set_write_timeout(Some(Duration::from_millis(600)));
+  let request = format!("GET /api/health HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");
+  if stream.write_all(request.as_bytes()).is_err() {
+    return false;
+  }
+  let mut buf = [0u8; 4096];
+  let Ok(n) = stream.read(&mut buf) else {
+    return false;
+  };
+  let head = String::from_utf8_lossy(&buf[..n]);
+  head.starts_with("HTTP/1.1 200") || head.starts_with("HTTP/1.0 200")
+}
+
+fn fixed_port() -> u16 {
+  std::env::var("OPENPRISM_PORT")
+    .ok()
+    .and_then(|value| value.parse::<u16>().ok())
+    .filter(|port| *port > 0)
+    .unwrap_or(DEFAULT_GATEWAY_PORT)
+}
+
+/// tauri-plugin-autostart 无兼容 Tauri 3 alpha 的已发布版本，按平台直写登录项。
+fn register_autostart(exe: &Path, gateway_only: bool) -> Result<(), String> {
+  #[cfg(windows)]
+  {
+    let value = format!(
+      "\"{}\"{}",
+      exe.display(),
+      if gateway_only { format!(" {GATEWAY_ONLY_ARG}") } else { String::new() }
+    );
+    Command::new("reg.exe")
+      .args([
+        "add",
+        r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
+        "/v",
+        IDENTIFIER,
+        "/t",
+        "REG_SZ",
+        "/d",
+        &value,
+        "/f",
+      ])
+      .creation_flags(0x0800_0000)
+      .stdout(Stdio::null())
+      .stderr(Stdio::null())
+      .status()
+      .map(|_| ())
+      .map_err(|err| err.to_string())
+  }
+  #[cfg(target_os = "macos")]
+  {
+    let home = std::env::var("HOME").map_err(|_| "missing-home".to_string())?;
+    let dir = PathBuf::from(home).join("Library/LaunchAgents");
+    fs::create_dir_all(&dir).map_err(|err| err.to_string())?;
+    let plist = dir.join(format!("{IDENTIFIER}.plist"));
+    let mut args = format!("    <string>{}</string>\n", exe.display());
+    if gateway_only {
+      args.push_str(&format!("    <string>{GATEWAY_ONLY_ARG}</string>\n"));
+    }
+    let content = format!(
+      "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n  <key>Label</key>\n  <string>{IDENTIFIER}</string>\n  <key>ProgramArguments</key>\n  <array>\n{args}  </array>\n  <key>RunAtLoad</key>\n  <true/>\n</dict>\n</plist>\n"
+    );
+    fs::write(&plist, content).map_err(|err| err.to_string())?;
+    // 已加载时仅更新 plist，不重复 launchctl load 触发第二个网关进程
+    let loaded = Command::new("launchctl")
+      .args(["list", IDENTIFIER])
+      .stdout(Stdio::null())
+      .stderr(Stdio::null())
+      .status()
+      .map(|status| status.success())
+      .unwrap_or(false);
+    if !loaded {
+      let _ = Command::new("launchctl")
+        .args(["load", &plist.to_string_lossy()])
+        .status();
+    }
+    Ok(())
+  }
+  #[cfg(target_os = "linux")]
+  {
+    let home = std::env::var("HOME").map_err(|_| "missing-home".to_string())?;
+    let dir = PathBuf::from(home).join(".config/autostart");
+    fs::create_dir_all(&dir).map_err(|err| err.to_string())?;
+    let target = dir.join(format!("{IDENTIFIER}.desktop"));
+    let exec = format!(
+      "\"{}\"{}",
+      exe.display(),
+      if gateway_only { format!(" {GATEWAY_ONLY_ARG}") } else { String::new() }
+    );
+    let content = format!(
+      "[Desktop Entry]\nType=Application\nName=OpenPrism\nExec={exec}\nX-GNOME-Autostart-enabled=true\n"
+    );
+    fs::write(&target, content).map_err(|err| err.to_string())
+  }
+  #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+  {
+    let _ = (exe, gateway_only);
+    Err("unsupported-platform".to_string())
+  }
+}
+
+fn unregister_autostart() -> Result<(), String> {
+  #[cfg(windows)]
+  {
+    let _ = Command::new("reg.exe")
+      .args([
+        "delete",
+        r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
+        "/v",
+        IDENTIFIER,
+        "/f",
+      ])
+      .creation_flags(0x0800_0000)
+      .stdout(Stdio::null())
+      .stderr(Stdio::null())
+      .status();
+    Ok(())
+  }
+  #[cfg(target_os = "macos")]
+  {
+    let home = std::env::var("HOME").map_err(|_| "missing-home".to_string())?;
+    let plist = PathBuf::from(home)
+      .join("Library/LaunchAgents")
+      .join(format!("{IDENTIFIER}.plist"));
+    if plist.is_file() {
+      let _ = Command::new("launchctl")
+        .args(["unload", &plist.to_string_lossy()])
+        .status();
+      fs::remove_file(&plist).map_err(|err| err.to_string())?;
+    }
+    Ok(())
+  }
+  #[cfg(target_os = "linux")]
+  {
+    let home = std::env::var("HOME").map_err(|_| "missing-home".to_string())?;
+    let target = PathBuf::from(home)
+      .join(".config/autostart")
+      .join(format!("{IDENTIFIER}.desktop"));
+    if target.is_file() {
+      fs::remove_file(&target).map_err(|err| err.to_string())?;
+    }
+    Ok(())
+  }
+  #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+  {
+    Err("unsupported-platform".to_string())
+  }
+}
+
 /// Python 网关入口存在即视为有效仓库根。
 fn is_app_root(path: &Path) -> bool {
   path.join("gateway/__main__.py").is_file() && path.join("package.json").is_file()
@@ -231,10 +450,9 @@ fn choose_port() -> Option<u16> {
   Some(port)
 }
 
-fn wait_until_ready(port: u16, deadline: Instant) -> bool {
-  let address: std::net::SocketAddr = SocketAddrV4::new(Ipv4Addr::LOCALHOST, port).into();
+fn wait_until_health(port: u16, deadline: Instant) -> bool {
   while Instant::now() < deadline {
-    if TcpStream::connect_timeout(&address, Duration::from_millis(300)).is_ok() {
+    if health_ok(port) {
       return true;
     }
     thread::sleep(Duration::from_millis(250));
@@ -316,30 +534,40 @@ fn spawn_local_server(
   Err("python-spawn-failed".to_string())
 }
 
+fn start_gateway_process(
+  root: &Path,
+  data_dir: &Path,
+  port: u16,
+  log: &Option<File>,
+) -> Result<Child, String> {
+  let mut child = spawn_local_server(root, data_dir, port, log)?;
+  log_line(log, &format!("[shell] server port: {port}"));
+
+  if !wait_until_health(port, Instant::now() + STARTUP_TIMEOUT) {
+    let _ = child.kill();
+    let _ = child.wait();
+    return Err("server-timeout".to_string());
+  }
+  log_line(log, "[shell] server ready");
+  Ok(child)
+}
+
 fn start_local_server(
   root: &Path,
   data_dir: &Path,
   log: &Option<File>,
 ) -> Result<(Url, Child), String> {
   let port = choose_port().ok_or_else(|| "no-port".to_string())?;
-  let mut child = spawn_local_server(root, data_dir, port, log)?;
-  log_line(log, &format!("[shell] server port: {port}"));
-
-  if !wait_until_ready(port, Instant::now() + STARTUP_TIMEOUT) {
-    let _ = child.kill();
-    let _ = child.wait();
-    return Err("server-timeout".to_string());
-  }
-
+  let child = start_gateway_process(root, data_dir, port, log)?;
   let url = match Url::parse(&format!("http://127.0.0.1:{port}/")) {
     Ok(url) => url,
     Err(_) => {
+      let mut child = child;
       let _ = child.kill();
       let _ = child.wait();
       return Err("bad-local-url".to_string());
     }
   };
-  log_line(log, "[shell] server ready");
   Ok((url, child))
 }
 
@@ -382,12 +610,27 @@ fn prepare() -> Startup {
         };
       }
       DesktopSettings::ensure_file(&data_dir.join(SETTINGS_FILE));
+      // #279：开机只启动网关留下的进程直接复用；不 spawn、退出时也不停它
+      if let Some(port) = read_endpoint_port(&data_dir).filter(|port| health_ok(*port)) {
+        log_line(&log, &format!("[shell] reusing existing gateway on port {port}"));
+        if let Ok(url) = Url::parse(&format!("http://127.0.0.1:{port}/")) {
+          return Startup {
+            url: WebviewUrl::External(url),
+            guard: None,
+          };
+        }
+      }
       match start_local_server(&root, &data_dir, &log) {
-        Ok((url, child)) => Startup {
-          url: WebviewUrl::External(url),
-          guard: Some(ServerGuard {
-            child: Mutex::new(Some(child)),
-          }),
+        Ok((url, child)) => {
+          if let Some(port) = url.port() {
+            write_endpoint(&data_dir, port, child.id());
+          }
+          Startup {
+            url: WebviewUrl::External(url),
+            guard: Some(ServerGuard {
+              child: Mutex::new(Some(child)),
+            }),
+          }
         },
         Err(reason) => {
           log_line(&log, &format!("[shell] startup failed: {reason}"));
@@ -413,6 +656,9 @@ fn start_gateway(state: State<'_, Arc<ShellState>>) -> Result<String, String> {
   }
   let root = state.root.clone().ok_or_else(|| "missing-app".to_string())?;
   let (url, child) = start_local_server(&root, &state.base.join("data"), &state.log)?;
+  if let Some(port) = url.port() {
+    write_endpoint(&state.base.join("data"), port, child.id());
+  }
   *state.guard.child.lock().unwrap_or_else(|e| e.into_inner()) = Some(child);
   *state.gateway_url.lock().unwrap_or_else(|e| e.into_inner()) = url.clone();
   log_line(&state.log, &format!("[shell] gateway restarted at {url}"));
@@ -435,11 +681,16 @@ fn spawn_settings_watcher(state: Arc<ShellState>, tray: TrayIcon) {
         log_line(
           &state.log,
           &format!(
-            "[shell] settings changed: trayIcon={} minimizeToTray={} keepGatewayOnClose={}",
-            loaded.tray_icon, loaded.minimize_to_tray, loaded.keep_gateway_on_close
+            "[shell] settings changed: trayIcon={} minimizeToTray={} keepGatewayOnClose={} autostart={} gatewayOnlyOnAutostart={}",
+            loaded.tray_icon,
+            loaded.minimize_to_tray,
+            loaded.keep_gateway_on_close,
+            loaded.autostart,
+            loaded.gateway_only_on_autostart
           ),
         );
         let _ = tray.set_visible(loaded.tray_icon);
+        state.sync_autostart(loaded);
       }
     }
   });
@@ -462,7 +713,63 @@ fn spawn_gateway_watcher(app: &AppHandle, state: Arc<ShellState>) {
   });
 }
 
+/// 开机只启动网关模式：无窗口、无托盘、固定端口、常驻守子进程并在退出时重拉。
+fn run_gateway_only() {
+  let base = app_data_root();
+  let log = fs::create_dir_all(&base)
+    .ok()
+    .and_then(|_| OpenOptions::new().create(true).append(true).open(base.join("desktop-server.log")).ok());
+  log_line(&log, "[shell] gateway-only mode starting");
+  let Some(root) = find_app_root() else {
+    log_line(&log, "[shell] startup failed: missing-app");
+    return;
+  };
+  let data_dir = base.join("data");
+  if let Err(err) = fs::create_dir_all(&data_dir) {
+    log_line(&log, &format!("[shell] data-dir-failed: {err}"));
+    return;
+  }
+  DesktopSettings::ensure_file(&data_dir.join(SETTINGS_FILE));
+  let port = fixed_port();
+  let mut child = match start_gateway_process(&root, &data_dir, port, &log) {
+    Ok(child) => child,
+    Err(reason) => {
+      log_line(&log, &format!("[shell] gateway-only startup failed: {reason}"));
+      return;
+    }
+  };
+  write_endpoint(&data_dir, port, child.id());
+  log_line(&log, &format!("[shell] gateway-only ready on port {port}"));
+  loop {
+    thread::sleep(Duration::from_millis(500));
+    match child.try_wait() {
+      Ok(None) => continue,
+      Ok(Some(status)) => {
+        log_line(&log, &format!("[shell] gateway-only child exited: {status}"));
+        let _ = child.wait();
+        thread::sleep(Duration::from_secs(1));
+        match start_gateway_process(&root, &data_dir, port, &log) {
+          Ok(next) => {
+            child = next;
+            write_endpoint(&data_dir, port, child.id());
+            log_line(&log, "[shell] gateway-only child respawned");
+          }
+          Err(reason) => log_line(&log, &format!("[shell] gateway-only respawn failed: {reason}")),
+        }
+      }
+      Err(err) => {
+        log_line(&log, &format!("[shell] gateway-only wait error: {err}"));
+        break;
+      }
+    }
+  }
+}
+
 pub fn run() {
+  if std::env::args().any(|arg| arg == GATEWAY_ONLY_ARG) {
+    run_gateway_only();
+    return;
+  }
   let startup = prepare();
   let base = app_data_root();
   let data_dir = base.join("data");
@@ -488,8 +795,11 @@ pub fn run() {
     settings: Mutex::new(initial_settings),
     settings_mtime: Mutex::new(initial_mtime),
     gateway_url: Mutex::new(initial_url),
+    // 启动时与设置对齐一次（含清理遗留登录项），之后仅在设置变化时同步
+    autostart_state: Mutex::new(Some((false, true))),
     exiting: AtomicBool::new(false),
   });
+  state.sync_autostart(initial_settings);
   let initial_tray_visible = initial_settings.tray_icon;
 
   let builder = tauri::Builder::default()
@@ -578,11 +888,15 @@ mod tests {
     let _ = fs::remove_dir_all(&dir);
     DesktopSettings::ensure_file(&path);
     assert_eq!(DesktopSettings::load(&path), DesktopSettings::default());
+    assert!(!DesktopSettings::load(&path).autostart);
+    assert!(DesktopSettings::load(&path).gateway_only_on_autostart);
 
     let json = serde_json::json!({
       "trayIcon": false,
       "minimizeToTray": true,
       "keepGatewayOnClose": true,
+      "autostart": true,
+      "gatewayOnlyOnAutostart": false,
     });
     fs::write(&path, serde_json::to_string(&json).unwrap()).unwrap();
     assert_eq!(
@@ -591,8 +905,25 @@ mod tests {
         tray_icon: false,
         minimize_to_tray: true,
         keep_gateway_on_close: true,
+        autostart: true,
+        gateway_only_on_autostart: false,
       }
     );
+    fs::remove_dir_all(&dir).unwrap();
+  }
+
+  #[test]
+  fn endpoint_file_roundtrip() {
+    let dir = std::env::temp_dir().join(format!("openprism-endpoint-test-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    assert_eq!(read_endpoint_port(&dir), None);
+    write_endpoint(&dir, 8787, 4242);
+    assert_eq!(read_endpoint_port(&dir), Some(8787));
+    let raw = fs::read_to_string(endpoint_path(&dir)).unwrap();
+    let value = serde_json::from_str::<serde_json::Value>(&raw).unwrap();
+    assert_eq!(value["port"], 8787);
+    assert_eq!(value["pid"], 4242);
+    assert!(value["startedAt"].as_u64().unwrap() > 0);
     fs::remove_dir_all(&dir).unwrap();
   }
 }
