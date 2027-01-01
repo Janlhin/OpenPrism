@@ -102,6 +102,43 @@ function notificationText(n: GwNotification): string {
   return n.kind;
 }
 
+const EMPTY_COCKPIT: CockpitExtrasLoose = {
+  brief: null,
+  nextTask: null,
+  inbox: { pendingMemories: [], yesterdayMissed: [], candidateTopics: [] },
+  habitStrips: [],
+  onThisDay: [],
+};
+
+/** 辅助数据节流窗口（#376：打卡/编辑不再连带 5 个接口全量拉取） */
+export const AUX_REFRESH_MS = 60000;
+
+/** 刷新域：today 核心与简报/整理箱/实验/卡片分离，按操作类型精确取舍 */
+export type TodayRefreshDomain = "today" | "brief" | "inbox" | "experiments" | "widgets";
+export type TodayRefreshAction = "mount" | "checkin" | "widget" | "inbox" | "lazy" | "visible";
+
+/** 纯策略：now 与 lastAuxAt 由调用方注入，便于确定性验证请求次数 */
+export function todayRefreshDomains(action: TodayRefreshAction, now: number, lastAuxAt: number): TodayRefreshDomain[] {
+  if (action === "mount") return ["today", "brief", "widgets"];
+  if (action === "checkin") return ["today"];
+  if (action === "widget") return ["today", "widgets"];
+  if (action === "inbox") return ["today", "inbox"];
+  if (now - lastAuxAt < AUX_REFRESH_MS) return [];
+  return action === "lazy" ? ["inbox", "experiments"] : ["brief", "inbox", "experiments", "widgets"];
+}
+
+/** 刷新域 → 网关请求路径（与组件实际调用一一对应，用于请求次数计数契约） */
+export function todayRefreshPaths(domains: TodayRefreshDomain[]): string[] {
+  const paths: Record<TodayRefreshDomain, string> = {
+    today: "/api/today",
+    brief: "/api/notifications?unread=1",
+    inbox: "/api/memory/items?status=pending&limit=20",
+    experiments: "/api/experiments",
+    widgets: "/api/widgets",
+  };
+  return domains.map((d) => paths[d]);
+}
+
 /** 对齐网关 /api/today 响应：补齐旧前端依赖的确定性状态与派生字段 */
 function normalizeToday(data: TodayView): TodayView {
   // S4/S5 客户端零换算：date 由缝 A /api/today 给出（RTC 唯一时间判定核），不再回退本地时钟
@@ -1055,7 +1092,9 @@ export function Today({ onOpenExperiments }: { onOpenExperiments?: () => void } 
   const [quickBusy, setQuickBusy] = useState(false);
   const [voidingSeq, setVoidingSeq] = useState<number | null>(null);
   const todayReqRef = useRef(0);
-  const cockpitReqRef = useRef(0);
+  const briefReqRef = useRef(0);
+  const inboxReqRef = useRef(0);
+  const expReqRef = useRef(0);
   const [cockpit, setCockpit] = useState<CockpitExtrasLoose | null>(null);
   const [cockpitError, setCockpitError] = useState(false);
   const [cockpitErrorMsg, setCockpitErrorMsg] = useState<string | null>(null);
@@ -1072,6 +1111,7 @@ export function Today({ onOpenExperiments }: { onOpenExperiments?: () => void } 
   });
   const [inboxBusy, setInboxBusy] = useState<string | null>(null);
   const lastRefreshRef = useRef<number>(0);
+  const lastAuxAtRef = useRef<number>(0); // 非日期语义：辅助数据节流计时
 
   // 返回 Promise（2026-10-01 打卡即显）：行内乐观翻转后要等新数据落地再解锁，避免解锁瞬间仍在旧 props 上吃到二击
   const reload = useCallback(async () => {
@@ -1088,17 +1128,15 @@ export function Today({ onOpenExperiments }: { onOpenExperiments?: () => void } 
     }
   }, []);
 
-  // 网关无 /api/cockpit：以已实现的 /api/notifications + /api/memory/items 投影出简报与待整理箱
-  const reloadCockpit = useCallback(async () => {
-    const reqId = ++cockpitReqRef.current;
+  // 简报只取未读通知（网关按 seq DESC 排序），避免随使用年限全量拉取
+  const reloadBrief = useCallback(async () => {
+    const reqId = ++briefReqRef.current;
     try {
-      const [notifs, pending] = await Promise.all([
-        gwFetch<GwNotification[]>("/api/notifications"),
-        gwFetch<{ items: GwMemoryItem[] }>("/api/memory/items?status=pending&limit=20"),
-      ]);
-      if (reqId !== cockpitReqRef.current) return;
-      const unread = (notifs ?? []).find((n) => !n.read) ?? null;
-      setCockpit({
+      const notifs = await gwFetch<GwNotification[]>("/api/notifications?unread=1");
+      if (reqId !== briefReqRef.current) return;
+      const unread = (notifs ?? [])[0] ?? null;
+      setCockpit((prev) => ({
+        ...(prev ?? EMPTY_COCKPIT),
         brief: unread
           ? {
               seq: unread.seq,
@@ -1108,36 +1146,50 @@ export function Today({ onOpenExperiments }: { onOpenExperiments?: () => void } 
               read: unread.read,
             }
           : null,
-        nextTask: null,
+      }));
+      setCockpitError(false);
+      setCockpitErrorMsg(null);
+    } catch (e) {
+      if (reqId === briefReqRef.current) {
+        setCockpitError(true);
+        setCockpitErrorMsg(gwError(e));
+      }
+    }
+  }, []);
+
+  const reloadInbox = useCallback(async () => {
+    const reqId = ++inboxReqRef.current;
+    try {
+      const pending = await gwFetch<{ items: GwMemoryItem[] }>("/api/memory/items?status=pending&limit=20");
+      if (reqId !== inboxReqRef.current) return;
+      setCockpit((prev) => ({
+        ...(prev ?? EMPTY_COCKPIT),
         inbox: {
+          ...(prev ?? EMPTY_COCKPIT).inbox,
           pendingMemories: (pending?.items ?? []).map((m) => ({
             id: m.id,
             kind: m.kind,
             content: m.content,
             createdTs: m.createdTs,
           })),
-          yesterdayMissed: [],
-          candidateTopics: [],
         },
-        habitStrips: [],
-        onThisDay: [],
-      });
-      setCockpitError(false);
-      setCockpitErrorMsg(null);
+      }));
     } catch (e) {
-      if (reqId === cockpitReqRef.current) {
+      if (reqId === inboxReqRef.current) {
         setCockpitError(true);
         setCockpitErrorMsg(gwError(e));
       }
     }
-    void apiExperiments
-      .list()
-      .then((list) => {
-        if (reqId === cockpitReqRef.current) setActiveExp(list.find((e) => e.status === "active") ?? null);
-      })
-      .catch(() => {
-        if (reqId === cockpitReqRef.current) setActiveExp(null);
-      });
+  }, []);
+
+  const reloadExperiments = useCallback(async () => {
+    const reqId = ++expReqRef.current;
+    try {
+      const list = await apiExperiments.list();
+      if (reqId === expReqRef.current) setActiveExp(list.find((e) => e.status === "active") ?? null);
+    } catch {
+      if (reqId === expReqRef.current) setActiveExp(null);
+    }
   }, []);
 
   const reloadWidgets = useCallback(() => {
@@ -1155,26 +1207,47 @@ export function Today({ onOpenExperiments }: { onOpenExperiments?: () => void } 
       });
   }, []);
 
-  const refreshAll = useCallback(async () => {
-    await Promise.all([reload(), reloadCockpit()]);
-    reloadWidgets();
-  }, [reload, reloadCockpit, reloadWidgets]);
+  // 惰性/回到前台的辅助数据刷新，60 秒节流（#376）
+  const refreshAux = useCallback(
+    (action: "lazy" | "visible") => {
+      // eslint-disable-next-line no-restricted-syntax -- 非日期语义：辅助数据 60 秒节流计时
+      const now = Date.now();
+      const domains = todayRefreshDomains(action, now, lastAuxAtRef.current);
+      if (domains.length === 0) return;
+      lastAuxAtRef.current = now;
+      if (domains.includes("brief")) void reloadBrief();
+      if (domains.includes("inbox")) void reloadInbox();
+      if (domains.includes("experiments")) void reloadExperiments();
+      if (domains.includes("widgets")) reloadWidgets();
+    },
+    [reloadBrief, reloadInbox, reloadExperiments, reloadWidgets],
+  );
 
-  useEffect(() => void reload(), [reload]);
-  useEffect(() => void reloadCockpit(), [reloadCockpit]);
-  useEffect(reloadWidgets, [reloadWidgets]);
+  // 首屏 3 路：today + 未读简报 + 卡片（#376）
+  useEffect(() => {
+    void reload();
+    void reloadBrief();
+    reloadWidgets();
+  }, [reload, reloadBrief, reloadWidgets]);
+
+  // 整理箱与实验在首屏绘制后惰性加载，避免挂载时 5 路并发
+  useEffect(() => {
+    const timer = window.setTimeout(() => refreshAux("lazy"), 1000);
+    return () => window.clearTimeout(timer);
+  }, [refreshAux]);
 
   // 切回标签页静默刷新（>15s 节流，保证微信端打卡后回到网页即刻同步）
   useEffect(() => {
     const onVis = () => {
       // eslint-disable-next-line no-restricted-syntax -- 非日期语义：>15s 静默刷新节流
       if (document.visibilityState === "visible" && Date.now() - lastRefreshRef.current > 15000) {
-        void refreshAll();
+        void reload();
+        refreshAux("visible");
       }
     };
     document.addEventListener("visibilitychange", onVis);
     return () => document.removeEventListener("visibilitychange", onVis);
-  }, [refreshAll]);
+  }, [reload, refreshAux]);
 
   const quickRecord = async () => {
     if (quickBusy) return;
@@ -1202,7 +1275,7 @@ export function Today({ onOpenExperiments }: { onOpenExperiments?: () => void } 
       setValue("");
       setUnit("");
       setQuickOpen(false);
-      await refreshAll();
+      await reload();
     } catch (e) {
       setError(String((e as Error).message));
     } finally {
@@ -1296,7 +1369,7 @@ export function Today({ onOpenExperiments }: { onOpenExperiments?: () => void } 
       setPlanWeekdays([]);
       setPlanDetails("");
       setPlanOpen(false);
-      await refreshAll();
+      await reload();
     } catch (e) {
       setPlanError(String((e as Error).message));
     } finally {
@@ -1369,7 +1442,7 @@ export function Today({ onOpenExperiments }: { onOpenExperiments?: () => void } 
     } catch (e) {
       window.alert(String((e as Error).message));
     }
-    await refreshAll();
+    await reload();
     setPendingTop(null);
   };
   const PLAN_TABS = (
@@ -1604,7 +1677,14 @@ export function Today({ onOpenExperiments }: { onOpenExperiments?: () => void } 
       {cockpitError && (
         <div className="mb-4 flex items-center justify-between rounded-xl border border-line bg-surface px-4 py-2.5 text-xs text-ink3">
           <span>驾驶舱摘要加载失败{cockpitErrorMsg ? `：${cockpitErrorMsg}` : ""}</span>
-          <button type="button" className="text-accent hover:underline" onClick={() => void reloadCockpit()}>
+          <button
+            type="button"
+            className="text-accent hover:underline"
+            onClick={() => {
+              void reloadBrief();
+              void reloadInbox();
+            }}
+          >
             重试
           </button>
         </div>
@@ -1632,7 +1712,7 @@ export function Today({ onOpenExperiments }: { onOpenExperiments?: () => void } 
                   onClick={async () => {
                     try {
                       await api3.markRead(cockpit.brief!.seq);
-                      await reloadCockpit();
+                      await reloadBrief();
                     } catch (e) {
                       window.alert(String((e as Error).message));
                     }
@@ -1689,7 +1769,8 @@ export function Today({ onOpenExperiments }: { onOpenExperiments?: () => void } 
           setInboxBusy(id);
           try {
             await fn();
-            await refreshAll();
+            await reload();
+            await reloadInbox();
           } catch (e) {
             window.alert(String((e as Error).message));
           } finally {
@@ -1936,7 +2017,6 @@ export function Today({ onOpenExperiments }: { onOpenExperiments?: () => void } 
                 onChanged={() => {
                   reloadWidgets();
                   void reload();
-                  void reloadCockpit();
                 }}
               />
             ))}
@@ -1989,7 +2069,7 @@ export function Today({ onOpenExperiments }: { onOpenExperiments?: () => void } 
               plan={plan}
               viewDate={view.date}
               strip={cockpit?.habitStrips.find((s) => s.planId === plan.planId)}
-              onChanged={refreshAll}
+              onChanged={reload}
             />
           ))}
         </div>
@@ -2035,7 +2115,7 @@ export function Today({ onOpenExperiments }: { onOpenExperiments?: () => void } 
                   setVoidingSeq(flow.seq);
                   try {
                     await api.voidRecord(flow.seq);
-                    await refreshAll();
+                    await reload();
                   } catch (e) {
                     window.alert(String((e as Error).message));
                   } finally {
