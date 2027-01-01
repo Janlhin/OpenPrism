@@ -35,6 +35,7 @@ class Scheduler:
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._consecutive_failures = 0
+        self._failed_traced = False
 
     # ── 生命周期 ─────────────────────────────────────────────
     def start(self) -> None:
@@ -60,12 +61,15 @@ class Scheduler:
                 sys.stderr.write(
                     f"[gateway] scheduler tick 失败（连续第 {self._consecutive_failures} 次）: {exc!r}\n"
                 )
-                if self._consecutive_failures == _FAILURE_TRACE_THRESHOLD:
+                if self._consecutive_failures >= _FAILURE_TRACE_THRESHOLD and not self._failed_traced:
+                    # 置位先于写库：恰在阈值当次留痕写库失败也不重写 failed，防不对称记录
+                    self._failed_traced = True
                     self._trace("failed", f"tick 连续失败 {self._consecutive_failures} 次: {exc!r}")
             else:
-                if self._consecutive_failures >= _FAILURE_TRACE_THRESHOLD:
+                if self._failed_traced:
                     self._trace("recovered", f"tick 恢复正常（此前连续失败 {self._consecutive_failures} 次）")
                 self._consecutive_failures = 0
+                self._failed_traced = False
 
     def _trace(self, kind: str, detail: str) -> None:
         # 留痕本身失败（如库持续被锁）不得拖垮调度线程：降级为 stderr，下轮 tick 继续计数
