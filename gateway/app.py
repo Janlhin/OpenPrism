@@ -5,13 +5,20 @@
 
 from __future__ import annotations
 
+import gzip
+import hashlib
+import io
 import json
 import mimetypes
 import os
+import re
 import select
+import shutil
 import socket
 import sys
+import threading
 import uuid
+from collections import OrderedDict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Mapping
@@ -36,6 +43,41 @@ from .tools import ToolRegistry
 
 BODY_LIMIT = 1024 * 1024
 SUPPORTED_SCOPES = frozenset({"day", "week", "month", "year", "ndays", "deadline"})
+STATIC_CHUNK = 64 * 1024
+STATIC_CACHE_LIMIT = 8 * 1024 * 1024  # 压缩结果缓存上限，避免常驻内存随资源数增长（#349）
+STATIC_COMPRESS_LOCK = threading.Lock()  # 同一资源并发首次请求只压缩一次
+HASHED_ASSET = re.compile(r"-[A-Za-z0-9_-]{8,}\.[^.]+$")
+COMPRESSIBLE_SUFFIXES = frozenset({
+    ".js", ".mjs", ".css", ".html", ".json", ".svg", ".txt", ".xml", ".webmanifest", ".map",
+})
+
+
+class StaticCache:
+    """按 (路径, mtime, 大小) 缓存 gzip 结果，LRU 淘汰且限制总字节数（#349）。"""
+
+    def __init__(self, limit: int = STATIC_CACHE_LIMIT) -> None:
+        self.limit = limit
+        self.size = 0
+        self.lock = threading.Lock()
+        self.entries: OrderedDict[tuple[str, int, int], bytes] = OrderedDict()
+
+    def get(self, key: tuple[str, int, int]) -> bytes | None:
+        with self.lock:
+            data = self.entries.get(key)
+            if data is not None:
+                self.entries.move_to_end(key)
+            return data
+
+    def put(self, key: tuple[str, int, int], data: bytes) -> None:
+        if len(data) > self.limit:
+            return
+        with self.lock:
+            self.entries[key] = data
+            self.entries.move_to_end(key)
+            self.size += len(data)
+            while self.size > self.limit and self.entries:
+                _, old = self.entries.popitem(last=False)
+                self.size -= len(old)
 
 
 class ApiError(Exception):
@@ -53,6 +95,7 @@ class SseCompleted(Exception):
 class GatewayApp:
     def __init__(self, config: GatewayConfig) -> None:
         self.config = config
+        self.static_cache = StaticCache()
         self.config.data_dir.mkdir(parents=True, exist_ok=True)
         self.config.rtc_root.mkdir(parents=True, exist_ok=True)
         self.db = GatewayDB(config.db_path)
@@ -618,6 +661,22 @@ class GatewayHandler(BaseHTTPRequestHandler):
                 close()
         raise SseCompleted()
 
+    def _accepts_gzip(self) -> bool:
+        for part in self.headers.get("Accept-Encoding", "").split(","):
+            pieces = [p.strip().lower() for p in part.split(";")]
+            if pieces[0] == "gzip":
+                q = next((p[2:] for p in pieces[1:] if p.startswith("q=")), "1")
+                try:
+                    return float(q) > 0
+                except ValueError:
+                    return False
+        return False
+
+    @staticmethod
+    def _etag_matches(etag: str, header: str) -> bool:
+        tokens = {t.strip() for t in header.split(",")}
+        return "*" in tokens or etag in tokens
+
     def _serve_static(self, method: str, path: str) -> None:
         static = self.gateway.config.static_dir
         if method != "GET" or static is None or not static.is_dir():
@@ -632,12 +691,50 @@ class GatewayHandler(BaseHTTPRequestHandler):
             target = static / "index.html"  # SPA 回退
         if not target.is_file():
             raise ApiError(404, "not found", "NOT_FOUND")
-        content = target.read_bytes()
+        st = target.stat()
+        etag = '"' + hashlib.sha256(f"{st.st_mtime_ns}:{st.st_size}:{st.st_ino}".encode()).hexdigest()[:16] + '"'
+        immutable = rel.startswith("assets/") and bool(HASHED_ASSET.search(target.name))
+        headers = {
+            "Cache-Control": "public, max-age=31536000, immutable" if immutable else "no-cache",
+            "ETag": etag,
+        }
+        compressible = target.suffix.lower() in COMPRESSIBLE_SUFFIXES
+        if compressible:
+            headers["Vary"] = "Accept-Encoding"
+        if self._etag_matches(etag, self.headers.get("If-None-Match", "")):
+            self.send_response(304)
+            for k, v in headers.items():
+                self.send_header(k, v)
+            self.end_headers()
+            return
         ctype = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
         if ctype.startswith("text/") or ctype in ("application/javascript", "application/json"):
             ctype += "; charset=utf-8"
+        headers["Content-Type"] = ctype
+        cache = self.gateway.static_cache
+        cache_key = (str(target), st.st_mtime_ns, st.st_size)
+        payload: bytes | None = None
+        if compressible and self._accepts_gzip():
+            payload = cache.get(cache_key)
+            if payload is None and st.st_size <= cache.limit:
+                with STATIC_COMPRESS_LOCK:
+                    payload = cache.get(cache_key)
+                    if payload is None:
+                        buf = io.BytesIO()
+                        with target.open("rb") as src, gzip.GzipFile(filename="", mode="wb", fileobj=buf, mtime=0) as gz:
+                            shutil.copyfileobj(src, gz, STATIC_CHUNK)
+                        payload = buf.getvalue()
+                        cache.put(cache_key, payload)
+        if payload is not None:
+            headers["Content-Encoding"] = "gzip"
+        headers["Content-Length"] = str(len(payload) if payload is not None else st.st_size)
         self.send_response(200)
-        self.send_header("Content-Type", ctype)
-        self.send_header("Content-Length", str(len(content)))
+        for k, v in headers.items():
+            self.send_header(k, v)
         self.end_headers()
-        self.wfile.write(content)
+        if payload is not None:
+            for offset in range(0, len(payload), STATIC_CHUNK):
+                self.wfile.write(payload[offset:offset + STATIC_CHUNK])
+        else:
+            with target.open("rb") as src:
+                shutil.copyfileobj(src, self.wfile, STATIC_CHUNK)
