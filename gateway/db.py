@@ -134,7 +134,17 @@ _MIGRATIONS: dict[int, str] = {
     );
     CREATE INDEX IF NOT EXISTS idx_rtc_outbox_uid ON rtc_outbox(uid);
     """,
+
+    # 4: #284 评审修复：outbox 状态与网关 ledger 回填，避免失败键钉死及重放重复落账
+    4: """
+    ALTER TABLE rtc_outbox ADD COLUMN status TEXT NOT NULL DEFAULT 'pending';
+    ALTER TABLE rtc_outbox ADD COLUMN ledger_seq INTEGER;
+    ALTER TABLE rtc_outbox ADD COLUMN ledger_ts INTEGER;
+    """,
 }
+
+# 悬挂 pending 行的过期时间：超时崩溃后最多钉死同键 5 分钟，之后允许重新占坑
+RTC_OUTBOX_PENDING_TTL_MS = 5 * 60 * 1000
 
 
 class IdempotencyConflict(Exception):
@@ -537,32 +547,60 @@ class GatewayDB:
         ]
 
     # ── rtc_outbox（#284 写 RTC 幂等/outbox，不碰 rtc.db） ────
-    def claim_rtc_write(self, uid: str, command: str, key: str, fingerprint: str) -> str | None:
-        """调用缝 B 前原子登记 (uid, command, key, fingerprint)；返回已存原响应 JSON（若有）。"""
+    def claim_rtc_write(self, uid: str, command: str, key: str, fingerprint: str) -> sqlite3.Row | None:
+        """调用缝 B 前原子登记 (uid, command, key, fingerprint)；命中已完成行返回整行原响应。"""
         ts = now_ms()
         with self.write_transaction() as conn:
+            conn.execute(
+                "DELETE FROM rtc_outbox WHERE status = 'pending' AND updated_ts < ?",
+                (ts - RTC_OUTBOX_PENDING_TTL_MS,),
+            )
             row = conn.execute(
-                "SELECT fingerprint, response_json FROM rtc_outbox "
+                "SELECT * FROM rtc_outbox "
                 "WHERE uid = ? AND command = ? AND idempotency_key = ?",
                 (uid, command, key),
             ).fetchone()
             if row is not None:
-                if row["fingerprint"] != fingerprint:
+                if row["status"] != "failed" and row["fingerprint"] != fingerprint:
                     raise IdempotencyConflict("幂等键已用于不同的请求参数")
-                return row["response_json"]
+                if row["status"] == "done" and row["response_json"] is not None:
+                    return row
+                # 已确认失败的键或过期悬挂的 pending 行：释放键供同键重试
+                conn.execute(
+                    "DELETE FROM rtc_outbox WHERE uid = ? AND command = ? AND idempotency_key = ?",
+                    (uid, command, key),
+                )
             conn.execute(
                 "INSERT INTO rtc_outbox "
-                "(uid, command, idempotency_key, fingerprint, response_json, created_ts, updated_ts) "
-                "VALUES (?, ?, ?, ?, NULL, ?, ?)",
+                "(uid, command, idempotency_key, fingerprint, status, response_json, created_ts, updated_ts) "
+                "VALUES (?, ?, ?, ?, 'pending', NULL, ?, ?)",
                 (uid, command, key, fingerprint, ts, ts),
             )
             return None
 
     def finish_rtc_write(self, uid: str, command: str, key: str, response: dict[str, Any]) -> None:
-        """回填缝 B 成功响应；仅写空响应行，避免并发重放覆盖先到结果。"""
-        with self.transaction() as conn:
+        """回填缝 B 成功响应；仅写 pending 行，避免并发重放覆盖先到结果。"""
+        with self.write_transaction() as conn:
             conn.execute(
-                "UPDATE rtc_outbox SET response_json = ?, updated_ts = ? "
-                "WHERE uid = ? AND command = ? AND idempotency_key = ? AND response_json IS NULL",
+                "UPDATE rtc_outbox SET response_json = ?, status = 'done', updated_ts = ? "
+                "WHERE uid = ? AND command = ? AND idempotency_key = ? AND status = 'pending'",
                 (json.dumps(response, ensure_ascii=False), now_ms(), uid, command, key),
+            )
+
+    def fail_rtc_write(self, uid: str, command: str, key: str) -> None:
+        """缝 B 明确拒绝（未落账）时标 failed，后续同键重试可释放该键。"""
+        with self.write_transaction() as conn:
+            conn.execute(
+                "UPDATE rtc_outbox SET status = 'failed', updated_ts = ? "
+                "WHERE uid = ? AND command = ? AND idempotency_key = ? AND status = 'pending'",
+                (now_ms(), uid, command, key),
+            )
+
+    def record_rtc_write_ledger(self, uid: str, command: str, key: str, seq: int, ts: int) -> None:
+        """登记该 outbox 键对应的网关 ledger 流水位置，重放时复用而不重复落账。"""
+        with self.write_transaction() as conn:
+            conn.execute(
+                "UPDATE rtc_outbox SET ledger_seq = ?, ledger_ts = ? "
+                "WHERE uid = ? AND command = ? AND idempotency_key = ?",
+                (seq, ts, uid, command, key),
             )

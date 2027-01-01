@@ -8,6 +8,7 @@ import json
 import sqlite3
 import tempfile
 import threading
+import time
 import unittest
 import urllib.error
 import urllib.request
@@ -27,6 +28,8 @@ class StatefulRtcServer:
         self.events: list[dict[str, Any]] = []
         self.cache: dict[tuple[str, str, str], tuple[int, dict[str, Any], str]] = {}
         self.drop_first_response = drop_first_response
+        self.reject_titles: set[str] = set()
+        self.delay_on_next_event = 0.0
         outer = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -48,6 +51,13 @@ class StatefulRtcServer:
                         status, payload = 409, {"isError": True, "code": "E_IDEMPOTENCY_CONFLICT", "message": "conflict"}
                     outer._write(self, status, payload)
                     return
+                if body.get("params", {}).get("title") in outer.reject_titles:
+                    outer._write(self, 400, {"isError": True, "code": "E_INVALID_ARGUMENT", "message": "rejected"})
+                    return
+                delay = outer.delay_on_next_event
+                outer.delay_on_next_event = 0.0
+                if delay:
+                    time.sleep(delay)
                 outer.events.append(body)
                 rev = len(outer.events)
                 code = {
@@ -227,6 +237,115 @@ class RtcIdempotencyTest(unittest.TestCase):
     def test_never_touches_rtc_db(self) -> None:
         self.req("POST", "/api/plans", {"title": "交报表", "idempotencyKey": "no-rtc-db"})
         self.assertEqual(list(self.data.rglob("rtc.db")), [])
+
+    def test_replay_skips_ledger_and_reuses_checkin_seq_ts(self) -> None:
+        """命中 outbox 原响应时不重复落 gateway ledger，checkin 复用原 seq/ts。"""
+        create = {"title": "交报表", "scope": "day", "idempotencyKey": "ledger-create-1"}
+        status, created = self.req("POST", "/api/plans", create)
+        self.assertEqual(status, 200)
+        count = len(self.app.db.list_ledger(self.uid))
+        status, replay = self.req("POST", "/api/plans", create)
+        self.assertEqual(status, 200)
+        self.assertEqual(replay["ts"], created["ts"])
+        self.assertEqual(len(self.app.db.list_ledger(self.uid)), count)
+
+        edit = {"title": "交月报", "idempotencyKey": "ledger-edit-1"}
+        status, _ = self.req("PUT", f"/api/plans/{created['planId']}", edit)
+        self.assertEqual(status, 200)
+        count = len(self.app.db.list_ledger(self.uid))
+        status, _ = self.req("PUT", f"/api/plans/{created['planId']}", edit)
+        self.assertEqual(status, 200)
+        self.assertEqual(len(self.app.db.list_ledger(self.uid)), count)
+
+        checkin = {"planId": created["planId"], "done": True, "idempotencyKey": "ledger-ack-1"}
+        status, first = self.req("POST", "/api/checkin", checkin)
+        self.assertEqual(status, 200)
+        count = len(self.app.db.list_ledger(self.uid))
+        status, second = self.req("POST", "/api/checkin", checkin)
+        self.assertEqual(status, 200)
+        self.assertEqual(second["seq"], first["seq"])
+        self.assertEqual(second["ts"], first["ts"])
+        self.assertEqual(len(self.app.db.list_ledger(self.uid)), count)
+        self.assertEqual(len(self.mock.events), 3)
+
+    def test_rejected_key_can_be_retried_with_corrected_params(self) -> None:
+        """缝 B 明确 4xx 拒绝未落账时标 failed，同键改参重试不再撞本地 409。"""
+        self.mock.reject_titles.add("被拒绝")
+        bad = {"title": "被拒绝", "scope": "day", "idempotencyKey": "retry-key-1"}
+        status, body = self.req("POST", "/api/plans", bad)
+        self.assertEqual(status, 502)
+        self.assertEqual(body["code"], "E_INVALID_ARGUMENT")
+        row = self._outbox("retry-key-1")
+        self.assertEqual(row["status"], "failed")
+        self.assertIsNone(row["response_json"])
+        self.assertEqual(len(self.app.db.list_ledger(self.uid)), 0)
+        self.assertEqual(len(self.mock.events), 0)
+
+        status, body = self.req("POST", "/api/plans", bad)
+        self.assertEqual(status, 502)
+        self.assertEqual(body["code"], "E_INVALID_ARGUMENT")  # 仍走缝 B，不再撞本地 409
+
+        status, created = self.req("POST", "/api/plans", {"title": "改好后重试", "scope": "day", "idempotencyKey": "retry-key-1"})
+        self.assertEqual(status, 200)
+        self.assertEqual(created["idempotencyKey"], "retry-key-1")
+        row = self._outbox("retry-key-1")
+        self.assertEqual(row["status"], "done")
+        self.assertIsNotNone(row["response_json"])
+        self.assertEqual(len(self.mock.events), 1)
+        self.assertEqual(len(self.app.db.list_ledger(self.uid)), 1)
+
+    def test_concurrent_same_key_sends_once_and_appends_one_ledger(self) -> None:
+        """并发同键双击经进程内锁串行化，缝 B 只收一次、网关只落一条流水。"""
+        body = {"title": "并发双击", "scope": "day", "idempotencyKey": "race-key-1"}
+        self.mock.delay_on_next_event = 0.3
+        results: list[tuple[int, dict[str, Any]]] = []
+        errors: list[Exception] = []
+
+        def worker() -> None:
+            try:
+                results.append(self.req("POST", "/api/plans", body))
+            except Exception as exc:  # noqa: BLE001 - 测试收集线程异常
+                errors.append(exc)
+
+        threads = [threading.Thread(target=worker) for _ in range(2)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=10)
+        self.assertEqual(errors, [])
+        self.assertEqual(len(results), 2)
+        self.assertTrue(all(status == 200 for status, _ in results))
+        self.assertEqual(results[0][1]["planId"], results[1][1]["planId"])
+        self.assertEqual(results[0][1]["idempotencyKey"], "race-key-1")
+        self.assertEqual(len(self.mock.events), 1)
+        self.assertEqual(len(self.app.db.list_ledger(self.uid)), 1)
+
+    def test_expired_pending_row_releases_key(self) -> None:
+        """过期 pending 行在下次 claim 时清理，不永久钉死失败键。"""
+        from gateway.db import RTC_OUTBOX_PENDING_TTL_MS
+
+        key, fp = "expired-key-1", "fingerprint-a"
+        self.assertIsNone(self.app.db.claim_rtc_write(self.uid, "create", key, fp))
+        conn = self.app.db.connect()
+        try:
+            with conn:
+                conn.execute(
+                    "UPDATE rtc_outbox SET updated_ts = ? WHERE idempotency_key = ?",
+                    (int(time.time() * 1000) - RTC_OUTBOX_PENDING_TTL_MS - 1000, key),
+                )
+        finally:
+            conn.close()
+        self.assertIsNone(self.app.db.claim_rtc_write(self.uid, "create", key, "fingerprint-b"))
+        conn = self.app.db.connect()
+        try:
+            row = conn.execute(
+                "SELECT * FROM rtc_outbox WHERE uid = ? AND command = 'create' AND idempotency_key = ?",
+                (self.uid, key),
+            ).fetchone()
+        finally:
+            conn.close()
+        self.assertEqual(row["fingerprint"], "fingerprint-b")
+        self.assertEqual(row["status"], "pending")
 
 
 if __name__ == "__main__":

@@ -30,7 +30,7 @@ from .routes import Download, crypto as route_crypto, dispatch
 from .routes.store import RouteStore
 from .config import GatewayConfig
 from .db import GatewayDB, now_ms
-from .rtc_client import RtcClient, RtcCommand, RtcContractError, client_idempotency_key
+from .rtc_client import RtcClient, RtcCommand, RtcContractError, RtcResponse, client_idempotency_key
 from .scheduler import Scheduler
 from .tools import ToolRegistry
 
@@ -217,33 +217,50 @@ class GatewayApp:
         params["title"] = title
         params["scope"] = scope
         key = self._idem_key(body)
+        idem_key = key or ""
+        ledger_ts: int | None = None
+
+        def commit(resp: RtcResponse) -> None:
+            nonlocal idem_key, ledger_ts
+            idem_key = resp.idempotency_key or key or ""
+            plan_id = str(resp.params.get("planId") or resp.params.get("uid") or idem_key)
+            self.db.upsert_plan(
+                uid,
+                plan_id,
+                {
+                    "title": title,
+                    "scope": scope,
+                    "due": body.get("due"),
+                    "details": body.get("details"),
+                    "meta": {
+                        "idempotencyKey": idem_key,
+                        "rtcRev": resp.rev,
+                        "rtcSeq": resp.seq,
+                        "weekdays": body.get("weekdays"),
+                        "ndays": body.get("ndays"),
+                        "timesPerPeriod": body.get("timesPerPeriod"),
+                    },
+                },
+            )
+            entry = self.db.append_ledger(uid, "plan", {"planId": plan_id, "title": title, "scope": scope})
+            ledger_ts = entry["ts"]
+            self.db.record_rtc_write_ledger(uid, RtcCommand.CREATE, idem_key, entry["seq"], entry["ts"])
+
         try:
-            # 创建入口收口：带时间/提醒的计划一律经缝 B create，网关不自行算日期时间。
-            resp = self.rtc.call_for_uid(uid, RtcCommand.CREATE, params, idempotency_key=key)
+            # 创建入口收口：带时间/提醒的计划一律经缝 B create，网关不自行算日期时间；
+            # 命中 outbox 原响应时 replayed=True，跳过网关侧落账与流水。
+            resp = self.rtc.call_for_uid(uid, RtcCommand.CREATE, params, idempotency_key=key, on_commit=commit)
         except RtcContractError as exc:
             raise self.rtc_error(exc) from exc
         idem_key = resp.idempotency_key or key or ""
         plan_id = str(resp.params.get("planId") or resp.params.get("uid") or idem_key)
-        self.db.upsert_plan(
-            uid,
-            plan_id,
-            {
-                "title": title,
-                "scope": scope,
-                "due": body.get("due"),
-                "details": body.get("details"),
-                "meta": {
-                    "idempotencyKey": idem_key,
-                    "rtcRev": resp.rev,
-                    "rtcSeq": resp.seq,
-                    "weekdays": body.get("weekdays"),
-                    "ndays": body.get("ndays"),
-                    "timesPerPeriod": body.get("timesPerPeriod"),
-                },
-            },
-        )
-        self.db.append_ledger(uid, "plan", {"planId": plan_id, "title": title, "scope": scope})
-        return {"planId": plan_id, "ts": now_ms(), "code": resp.code, "rev": resp.rev, "idempotencyKey": idem_key}
+        return {
+            "planId": plan_id,
+            "ts": ledger_ts or resp.ledger_ts or now_ms(),
+            "code": resp.code,
+            "rev": resp.rev,
+            "idempotencyKey": idem_key,
+        }
 
     def update_plan(self, uid: str, plan_id: str, body: Mapping[str, Any]) -> dict[str, Any]:
         existing = self.db.get_plan(uid, plan_id)
@@ -253,21 +270,27 @@ class GatewayApp:
         patch = {k: v for k, v in body.items() if k in allowed and v is not None}
         key = self._idem_key(body)
         rtc_params = {"planId": plan_id, **patch}
+        def commit(resp: RtcResponse) -> None:
+            idem = resp.idempotency_key or key or ""
+            fields = dict(patch)
+            fields["meta"] = {**existing.get("meta", {}), "editKey": idem, "rtcRev": resp.rev}
+            self.db.upsert_plan(uid, plan_id, fields)
+            entry = self.db.append_ledger(uid, "plan_update", {"planId": plan_id, "patch": patch})
+            self.db.record_rtc_write_ledger(uid, RtcCommand.EDIT, idem, entry["seq"], entry["ts"])
+
         try:
-            resp = self.rtc.call_for_uid(uid, RtcCommand.EDIT, rtc_params, idempotency_key=key)
+            resp = self.rtc.call_for_uid(uid, RtcCommand.EDIT, rtc_params, idempotency_key=key, on_commit=commit)
         except RtcContractError as exc:
             if exc.code not in ("UNKNOWN_COMMAND", "UNKNOWN_CMD", "COMMAND_NOT_FOUND"):
                 raise self.rtc_error(exc) from exc
             if any(k in patch for k in ("due", "ndays", "scope")):
                 raise self.rtc_error(exc) from exc
             resp = None
-        fields = dict(patch)
         idem_key = (resp.idempotency_key if resp is not None else None) or key or ""
-        if resp is not None:
-            fields["meta"] = {**existing.get("meta", {}), "editKey": idem_key, "rtcRev": resp.rev}
-        self.db.upsert_plan(uid, plan_id, fields)
-        self.db.append_ledger(uid, "plan_update", {"planId": plan_id, "patch": patch})
-        title = str(fields.get("title", existing["title"]))
+        if resp is None:
+            self.db.upsert_plan(uid, plan_id, dict(patch))
+            self.db.append_ledger(uid, "plan_update", {"planId": plan_id, "patch": patch})
+        title = str(patch.get("title", existing["title"]))
         return {"ok": True, "planId": plan_id, "title": title, "idempotencyKey": idem_key}
 
     def checkin(self, uid: str, body: Mapping[str, Any]) -> dict[str, Any]:
@@ -281,22 +304,37 @@ class GatewayApp:
         payload: dict[str, Any] = {"planId": plan_id, "done": done}
         key = self._idem_key(body)
         resp = None
+        seq: int | None = None
+        ts: int | None = None
         if done:
             rtc_params: dict[str, Any] = {"planId": plan_id, "done": True}
             if body.get("date") is not None:
                 rtc_params["date"] = body["date"]
+
+            def commit(rtc_resp: RtcResponse) -> None:
+                nonlocal seq, ts
+                self.db.upsert_plan(uid, plan_id, {"done": done})
+                entry = self.db.append_ledger(
+                    uid, "checkin", {**payload, "rtcCode": rtc_resp.code, "rtcRev": rtc_resp.rev}
+                )
+                seq, ts = entry["seq"], entry["ts"]
+                self.db.record_rtc_write_ledger(
+                    uid, RtcCommand.ACK, rtc_resp.idempotency_key or key or "", seq, ts
+                )
+
             try:
-                resp = self.rtc.call_for_uid(uid, RtcCommand.ACK, rtc_params, idempotency_key=key)
+                resp = self.rtc.call_for_uid(uid, RtcCommand.ACK, rtc_params, idempotency_key=key, on_commit=commit)
             except RtcContractError as exc:
                 raise self.rtc_error(exc) from exc
-            payload["rtcCode"] = resp.code
-            payload["rtcRev"] = resp.rev
+            if resp.replayed:
+                seq, ts = resp.ledger_seq, resp.ledger_ts
         else:
             if body.get("voidSeq") is not None:
                 self.db.void_ledger(uid, int(body["voidSeq"]))
-        self.db.upsert_plan(uid, plan_id, {"done": done})
-        entry = self.db.append_ledger(uid, "checkin", payload)
-        result: dict[str, Any] = {"ok": True, "seq": entry["seq"], "ts": entry["ts"]}
+            self.db.upsert_plan(uid, plan_id, {"done": done})
+            entry = self.db.append_ledger(uid, "checkin", payload)
+            seq, ts = entry["seq"], entry["ts"]
+        result: dict[str, Any] = {"ok": True, "seq": seq, "ts": ts}
         if resp is not None:
             result["code"] = resp.code
             result["params"] = resp.params
