@@ -183,5 +183,21 @@ class SeamAApiTest(unittest.TestCase):
         self.assertNotIn("raw", body["error"])
 
 
+class ObservabilityTest(SeamAApiTest):
+    def test_observability_exports_request_and_latency_metrics(self) -> None:
+        # #350：导出请求计数、错误计数与有界延迟采样
+        status, body = self.req("GET", "/api/observability")
+        self.assertEqual(status, 200)
+        self.assertTrue(body["ok"])
+        self.assertGreaterEqual(body["uptimeSeconds"], 0)
+        self.req("GET", "/api/auth/me")  # 401 计入错误
+        status, body2 = self.req("GET", "/api/observability")
+        self.assertEqual(status, 200)
+        self.assertGreaterEqual(body2["requestCount"], 2)
+        self.assertGreaterEqual(body2["errorCount"], 1)
+        self.assertEqual(body2["latencyMs"]["samples"], body2["requestCount"])
+        self.assertLessEqual(body2["latencyMs"]["samples"], 1000)
+
+
 if __name__ == "__main__":
     unittest.main()
