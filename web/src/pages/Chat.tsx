@@ -386,6 +386,8 @@ export function Chat({
 
   /** 点击发送：空闲直接发；AI 输出中入等待队列（回复完成后自动发出，可立即发送/删除） */
   const send = () => {
+    // 在途锁必须放在清空输入之前：否则首条发送在途时用户的新草稿会被清空后直接丢弃（#50）
+    if (sendingRef.current) return;
     const text = input.trim();
     if ((text === "" && attachments.length === 0) || !activeConvId) return;
     // 手动压缩命令（2026-10-19）：精确匹配 /compact 时不发给 AI，直接触发压缩（结果横幅提示，SSE 事件到达时覆盖为同文案）
@@ -406,14 +408,14 @@ export function Chat({
       setQueue(queueRef.current);
       return;
     }
-    if (sendingRef.current) return;
     sendingRef.current = true;
     const editAtSend = draftEditRef.current;
+    const convAtSend = activeConvId;
     void deliver(text, attachments).then((ok) => {
       sendingRef.current = false;
-      // 发送失败：仅当草稿未被用户改动时回填原文，否则保留新输入并提示原消息发送失败
+      // 发送失败：仅当草稿未被用户改动且仍在原会话时回填原文，避免把旧会话文本写入新会话输入框
       if (!ok) {
-        if (draftEditRef.current === editAtSend) {
+        if (activeIdRef.current === convAtSend && draftEditRef.current === editAtSend) {
           setInput(text);
           setAttachments(attachments);
         } else {
