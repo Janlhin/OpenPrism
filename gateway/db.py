@@ -14,7 +14,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 _MIGRATIONS: dict[int, str] = {
     1: """
@@ -118,6 +118,16 @@ _MIGRATIONS: dict[int, str] = {
     2: """
     ALTER TABLE users ADD COLUMN timezone TEXT;
     ALTER TABLE users ADD COLUMN tz_confirmed INTEGER;
+    """,
+
+    # 3: 调度器 tick 连续失败留痕（#321）：只追加事件表，调度器不再无声停摆
+    3: """
+    CREATE TABLE IF NOT EXISTS gw_scheduler_events (
+        seq INTEGER PRIMARY KEY AUTOINCREMENT,
+        ts INTEGER NOT NULL,
+        kind TEXT NOT NULL,
+        detail TEXT
+    );
     """,
 }
 
@@ -239,6 +249,15 @@ class GatewayDB:
     def revoke_session(self, token: str) -> None:
         with self.transaction() as conn:
             conn.execute("UPDATE sessions SET revoked = 1 WHERE token = ?", (token,))
+
+    # ── scheduler 留痕（#321：tick 连续失败 / 恢复） ──────────
+    def insert_scheduler_event(self, kind: str, detail: str, *, ts: int | None = None) -> None:
+        record_ts = now_ms() if ts is None else ts
+        with self.write_transaction() as conn:
+            conn.execute(
+                "INSERT INTO gw_scheduler_events (ts, kind, detail) VALUES (?, ?, ?)",
+                (record_ts, kind, detail),
+            )
 
     # ── ledger（只追加；void 用 voided/target_seq 表达） ───────
     def append_ledger(
