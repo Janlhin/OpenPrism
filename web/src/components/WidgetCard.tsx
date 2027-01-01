@@ -1,14 +1,13 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import {
   apiW,
   type NotePayloadLoose,
-  type PlanPayloadLoose,
   type PlanStatusLoose,
   type ProgressPayloadLoose,
   type WidgetLoose,
   type WidgetRefLoose,
 } from "../api";
-import { normalizeGatewayPlan, seamErrorText, seamFetch } from "../pages/PlanRow";
+import { resolveWidgetPlanRef, seamErrorText } from "../pages/PlanRow";
 
 // 计划四态标签（与 PlanRow.tsx 同口径）；plan 卡只读展示，状态切换走计划本身的状态接口
 const PLAN_STATUS_LABELS: Record<PlanStatusLoose, string> = {
@@ -21,41 +20,19 @@ const PLAN_STATUS_LABELS: Record<PlanStatusLoose, string> = {
 /** 我的卡片（2026-10-12 工作台化一期）：Agent/对话里建的配置驱动小卡——note 便签 | progress 进度 | plan 引用。
  *  note/progress 就地编辑/删除（Agent 工具之外的另一更新通道，手机 web 上不必开对话就能推进度）；
  *  plan 只展示实时引用面，状态切换走计划本身的状态接口。
- *  2026-12-12（issue #13 收敛）：卡片本体从今天页挪到「我的卡片」二级页，卡片组件两处复用，抽出成件。 */
-export function WidgetCard({ widget, onChanged }: { widget: WidgetLoose; onChanged: () => void }) {
+ *  2026-12-12（issue #13 收敛）：卡片本体从今天页挪到「我的卡片」二级页，卡片组件两处复用，抽出成件。
+ *  planRefs 由父页一次 GET /api/today 派生后下传（issue #374）；缺省时仅展示网关显式 ref。 */
+export function WidgetCard({
+  widget,
+  onChanged,
+  planRefs,
+}: {
+  widget: WidgetLoose;
+  onChanged: () => void;
+  planRefs?: Readonly<Record<string, WidgetRefLoose>>;
+}) {
   const [editing, setEditing] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [refFallback, setRefFallback] = useState<WidgetRefLoose | null>(null);
-  // 网关 GET /api/widgets 不派生 plan 卡引用面，按 payload.planId 从 /api/today 的计划投影补全
-  const planId = widget.kind === "plan" ? (widget.payload as PlanPayloadLoose).planId : undefined;
-  useEffect(() => {
-    if (widget.kind !== "plan" || widget.ref !== undefined || planId === undefined || planId === "") return;
-    let alive = true;
-    void seamFetch<{ date: string; plans: unknown[] }>("/api/today")
-      .then((today) => {
-        if (!alive) return;
-        const found = (today.plans ?? [])
-          .map((p) => normalizeGatewayPlan(p, today.date))
-          .find((p) => p.planId === planId);
-        setRefFallback(
-          found !== undefined
-            ? {
-                planId: found.planId,
-                title: found.title,
-                status: (found.status ?? "todo") as PlanStatusLoose,
-                dropped: found.dropped === true,
-                ...(found.dueDate !== undefined ? { dueDate: found.dueDate } : {}),
-              }
-            : null,
-        );
-      })
-      .catch(() => {
-        /* 引用解析失败保持「不存在」提示，不弹窗打断 */
-      });
-    return () => {
-      alive = false;
-    };
-  }, [widget.kind, widget.ref, planId]);
 
   const run = async (fn: () => Promise<unknown>) => {
     if (busy) return;
@@ -89,8 +66,8 @@ export function WidgetCard({ widget, onChanged }: { widget: WidgetLoose; onChang
   );
 
   if (widget.kind === "plan") {
-    // 引用型卡片：只显示卡片标题与实时解析出的计划标题/状态/截止日；不就地改状态、不存任务副本
-    const ref = widget.ref ?? refFallback;
+    // 引用型卡片：只显示卡片标题与父页映射解析出的计划标题/状态/截止日；不就地改状态、不存任务副本
+    const ref = resolveWidgetPlanRef(widget, planRefs);
     return (
       <div className="rounded-xl border border-line bg-surface px-4 py-3">
         <div className="flex items-center justify-between gap-2">
