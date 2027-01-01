@@ -9,6 +9,7 @@ const KIND_LABEL: Record<string, string> = {
   interest: "兴趣",
 };
 const ORIGIN_LABEL: Record<string, string> = { explicit: "显式", extracted: "后台", manual: "手动" };
+const PAGE_SIZE = 200;
 const STATUS_TABS: { key: string; label: string; icon: string }[] = [
   { key: "active", label: "生效中", icon: "✅" },
   { key: "pending", label: "待确认", icon: "❓" },
@@ -34,6 +35,8 @@ export function Memory() {
   const [status, setStatus] = useState("active");
   const [kind, setKind] = useState("");
   const [items, setItems] = useState<MemoryItemLoose[]>([]);
+  const [limit, setLimit] = useState(PAGE_SIZE);
+  const [hasMore, setHasMore] = useState(false);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
@@ -53,16 +56,23 @@ export function Memory() {
     setTopics((await api2.listMemoryTopics()).topics);
   }, []);
   const reloadItems = useCallback(async () => {
-    const r = await api2.listMemoryItems({ ...(status ? { status } : {}), ...(kind ? { kind } : {}), limit: 200 });
-    setItems(r.items);
-  }, [status, kind]);
+    const r = await api2.listMemoryItems({
+      ...(status ? { status } : {}),
+      ...(kind ? { kind } : {}),
+      limit: limit + 1,
+      offset: 0,
+    });
+    setItems(r.items.slice(0, limit));
+    setHasMore(r.items.length > limit);
+  }, [status, kind, limit]);
   useEffect(() => {
     void reload().catch(() => undefined);
     void reloadTopics().catch(() => undefined);
   }, [reload, reloadTopics]);
+  // 仅在筛选条件变化时重置列表；limit 增长由 loadMore 自行追加，避免重复请求
   useEffect(() => {
     void reloadItems().catch(() => undefined);
-  }, [reloadItems]);
+  }, [status, kind]);
 
   const act = (fn: () => Promise<string>) => async () => {
     setBusy(true);
@@ -96,6 +106,28 @@ export function Memory() {
       await api2.removeMemoryItem(id);
       return "已删除";
     })();
+
+  const loadMore = () => {
+    setBusy(true);
+    void (async () => {
+      try {
+        const offset = items.length;
+        const r = await api2.listMemoryItems({
+          ...(status ? { status } : {}),
+          ...(kind ? { kind } : {}),
+          limit: PAGE_SIZE + 1,
+          offset,
+        });
+        setItems((prev) => [...prev, ...r.items.slice(0, PAGE_SIZE)]);
+        setLimit(offset + Math.min(r.items.length, PAGE_SIZE));
+        setHasMore(r.items.length > PAGE_SIZE);
+      } catch (e) {
+        setMessage(`加载更多失败：${(e as Error).message}`);
+      } finally {
+        setBusy(false);
+      }
+    })();
+  };
 
   const counts = ov?.counts ?? {};
   const total = counts.total ?? 0;
@@ -420,6 +452,17 @@ export function Memory() {
             </li>
           ))}
         </ul>
+      )}
+      {items.length > 0 && hasMore && (
+        <div className="mt-4 text-center">
+          <button
+            className="rounded-lg border border-line bg-surface px-4 py-2 text-sm text-ink2 transition hover:text-ink disabled:opacity-60"
+            disabled={busy}
+            onClick={loadMore}
+          >
+            加载更多
+          </button>
+        </div>
       )}
 
       <p className="mt-5 text-xs leading-relaxed text-ink3">

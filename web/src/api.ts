@@ -668,11 +668,12 @@ export const api2 = {
   mcpTools: (id: string) => request<{ tools: string[] }>(`/api/mcps/${id}/tools`, { method: "POST" }),
 
   getMemory: () => request<MemoryOverviewLoose>("/api/memory"),
-  listMemoryItems: (query: { kind?: string; status?: string; limit?: number }) => {
+  listMemoryItems: (query: { kind?: string; status?: string; limit?: number; offset?: number }) => {
     const params = new URLSearchParams();
     if (query.kind) params.set("kind", query.kind);
     if (query.status) params.set("status", query.status);
     params.set("limit", String(query.limit ?? 200));
+    if (query.offset) params.set("offset", String(query.offset));
     return request<{ items: MemoryItemLoose[] }>(`/api/memory/items?${params.toString()}`);
   },
   addMemoryItem: (payload: { kind: string; content: string; importance?: number; topic?: string }) =>

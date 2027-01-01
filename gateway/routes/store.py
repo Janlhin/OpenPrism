@@ -676,6 +676,7 @@ class RouteStore:
         kind: str | None = None,
         status: str | None = None,
         limit: int = 200,
+        offset: int = 0,
         ts_from: int | None = None,
         ts_to: int | None = None,
     ) -> list[dict[str, Any]]:
@@ -693,8 +694,9 @@ class RouteStore:
         if ts_to is not None:
             sql += " AND created_ts < ?"
             args.append(ts_to)
-        sql += " ORDER BY updated_ts DESC LIMIT ?"
-        args.append(limit)
+        # 固定 id 次序作为同毫秒 updated_ts 的稳定分页次序
+        sql += " ORDER BY updated_ts DESC, id DESC LIMIT ? OFFSET ?"
+        args.extend((limit, offset))
         with self.transaction() as conn:
             rows = conn.execute(sql, args).fetchall()
         return [self._memory_view(r) for r in rows]

@@ -221,6 +221,24 @@ class RouteDispatchTest(RoutesBaseTest):
         status, cleared = self.call("DELETE", "/api/memory/items", {"confirm": "clear"})
         self.assertEqual(cleared["removed"], 1)
 
+    def test_memory_items_offset_pagination(self) -> None:
+        for n in range(5):
+            status, _ = self.call("POST", "/api/memory/items", {"kind": "fact", "content": f"记忆{n}"})
+            self.assertEqual(status, 200)
+        status, first = self.call("GET", "/api/memory/items", query={"limit": ["2"], "offset": ["0"]})
+        self.assertEqual(status, 200)
+        status, second = self.call("GET", "/api/memory/items", query={"limit": ["2"], "offset": ["2"]})
+        self.assertEqual(status, 200)
+        status, third = self.call("GET", "/api/memory/items", query={"limit": ["2"], "offset": ["4"]})
+        self.assertEqual(status, 200)
+        pages = [first["items"], second["items"], third["items"]]
+        self.assertEqual([len(p) for p in pages], [2, 2, 1])
+        all_ids = [item["id"] for p in pages for item in p]
+        self.assertEqual(len(set(all_ids)), 5)
+        self.assertNotIn(first["items"][0]["id"], [item["id"] for item in second["items"] + third["items"]])
+        status, bad = self.call("GET", "/api/memory/items", query={"offset": ["-1"]})
+        self.assertEqual(status, 400)
+
     def test_agents_crud_and_ownership(self) -> None:
         status, agent = self.call("POST", "/api/agents", {
             "name": "小棱镜", "persona": "温柔", "identity": {"emoji": "✨"}, "binding": {"tools": []}
