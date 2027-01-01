@@ -49,6 +49,22 @@ jobs:
         with:
           python-version: "3.11"
 
+      # src-tauri/Cargo.toml 声明 rust-version = 1.95；显式安装工具链，
+      # 使 pnpm run verify 内的 desktop:check 在 CI 中成为真实阻断门禁。
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            src-tauri/target
+          key: rust-${{ runner.os }}-${{ hashFiles('src-tauri/Cargo.lock') }}
+          restore-keys: |
+            rust-${{ runner.os }}-
+
       - name: Install dependencies
         run: |
           pnpm install --frozen-lockfile
@@ -56,6 +72,7 @@ jobs:
           # 少这一步 typecheck:web / build:web 会找不到 react 与 vite 的类型。
           pnpm --dir web install --frozen-lockfile
 
+      # verify 已包含 desktop:check（阻断门禁），桌面壳编译失败会直接终止本步骤。
       - name: Verify
         env:
           RTC_GOLDEN_FIXTURES: ../Rules_Todo_Cron/contract/golden/fixtures.jsonl
@@ -73,11 +90,6 @@ jobs:
           } else {
             Write-Host 'gateway/tests 不存在，跳过单元测试'
           }
-
-      # windows-latest 自带 Rust；若 WebView2/MSVC 组件缺失则不阻断其余门禁。
-      - name: Desktop shell cargo check
-        continue-on-error: true
-        run: cargo check --manifest-path src-tauri/Cargo.toml
 
       - name: Upload web build
         if: always()
