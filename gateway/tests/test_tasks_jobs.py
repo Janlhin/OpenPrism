@@ -380,7 +380,9 @@ class SeamTasksJobsTest(unittest.TestCase):
 
         self.seed_job()
         uid = self.req_uid
-        self.store.begin_job_run(uid, "job-test-1", "2026-12-31", "run-running", now_ms() - 60_000)
+        # run_date 由服务端按当前时间取本地日期，不能用固定日期，否则跨天后冲突检查对不上
+        run_date = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        self.store.begin_job_run(uid, "job-test-1", run_date, "run-running", now_ms() - 60_000)
         status, body = self.req("POST", "/api/jobs/job-test-1/run")
         self.assertEqual(status, 409)
         self.assertEqual(body["code"], "RUN_CONFLICT")

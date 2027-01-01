@@ -109,7 +109,9 @@ class ExportDataMdTest(ExportBaseTest):
         self.assertNotIn("误记", text)
         # 对话只收录 user/assistant 文本轮次，system/tool 与日志内部内容不出现
         self.assertIn("## 对话记录", text)
-        self.assertIn("### 我的会话（创建于 2026-12-", text)
+        created_ts = self.db.list_conversations(UID1)[0]["createdTs"]
+        created_date = datetime.fromtimestamp(created_ts / 1000, tz=timezone.utc).strftime("%Y-%m-%d")
+        self.assertIn(f"### 我的会话（创建于 {created_date}", text)
         self.assertIn("**用户** · ", text)
         self.assertIn(f"{UID1} 的问题", text)
         self.assertIn("**助手** · ", text)
