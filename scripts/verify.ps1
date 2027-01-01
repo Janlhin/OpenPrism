@@ -70,11 +70,23 @@ finally {
   Pop-Location
 }
 
-# 桌面壳为非阻断门禁：需要 Rust 1.95+ 与 MSVC / WebView2 工具链。
-Write-Host '==> desktop:cargo-check'
-& cargo check --manifest-path (Join-Path $root 'src-tauri/Cargo.toml')
-if ($LASTEXITCODE -ne 0) {
-  [Console]::Error.WriteLine("WARN at desktop:cargo-check（需 Rust 1.95+ 与 MSVC/WebView2 工具链；exit $LASTEXITCODE，非阻断）")
+# 桌面壳 Rust 门禁：Rust 1.95.0 由根目录 rust-toolchain.toml 固定；四项全阻断（#383）。
+$cargoManifest = Join-Path $root 'src-tauri/Cargo.toml'
+$rustSteps = @(
+  @{ name = 'desktop:fmt'; args = @('fmt', '--manifest-path', $cargoManifest, '--check') },
+  @{ name = 'desktop:clippy'; args = @('clippy', '--manifest-path', $cargoManifest, '--', '-D', 'warnings') },
+  @{ name = 'desktop:test'; args = @('test', '--manifest-path', $cargoManifest) },
+  @{ name = 'desktop:cargo-check'; args = @('check', '--manifest-path', $cargoManifest) }
+)
+
+foreach ($step in $rustSteps) {
+  Write-Host "==> $($step.name)"
+  $stepArgs = $step.args
+  & cargo @stepArgs
+  if ($LASTEXITCODE -ne 0) {
+    [Console]::Error.WriteLine("FAILED at $($step.name)（exit $LASTEXITCODE）")
+    exit $LASTEXITCODE
+  }
 }
 
 Write-Host 'verify: 全部通道通过'

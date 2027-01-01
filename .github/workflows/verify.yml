@@ -74,10 +74,10 @@ jobs:
             Write-Host 'gateway/tests 不存在，跳过单元测试'
           }
 
-      # windows-latest 自带 Rust；若 WebView2/MSVC 组件缺失则不阻断其余门禁。
-      - name: Desktop shell cargo check
-        continue-on-error: true
-        run: cargo check --manifest-path src-tauri/Cargo.toml
+      # 桌面壳 Rust 门禁（cargo fmt --check / clippy -D warnings / test / check）已在
+      # pnpm run verify → scripts/verify.ps1 内阻断执行，工具链由根目录 rust-toolchain.toml
+      # 固定为 1.95.0 并安装 rustfmt/clippy（#383）；原独立非阻断 cargo check 步骤删除，
+      # 避免同一检查跑两遍。
 
       - name: Upload web build
         if: always()
