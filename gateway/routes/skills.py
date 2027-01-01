@@ -13,6 +13,7 @@
 
 from __future__ import annotations
 
+import heapq
 import io
 import json
 import os
@@ -42,6 +43,8 @@ MAX_TOTAL_BYTES = 512 * 1024 * 1024       # 归档展开总量
 MAX_ENTRIES = 20_000                      # 归档条目数
 MAX_PASTE_BYTES = 256 * 1024              # 粘贴安装正文
 MAX_PROGRESS_HISTORY = 500                # 进度 history 内存上限
+MAX_FILE_LIST = 200                       # 文件清单单页上限（#363）
+MAX_FILE_LIST_SCAN = 600                  # 文件清单单次请求目录项遍历预算（#363）
 
 _DOCKER_TIMEOUTS = {
     "exists": 30,
@@ -741,17 +744,97 @@ def post_skill_enable(ctx: Context) -> tuple[int, dict[str, Any]]:
     return 200, {"ok": True, "id": row["id"], "enabled": enabled}
 
 
+def _query_int(ctx: Context, name: str, default: int, minimum: int, maximum: int | None = None) -> int:
+    raw = ctx.q(name)
+    if not raw:
+        return default
+    try:
+        val = int(raw)
+    except ValueError as exc:
+        raise RouteError(400, f"{name} 必须是整数", "INVALID_ARGUMENT") from exc
+    if val < minimum or (maximum is not None and val > maximum):
+        raise RouteError(400, f"{name} 超出范围", "INVALID_ARGUMENT")
+    return val
+
+
+def _list_skill_files(root: Path, start: Path, offset: int, limit: int) -> tuple[list[str], bool]:
+    """按 sorted(root.rglob('*')) 顺序惰性遍历 start 子树，返回 (页内文件相对路径, 是否提前停止)。
+
+    最小堆按 normcase 后的相对路径分量排序（与 Path.__lt__ 一致）；每个目录只读到堆当前需要的条目，
+    收集满 offset+limit 或耗尽 MAX_FILE_LIST_SCAN 预算即停，不整目录排序、不读无关子树。
+    """
+    rel_start = start.relative_to(root)
+    heap: list[tuple[tuple[str, ...], os.DirEntry[str], Iterator[os.DirEntry[str]], Path]] = []
+    scanners: list[Iterator[os.DirEntry[str]]] = []
+    scanned = 0
+    files: list[str] = []
+    needed = offset + limit
+    truncated = False
+
+    def push(scanner: Iterator[os.DirEntry[str]], rel_dir: Path, entry: os.DirEntry[str]) -> bool:
+        nonlocal scanned
+        if scanned >= MAX_FILE_LIST_SCAN:
+            return False
+        scanned += 1
+        key = tuple(os.path.normcase(p) for p in rel_dir.parts) + (os.path.normcase(entry.name),)
+        heapq.heappush(heap, (key, entry, scanner, rel_dir))
+        return True
+
+    try:
+        if start.is_dir():
+            scanner = os.scandir(start)
+            scanners.append(scanner)
+            first = next(scanner, None)
+            if first is not None:
+                push(scanner, rel_start, first)
+        while heap:
+            if scanned >= MAX_FILE_LIST_SCAN:
+                truncated = True
+                break
+            _, entry, scanner, rel_dir = heapq.heappop(heap)
+            rel = (rel_dir / entry.name).as_posix()
+            if entry.is_dir(follow_symlinks=False):
+                sub = os.scandir(Path(entry.path))
+                scanners.append(sub)
+                sub_first = next(sub, None)
+                if sub_first is not None and not push(sub, rel_dir / entry.name, sub_first):
+                    truncated = True
+                    break
+            elif entry.is_file(follow_symlinks=False) and rel != "SKILL.md":
+                if len(files) >= needed:
+                    truncated = True
+                    break
+                files.append(rel)
+            nxt = next(scanner, None)
+            if nxt is not None and not push(scanner, rel_dir, nxt):
+                truncated = True
+                break
+    finally:
+        for scanner in scanners:
+            scanner.close()
+    return files[offset:], truncated
+
+
 def get_skill_files(ctx: Context) -> tuple[int, dict[str, Any]]:
     row = _require_own_skill(ctx)
-    root = skill_dir(ctx.deps.config.data_dir, ctx.uid, row["id"])
-    files: list[str] = []
-    if root.is_dir():
-        for path in sorted(root.rglob("*")):
-            if path.is_file() and not path.is_symlink():
-                rel = str(path.relative_to(root)).replace("\\", "/")
-                if rel != "SKILL.md":
-                    files.append(rel)
-    return 200, {"files": files[:200]}
+    root = skill_dir(ctx.deps.config.data_dir, ctx.uid, row["id"]).resolve()
+    prefix = ctx.q("path").replace("\\", "/").strip("/")
+    start = root
+    if prefix:
+        start = (root / prefix).resolve()
+        if not start.is_relative_to(root):  # 路径穿越防御
+            raise RouteError(400, "path 越出技能目录", "INVALID_ARGUMENT")
+        cur = root
+        for part in start.relative_to(root).parts:
+            cur = cur / part
+            if cur.is_symlink():  # 与文件清单排除符号链接的语义保持一致
+                raise RouteError(400, "path 不允许符号链接", "INVALID_ARGUMENT")
+        if not start.is_dir():
+            raise RouteError(404, "目录不存在", "NOT_FOUND")
+    limit = _query_int(ctx, "limit", MAX_FILE_LIST, 1, MAX_FILE_LIST)
+    offset = _query_int(ctx, "offset", 0, 0)
+    files, truncated = _list_skill_files(root, start, offset, limit)
+    return 200, {"files": files, "limit": limit, "offset": offset, "truncated": truncated}
 
 
 def get_skill_file(ctx: Context) -> tuple[int, dict[str, Any]]:

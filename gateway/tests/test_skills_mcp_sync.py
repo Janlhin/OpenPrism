@@ -1327,5 +1327,176 @@ class SkillsHttpPredispatchTest(SyncRoutesBaseTest):
         self.assertEqual(SK.HUB._entries[key].subscribers, [])
 
 
+class _SyntheticDirEntry:
+    """#363 确定性注入替身：模拟大目录中的目录项，不落真实文件。"""
+
+    def __init__(self, name: str, path: str, *, is_dir: bool = False) -> None:
+        self.name = name
+        self.path = path
+        self._is_dir = is_dir
+
+    def is_dir(self, *, follow_symlinks: bool = False) -> bool:
+        return self._is_dir
+
+    def is_file(self, *, follow_symlinks: bool = False) -> bool:
+        return not self._is_dir
+
+
+class SkillFilesListingTest(SyncRoutesBaseTest):
+    """#363：文件清单按前缀剪枝、有界遍历与分页语义。"""
+
+    def _ready_skill(self, sid: str = "files_skill", uid: str = UID1) -> Path:
+        with self.db.transaction() as conn:
+            conn.execute(
+                "INSERT INTO gw_skills (id, uid, name, created_ts, updated_ts) VALUES (?, ?, ?, ?, ?)",
+                (sid, uid, "files-demo", 1700000000000, 1700000000000),
+            )
+        root = SK.skill_dir(self.config.data_dir, uid, sid)
+        root.mkdir(parents=True, exist_ok=True)
+        return root
+
+    def _count_scandir(self):
+        """包裹真实 os.scandir，统计实际打开目录数与读取目录项数。"""
+        real = os.scandir
+        stats: dict[str, Any] = {"dirs": [], "entries": 0}
+
+        def counted(path):
+            stats["dirs"].append(Path(path))
+            it = real(path)
+            try:
+                for entry in it:
+                    stats["entries"] += 1
+                    yield entry
+            finally:
+                it.close()
+
+        return stats, counted
+
+    def test_files_sorted_first_200_with_bounded_scan(self) -> None:
+        root = self._ready_skill()
+        (root / "SKILL.md").write_text("---\nname: x\n---\n", encoding="utf-8")
+        for i in range(260):
+            (root / f"f{i:03d}.txt").write_text("x", encoding="utf-8")
+        (root / "a-b.txt").write_text("x", encoding="utf-8")
+        a_dir = root / "a"
+        a_dir.mkdir()
+        (a_dir / "nested.txt").write_text("x", encoding="utf-8")
+        big = root / "zzz_big"
+        big.mkdir()
+        for i in range(300):
+            (big / f"b{i:03d}.txt").write_text("x", encoding="utf-8")
+        deep = root / "zzz_deep"
+        for i in range(25):
+            deep = deep / f"d{i:02d}"
+        deep.mkdir(parents=True)
+        (deep / "leaf.txt").write_text("x", encoding="utf-8")
+
+        expected = [
+            str(p.relative_to(root)).replace("\\", "/")
+            for p in sorted(root.rglob("*"))
+            if p.is_file() and not p.is_symlink()
+            and str(p.relative_to(root)).replace("\\", "/") != "SKILL.md"
+        ][:200]
+        stats, counted = self._count_scandir()
+        with mock.patch.object(SK.os, "scandir", side_effect=counted):
+            status, body = self.call("GET", "/api/skills/files_skill/files")
+        self.assertEqual(status, 200)
+        self.assertEqual(body["files"], expected)
+        self.assertEqual((body["limit"], body["offset"], body["truncated"]), (200, 0, True))
+        self.assertLessEqual(stats["entries"], SK.MAX_FILE_LIST_SCAN)
+        self.assertLess(stats["entries"], 500)
+        self.assertNotIn(big, stats["dirs"])
+        self.assertEqual([d for d in stats["dirs"] if d.is_relative_to(root / "zzz_deep")], [])
+
+    def test_files_prefix_prunes_traversal_and_guards_boundary(self) -> None:
+        root = self._ready_skill()
+        (root / "SKILL.md").write_text("x", encoding="utf-8")
+        keep = root / "keep"
+        (keep / "sub").mkdir(parents=True)
+        (keep / "a.txt").write_text("x", encoding="utf-8")
+        (keep / "sub" / "b.txt").write_text("x", encoding="utf-8")
+        other = root / "other"
+        other.mkdir()
+        for i in range(300):
+            (other / f"o{i:03d}.txt").write_text("x", encoding="utf-8")
+
+        stats, counted = self._count_scandir()
+        with mock.patch.object(SK.os, "scandir", side_effect=counted):
+            status, body = self.call("GET", "/api/skills/files_skill/files",
+                                     query={"path": ["keep"]})
+        self.assertEqual(status, 200)
+        self.assertEqual(body["files"], ["keep/a.txt", "keep/sub/b.txt"])
+        self.assertFalse(body["truncated"])
+        self.assertEqual(set(stats["dirs"]), {keep, keep / "sub"})
+        self.assertEqual(stats["entries"], 3)
+        self.assertEqual(self.call("GET", "/api/skills/files_skill/files",
+                                   query={"path": ["../.."]})[0], 400)
+        self.assertEqual(self.call("GET", "/api/skills/files_skill/files",
+                                   query={"path": ["missing"]})[0], 404)
+        self.assertEqual(self.call("GET", "/api/skills/files_skill/files", uid=UID2)[0], 404)
+
+    def test_files_prefix_rejects_symlink(self) -> None:
+        root = self._ready_skill()
+        (root / "real").mkdir()
+        (root / "real" / "a.txt").write_text("x", encoding="utf-8")
+        try:
+            os.symlink(root / "real", root / "link", target_is_directory=True)
+        except OSError as exc:
+            self.skipTest(f"当前平台不允许创建符号链接：{exc}")
+        self.assertEqual(self.call("GET", "/api/skills/files_skill/files",
+                                   query={"path": ["link"]})[0], 400)
+        self.assertEqual(self.call("GET", "/api/skills/files_skill/files",
+                                   query={"path": ["link/sub"]})[0], 400)
+
+    def test_files_pagination_and_param_validation(self) -> None:
+        root = self._ready_skill()
+        for i in range(12):
+            (root / f"f{i:02d}.txt").write_text("x", encoding="utf-8")
+        url = "/api/skills/files_skill/files"
+        all_files = [f"f{i:02d}.txt" for i in range(12)]
+        status, first = self.call("GET", url, query={"limit": ["5"]})
+        self.assertEqual((status, first["files"], first["truncated"]), (200, all_files[:5], True))
+        status, page2 = self.call("GET", url, query={"limit": ["5"], "offset": ["5"]})
+        self.assertEqual((status, page2["files"], page2["truncated"]), (200, all_files[5:10], True))
+        status, last = self.call("GET", url, query={"limit": ["5"], "offset": ["10"]})
+        self.assertEqual((status, last["files"], last["truncated"]), (200, all_files[10:], False))
+        for query in ({"limit": ["0"]}, {"limit": ["201"]}, {"offset": ["-1"]}, {"limit": ["abc"]}):
+            self.assertEqual(self.call("GET", url, query=query)[0], 400)
+
+    def test_files_20k_entries_scan_budget_deterministic(self) -> None:
+        root = self._ready_skill()
+        (root / "SKILL.md").write_text("x", encoding="utf-8")
+        (root / "a").mkdir()
+        (root / "a" / "x.txt").write_text("x", encoding="utf-8")
+        (root / "a" / "y.txt").write_text("x", encoding="utf-8")
+        synthetic = [
+            _SyntheticDirEntry(f"f{i:05d}.txt", str(root / f"f{i:05d}.txt"))
+            for i in range(20_000)
+        ]
+        expected = ["a/x.txt", "a/y.txt"] + [f"f{i:05d}.txt" for i in range(198)]
+        real = os.scandir
+        stats: dict[str, Any] = {"entries": 0}
+
+        def counted(path):
+            it = real(path)
+            try:
+                for entry in it:
+                    stats["entries"] += 1
+                    yield entry
+                if Path(path) == root:
+                    for entry in synthetic:
+                        stats["entries"] += 1
+                        yield entry
+            finally:
+                it.close()
+
+        with mock.patch.object(SK.os, "scandir", side_effect=counted):
+            status, body = self.call("GET", "/api/skills/files_skill/files")
+        self.assertEqual(status, 200)
+        self.assertEqual(body["files"], expected)
+        self.assertTrue(body["truncated"])
+        self.assertLessEqual(stats["entries"], SK.MAX_FILE_LIST_SCAN)
+
+
 if __name__ == "__main__":
     unittest.main()
