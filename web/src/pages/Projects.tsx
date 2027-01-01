@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, type PlanViewV2 } from "../api";
 import { catColor } from "../catcolor";
 import { daysUntil } from "../days";
@@ -105,6 +105,9 @@ export function Projects() {
   const [name, setName] = useState("");
   const [busy, setBusy] = useState(false);
   const [openId, setOpenId] = useState<string | null>(null);
+  // 按 planId 记录归属切换序号与串行队列：只发最新一次，丢弃过期响应
+  const moveSeqRef = useRef(new Map<string, number>());
+  const moveChainRef = useRef(new Map<string, Promise<void>>());
 
   const reload = useCallback(async () => {
     try {
@@ -183,12 +186,23 @@ export function Projects() {
   };
 
   const movePlan = async (planId: string, containerId: string) => {
-    try {
-      await api.setPlanContainer(planId, containerId === "" ? null : containerId);
-      await reload();
-    } catch (e) {
-      setError(seamErrorText(e));
-    }
+    const seq = (moveSeqRef.current.get(planId) ?? 0) + 1;
+    moveSeqRef.current.set(planId, seq);
+    const prev = moveChainRef.current.get(planId) ?? Promise.resolve();
+    const run = prev.then(async () => {
+      if (moveSeqRef.current.get(planId) !== seq) return;
+      try {
+        await api.setPlanContainer(planId, containerId === "" ? null : containerId);
+        if (moveSeqRef.current.get(planId) !== seq) return;
+        await reload();
+      } catch (e) {
+        if (moveSeqRef.current.get(planId) !== seq) return;
+        await reload(); // 失败后从服务端恢复 select 的真实归属
+        setError(seamErrorText(e));
+      }
+    });
+    moveChainRef.current.set(planId, run);
+    await run;
   };
 
   if (plans === null || containers === null) {
