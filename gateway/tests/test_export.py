@@ -16,6 +16,7 @@ import urllib.request
 from datetime import datetime, timezone
 from http.server import ThreadingHTTPServer
 from pathlib import Path
+from typing import Any
 
 from gateway import auth
 from gateway.app import GatewayApp
@@ -116,6 +117,25 @@ class ExportDataMdTest(ExportBaseTest):
         self.assertIn("今天是晴天", text)
         self.assertNotIn("SYSTEM-SECRET-PROMPT", text)
         self.assertNotIn("tool", text)
+
+    def test_plan_title_pass_filters_kind_in_sql(self) -> None:
+        # #337：第一遍取计划标题必须带 kind="plan"，不再全量解析账本
+        from unittest import mock
+
+        self.seed_ledger(UID1)
+        calls: list[dict[str, Any]] = []
+        orig = self.db.iter_ledger
+
+        def traced(uid: str, **kwargs: Any):
+            calls.append(kwargs)
+            return orig(uid, **kwargs)
+
+        with mock.patch.object(self.db, "iter_ledger", traced):
+            text = self.export_md().text
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[0].get("kind"), "plan")
+        self.assertNotEqual(calls[1].get("kind"), "plan")
+        self.assertIn("- 22:00 打卡 ✓ 早睡", text)
 
     def test_groups_by_user_timezone(self) -> None:
         self.db.update_user_profile(UID1, {"tz_offset_minutes": 480})

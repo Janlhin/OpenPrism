@@ -932,9 +932,9 @@ def get_export_data_md(ctx: Context) -> Download:
     # 打卡行引用的计划可能已被修订——标题从全部历史 plan 行取（只作显示）；
     # 配额/截止等周期细节 ledger payload 不带，从现库 plan 行补齐（只作显示）
     plan_title: dict[str, str] = {}
-    for r in ctx.deps.db.iter_ledger(ctx.uid, limit=EXPORT_LEDGER_LIMIT):
-        if r["kind"] == "plan":
-            plan_title[str(r["payload"].get("planId") or "")] = str(r["payload"].get("title") or "")
+    # #337：第一遍只在 SQL 层取 plan 行，避免对 10 万行非计划流水做无谓 JSON 解析
+    for r in ctx.deps.db.iter_ledger(ctx.uid, limit=EXPORT_LEDGER_LIMIT, kind="plan"):
+        plan_title[str(r["payload"].get("planId") or "")] = str(r["payload"].get("title") or "")
     plan_now = {p["planId"]: p for p in ctx.deps.db.list_plans(ctx.uid)}
 
     by_day: dict[str, list[tuple[int, str]]] = {}
