@@ -7,7 +7,7 @@ use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use tauri::{Manager, RunEvent, WebviewUrl};
+use tauri::{Manager, RunEvent, Runtime, Webview, WebviewUrl, plugin::Plugin};
 use url::Url;
 
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(60);
@@ -40,6 +40,42 @@ impl Drop for ServerGuard {
 struct Startup {
   url: WebviewUrl,
   guard: Option<ServerGuard>,
+  allowed: Option<Url>,
+}
+
+/// 导航白名单插件：只允许内置页面与启动时确定的 HTTP(S) 来源，阻断任意 scheme/域名跳转。
+struct NavigationPolicy {
+  allowed: Option<Url>,
+}
+
+impl<R: Runtime> Plugin<R> for NavigationPolicy {
+  fn name(&self) -> &'static str {
+    "openprism-navigation-policy"
+  }
+
+  fn on_navigation(&self, _webview: &Webview<R>, url: &Url) -> bool {
+    is_allowed_navigation(url, &self.allowed)
+  }
+}
+
+fn is_local_app_url(url: &Url) -> bool {
+  (url.scheme() == "tauri" && url.host_str() == Some("localhost"))
+    || (matches!(url.scheme(), "http" | "https") && url.host_str() == Some("tauri.localhost"))
+}
+
+fn is_allowed_navigation(url: &Url, allowed: &Option<Url>) -> bool {
+  url.as_str() == "about:blank"
+    || is_local_app_url(url)
+    || allowed.as_ref().is_some_and(|origin| url.origin() == origin.origin())
+}
+
+/// 远程模式仅接受带主机的 http/https URL，避免 file/javascript 等 scheme 进入 WebView2。
+fn remote_url(raw: &str) -> Result<Url, String> {
+  let url = Url::parse(raw).map_err(|_| "bad-remote-url".to_string())?;
+  if !matches!(url.scheme(), "http" | "https") || !url.has_host() {
+    return Err("bad-remote-url".to_string());
+  }
+  Ok(url)
 }
 
 fn app_data_root() -> PathBuf {
@@ -235,30 +271,37 @@ fn prepare() -> Startup {
   log_line(&log, "[shell] desktop shell starting");
 
   if let Ok(remote) = std::env::var("OPENPRISM_REMOTE_URL") {
-    return match Url::parse(&remote) {
+    return match remote_url(&remote) {
       Ok(url) => Startup {
-        url: WebviewUrl::External(url),
+        url: WebviewUrl::External(url.clone()),
         guard: None,
+        allowed: Some(url),
       },
-      Err(_) => Startup {
-        url: error_url("bad-remote-url"),
-        guard: None,
-      },
+      Err(reason) => {
+        log_line(&log, &format!("[shell] invalid remote url: {remote}"));
+        Startup {
+          url: error_url(&reason),
+          guard: None,
+          allowed: None,
+        }
+      }
     };
   }
 
   match start_local_server(&log) {
     Ok((url, child)) => Startup {
-      url: WebviewUrl::External(url),
+      url: WebviewUrl::External(url.clone()),
       guard: Some(ServerGuard {
         child: Mutex::new(Some(child)),
       }),
+      allowed: Some(url),
     },
     Err(reason) => {
       log_line(&log, &format!("[shell] startup failed: {reason}"));
       Startup {
         url: error_url(&reason),
         guard: None,
+        allowed: None,
       }
     }
   }
@@ -272,6 +315,9 @@ pub fn run() {
   let startup = prepare();
 
   let mut builder = tauri::Builder::default().runtime(tauri_runtime_wry::Wry::default());
+  builder = builder.plugin(NavigationPolicy {
+    allowed: startup.allowed,
+  });
   if let Some(guard) = startup.guard {
     builder = builder.manage(guard);
   }
@@ -291,4 +337,37 @@ pub fn run() {
         }
       }
     });
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn remote_url_only_accepts_http_and_https() {
+    assert!(remote_url("http://127.0.0.1:8787/").is_ok());
+    assert!(remote_url("https://openprism.example.com/app").is_ok());
+    for bad in [
+      "file:///C:/Windows/win.ini",
+      "javascript:alert(1)",
+      "data:text/html,<script>alert(1)</script>",
+      "ftp://example.com",
+      "not-a-url",
+    ] {
+      assert_eq!(remote_url(bad), Err("bad-remote-url".to_string()));
+    }
+  }
+
+  #[test]
+  fn navigation_policy_allows_only_trusted_origins() {
+    let allowed = Some(Url::parse("http://127.0.0.1:8787/").unwrap());
+    assert!(is_allowed_navigation(&Url::parse("http://127.0.0.1:8787/app").unwrap(), &allowed));
+    assert!(is_allowed_navigation(&Url::parse("tauri://localhost/error.html").unwrap(), &allowed));
+    assert!(is_allowed_navigation(&Url::parse("about:blank").unwrap(), &allowed));
+    assert!(!is_allowed_navigation(&Url::parse("https://example.com/").unwrap(), &allowed));
+    assert!(!is_allowed_navigation(&Url::parse("file:///C:/Windows/win.ini").unwrap(), &allowed));
+    assert!(!is_allowed_navigation(&Url::parse("javascript:alert(1)").unwrap(), &allowed));
+    assert!(!is_allowed_navigation(&Url::parse("http://127.0.0.1:8788/").unwrap(), &allowed));
+    assert!(!is_allowed_navigation(&Url::parse("https://example.com/").unwrap(), &None));
+  }
 }
