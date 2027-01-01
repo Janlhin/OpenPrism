@@ -18,6 +18,7 @@ function monthCells(cursor: string): { date: string; inMonth: boolean; day: numb
 
 function shiftMonth(cursor: string, delta: number): string {
   const [y, m] = cursor.split("-").map(Number);
+  if (y === undefined || m === undefined) throw new Error(`非法月份光标: ${cursor}`);
   const total = y * 12 + (m - 1) + delta;
   return `${Math.floor(total / 12)}-${String((total % 12) + 1).padStart(2, "0")}`;
 }

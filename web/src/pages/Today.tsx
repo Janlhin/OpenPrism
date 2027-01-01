@@ -114,7 +114,7 @@ function normalizeToday(data: TodayView): TodayView {
     return {
       ...p,
       state,
-      doneAt,
+      ...(doneAt !== undefined ? { doneAt } : {}),
       doneToday: p.doneToday ?? (p.done && doneAt !== undefined && localYmd(doneAt) === date),
       hasDetails: p.hasDetails ?? (typeof p.details === "string" && p.details.trim() !== ""),
     };
@@ -154,10 +154,12 @@ function normalizeWidgets(list: WidgetLoose[]): WidgetLoose[] {
   return (list ?? []).map((w) => {
     const comp = w.computed as { kind?: string; sparkline?: unknown; rows?: unknown } | undefined;
     if (w.kind === "metric" && (comp?.kind !== "metric" || !Array.isArray(comp.sparkline))) {
-      return { ...w, computed: undefined };
+      const { computed: _computed, ...rest } = w;
+      return rest;
     }
     if (w.kind === "habit_grid" && (comp?.kind !== "habit_grid" || !Array.isArray(comp.rows))) {
-      return { ...w, computed: undefined };
+      const { computed: _computed, ...rest } = w;
+      return rest;
     }
     return w;
   });
@@ -172,7 +174,7 @@ function PlanRow({
 }: {
   plan: TodayPlanView;
   viewDate: string;
-  strip?: CockpitHabitStripLoose;
+  strip?: CockpitHabitStripLoose | undefined;
   onChanged: () => void | Promise<void>;
 }) {
   const state = plan.state ?? (plan.done ? "done" : "todo");

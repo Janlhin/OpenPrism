@@ -41,7 +41,12 @@ const splitDate = (v: unknown): { date?: string; time?: string } => {
   const s = asStr(v);
   if (s === undefined) return {};
   const m = /^(\d{4}-\d{2}-\d{2})(?:[T ](\d{2}:\d{2}))?/.exec(s);
-  return m !== null ? { date: m[1], time: m[2] } : { date: s };
+  if (m === null) return { date: s };
+  const [, date, time] = m;
+  return {
+    ...(date !== undefined ? { date } : {}),
+    ...(time !== undefined ? { time } : {}),
+  };
 };
 
 /** 网关允许 status=dropped；api.ts 的 PlanStatusLoose 暂未列入，本地按网关契约收口 */
@@ -60,6 +65,9 @@ export function normalizeGatewayPlan(raw: unknown, date: string): PlanViewV2 {
   const dueTime = asStr(p.dueTime) ?? duePart.time;
   const containerId = asStr(p.containerId);
   const details = asStr(p.details);
+  const dropReason = asStr(p.dropReason) ?? asStr(meta.dropReason);
+  const startDate = asStr(p.startDate);
+  const containerName = asStr(meta.containerName);
   const state: PlanViewV2["state"] =
     done || status === "done"
       ? "done"
@@ -81,12 +89,12 @@ export function normalizeGatewayPlan(raw: unknown, date: string): PlanViewV2 {
     state,
     ...(due !== undefined ? { due, dueDate: due } : {}),
     ...(dueTime !== undefined ? { dueTime } : {}),
-    ...(asStr(p.startDate) !== undefined ? { startDate: asStr(p.startDate) } : {}),
+    ...(startDate !== undefined ? { startDate } : {}),
     ...(containerId !== undefined ? { containerId } : {}),
-    ...(asStr(meta.containerName) !== undefined ? { containerName: asStr(meta.containerName) } : {}),
+    ...(containerName !== undefined ? { containerName } : {}),
     ...(details !== undefined ? { details, hasDetails: true } : {}),
     ...(typeof p.checkinTs === "number" ? { checkinTs: p.checkinTs } : {}),
-    ...(dropped ? { dropped: true, dropReason: asStr(p.dropReason) ?? asStr(meta.dropReason) } : {}),
+    ...(dropped ? { dropped: true, ...(dropReason !== undefined ? { dropReason } : {}) } : {}),
     ...(typeof meta.timesPerPeriod === "number" ? { timesPerPeriod: meta.timesPerPeriod } : {}),
   };
 }

@@ -274,7 +274,7 @@ function ScheduleFields({
   initial,
   onChange,
 }: {
-  initial?: TaskTriggerLoose;
+  initial?: TaskTriggerLoose | undefined;
   onChange: (trigger: TaskTriggerLoose | null) => void;
 }) {
   const [st, setSt] = useState<SchedState>(() => reverseMapTrigger(initial));

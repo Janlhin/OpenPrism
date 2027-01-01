@@ -35,6 +35,7 @@ export function useDialogA11y(open: boolean, onClose: () => void) {
       if (focusables.length === 0) return;
       const first = focusables[0];
       const last = focusables[focusables.length - 1];
+      if (!first || !last) return;
       const outside = !container.contains(document.activeElement);
       if (event.shiftKey && (outside || document.activeElement === first)) {
         event.preventDefault();

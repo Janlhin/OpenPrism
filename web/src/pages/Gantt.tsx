@@ -51,9 +51,9 @@ interface Row {
   done: boolean;
   overdue: boolean;
   blocked: boolean;
-  start?: string;
-  end?: string;
-  containerName?: string;
+  start?: string | undefined;
+  end?: string | undefined;
+  containerName?: string | undefined;
 }
 
 const str = (v: unknown): string | undefined => (typeof v === "string" && v !== "" ? v : undefined);
