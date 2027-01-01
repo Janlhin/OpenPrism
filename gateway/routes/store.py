@@ -355,18 +355,7 @@ class RouteStore:
 
     def rewrite_event_category(self, uid: str, source: str, target: str) -> int:
         """作废旧流水并追加等价新流水：账本只追加，不原地改行。"""
-        events = self.list_events(uid)
-        moved = 0
-        for entry in events:
-            payload = entry["payload"]
-            if entry["voided"] or payload.get("category") != source:
-                continue
-            self.db.void_ledger(uid, entry["seq"])
-            new_payload = dict(payload)
-            new_payload["category"] = target
-            self.db.append_ledger(uid, "event", new_payload, ts=entry["ts"])
-            moved += 1
-        return moved
+        return self.db.rewrite_event_category(uid, source, target)
 
     # ── 通知 ────────────────────────────────────────────────
     def add_notification(

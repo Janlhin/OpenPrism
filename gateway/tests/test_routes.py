@@ -117,6 +117,31 @@ class RouteDispatchTest(RoutesBaseTest):
         status, _ = self.call("POST", "/api/panels/unarchive", {"name": "餐饮"})
         self.assertEqual(status, 200)
 
+    def test_panels_merge_rewrites_all_history_in_one_shot(self) -> None:
+        # #334：超过最近 500 条的历史事件也要一起改类；作废行与他人数据不受影响
+        from gateway.routes.store import RouteStore
+
+        rows: list[tuple[str, int, str, int]] = []
+        for i in range(510):
+            rows.append((UID1, 1_700_000_000_000 + i, json.dumps({"category": "旧分类", "value": i}), 0))
+        rows.append((UID1, 1_700_000_000_100, json.dumps({"category": "旧分类"}), 1))
+        rows.append((UID2, 1_700_000_000_101, json.dumps({"category": "旧分类"}), 0))
+        with self.db.transaction() as conn:
+            conn.executemany(
+                "INSERT INTO ledger (uid, kind, source, ts, payload_json, voided) VALUES (?, 'event', 'ui', ?, ?, ?)",
+                rows,
+            )
+        status, merged = self.call("POST", "/api/panels/merge", {"from": "旧分类", "to": "新分类"})
+        self.assertEqual(status, 200)
+        self.assertEqual(merged["moved"], 510)
+        store = RouteStore(self.db)
+        events = store.list_events(UID1, limit=10_000)
+        active = [e for e in events if not e["voided"]]
+        self.assertEqual(len(active), 510)
+        self.assertTrue(all(e["payload"]["category"] == "新分类" for e in active))
+        other = [e for e in store.list_events(UID2) if not e["voided"]]
+        self.assertEqual([e["payload"]["category"] for e in other], ["旧分类"])
+
     def test_notifications_ownership_and_read(self) -> None:
         from gateway.routes.store import RouteStore
         store = RouteStore(self.db)
