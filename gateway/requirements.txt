@@ -1,0 +1,4 @@
+# gateway 运行依赖清单（#384）
+# Python >=3.11，仅使用标准库，零第三方运行时依赖。
+# 显式空依赖文件用于本地/CI 复现安装：python -m pip install -r gateway/requirements.txt
+# 可选静态检查工具的版本锁定见 requirements-dev.txt。

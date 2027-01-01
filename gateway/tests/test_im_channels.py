@@ -149,7 +149,7 @@ class ImChannelTest(unittest.TestCase):
             return 200, {"message_id": "wx-mid-1"}
 
         http = FakeHttp(handler)
-        adapter = self.reg.register_default("wechat", bot_token="bot-t", urlopen=http)
+        self.reg.register_default("wechat", bot_token="bot-t", urlopen=http)
         self.reg.bind("wechat", "wx-user-1", "u-alice", context_token="ctx-1")
         self.reg.bind("wechat", "expired-user", "u-expired", context_token="old")
         receipt = self.reg.deliver("wechat", "u-alice", EventMessage("REMINDER_DUE", {"title": "交报表"}))

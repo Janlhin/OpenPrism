@@ -1107,7 +1107,7 @@ class ProgressHubBoundsTest(SyncRoutesBaseTest):
         hub = SK.ProgressHub()
         with mock.patch.object(SK, "MAX_SUBSCRIBER_QUEUE", 2), \
                 mock.patch.object(SK, "MAX_SUBSCRIBERS_PER_ENTRY", 3):
-            subs = [hub.subscribe("u/s") for _ in range(5)]
+            [hub.subscribe("u/s") for _ in range(5)]
             entry = hub._entries["u/s"]
             self.assertLessEqual(len(entry.subscribers), 3)
             for i in range(10):
