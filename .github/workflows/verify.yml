@@ -25,6 +25,9 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          # commitlint 要按 PR 的 base..HEAD 提交历史校验，浅克隆拿不到完整 range（#386）。
+          fetch-depth: 0
 
       # 黄金样本单一真相源在 Rules_Todo_Cron 仓（#220）；只读浅克隆供时间核测试逐字节比对。
       # ⚠️ RTC 版本 pin 到固定 commit sha（INC-2027-01-01：浮动 main 漂移曾打爆所有 PR CI）。
@@ -55,6 +58,11 @@ jobs:
           # web/ 是独立 pnpm 包（根 workspace 无 packages 字段，根安装不带它），
           # 少这一步 typecheck:web / build:web 会找不到 react 与 vite 的类型。
           pnpm --dir web install --frozen-lockfile
+
+      # 提交信息门禁（#386）：本地 commit-msg hook 可被 --no-verify 绕过，CI 对 PR 全量新提交补一道。
+      - name: Commit message lint (commitlint)
+        if: github.event_name == 'pull_request'
+        run: pnpm exec commitlint --from "${{ github.event.pull_request.base.sha }}" --to HEAD --verbose
 
       - name: Verify
         env:
