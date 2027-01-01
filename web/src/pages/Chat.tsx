@@ -332,20 +332,22 @@ export function Chat({
   const deliver = async (text: string, outgoing: PendingAttachment[]): Promise<boolean> => {
     if (!activeConvId) return false;
     const localKey = `local-${Date.now()}`; // eslint-disable-line no-restricted-syntax -- 非日期语义：乐观气泡的本地唯一 key
-    setItems((prev) => [
-      ...prev,
-      {
-        kind: "user",
-        key: localKey,
-        text,
-        images: outgoing
-          .filter((item) => item.kind === "image")
-          .map((item) => ({ type: "image", mediaType: item.mediaType, data: item.dataBase64 })),
-        files: outgoing.filter((item) => item.kind === "file").map((item) => item.name),
-      },
-    ]);
     try {
-      await api.sendMessage(activeConvId, text, toAttachmentInputs(outgoing), showReasoning);
+      // 发送时才把常驻 Blob 转成 base64，同一份结果供乐观气泡与请求复用（#328）
+      const attachments = await toAttachmentInputs(outgoing);
+      setItems((prev) => [
+        ...prev,
+        {
+          kind: "user",
+          key: localKey,
+          text,
+          images: attachments
+            .filter((item) => item.kind === "image")
+            .map((item) => ({ type: "image", mediaType: item.mediaType, data: item.dataBase64 })),
+          files: outgoing.filter((item) => item.kind === "file").map((item) => item.name),
+        },
+      ]);
+      await api.sendMessage(activeConvId, text, attachments, showReasoning);
       return true;
     } catch (e) {
       const error = e as Error & { status?: number; code?: string };
