@@ -4,6 +4,7 @@ use std::net::{Ipv4Addr, SocketAddrV4, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -17,10 +18,23 @@ const DEFAULT_RTC_HTTP_URL: &str = "http://127.0.0.1:8788";
 /// 服务进程句柄：只管理本壳启动的 Python 网关子进程，退出时终止并 wait 回收。
 struct ServerGuard {
   child: Mutex<Option<Child>>,
+  stopped: AtomicBool,
 }
 
 impl ServerGuard {
+  /// 后台线程启动网关后回填句柄；若应用已退出则就地回收子进程。
+  fn set(&self, mut child: Child) {
+    let mut holder = self.child.lock().unwrap_or_else(|err| err.into_inner());
+    if self.stopped.load(Ordering::Acquire) {
+      let _ = child.kill();
+      let _ = child.wait();
+    } else {
+      *holder = Some(child);
+    }
+  }
+
   fn stop(&self) {
+    self.stopped.store(true, Ordering::Release);
     if let Ok(mut holder) = self.child.lock() {
       if let Some(child) = holder.as_mut() {
         let _ = child.kill();
@@ -38,8 +52,8 @@ impl Drop for ServerGuard {
 }
 
 struct Startup {
-  url: WebviewUrl,
-  guard: Option<ServerGuard>,
+  remote: Option<WebviewUrl>,
+  log: Option<File>,
 }
 
 fn app_data_root() -> PathBuf {
@@ -227,6 +241,7 @@ fn start_local_server(log: &Option<File>) -> Result<(Url, Child), String> {
   Ok((url, child))
 }
 
+/// 仅解析远程地址分支；本地网关拉起与就绪等待交给后台线程，不阻塞建窗。
 fn prepare() -> Startup {
   let base = app_data_root();
   let log = fs::create_dir_all(&base)
@@ -234,34 +249,11 @@ fn prepare() -> Startup {
     .and_then(|_| OpenOptions::new().create(true).append(true).open(base.join("desktop-server.log")).ok());
   log_line(&log, "[shell] desktop shell starting");
 
-  if let Ok(remote) = std::env::var("OPENPRISM_REMOTE_URL") {
-    return match Url::parse(&remote) {
-      Ok(url) => Startup {
-        url: WebviewUrl::External(url),
-        guard: None,
-      },
-      Err(_) => Startup {
-        url: error_url("bad-remote-url"),
-        guard: None,
-      },
-    };
-  }
-
-  match start_local_server(&log) {
-    Ok((url, child)) => Startup {
-      url: WebviewUrl::External(url),
-      guard: Some(ServerGuard {
-        child: Mutex::new(Some(child)),
-      }),
-    },
-    Err(reason) => {
-      log_line(&log, &format!("[shell] startup failed: {reason}"));
-      Startup {
-        url: error_url(&reason),
-        guard: None,
-      }
-    }
-  }
+  let remote = std::env::var("OPENPRISM_REMOTE_URL").ok().map(|value| match Url::parse(&value) {
+    Ok(url) => WebviewUrl::External(url),
+    Err(_) => error_url("bad-remote-url"),
+  });
+  Startup { remote, log }
 }
 
 fn error_url(reason: &str) -> WebviewUrl {
@@ -270,15 +262,60 @@ fn error_url(reason: &str) -> WebviewUrl {
 
 pub fn run() {
   let startup = prepare();
+  let is_local = startup.remote.is_none();
 
-  let mut builder = tauri::Builder::default().runtime(tauri_runtime_wry::Wry::default());
-  if let Some(guard) = startup.guard {
-    builder = builder.manage(guard);
-  }
+  let mut builder = tauri::Builder::default()
+    .runtime(tauri_runtime_wry::Wry::default())
+    .manage(ServerGuard {
+      child: Mutex::new(None),
+      stopped: AtomicBool::new(false),
+    });
 
   let mut context = tauri::generate_context!();
-  if let Some(window) = context.config_mut().app.windows.first_mut() {
-    window.url = startup.url;
+  if let Some(url) = startup.remote {
+    if let Some(window) = context.config_mut().app.windows.first_mut() {
+      window.url = url;
+    }
+  }
+
+  if is_local {
+    let log = startup.log;
+    builder = builder.setup(move |app| {
+      let handle = app.handle().clone();
+      thread::spawn(move || {
+        let target = match start_local_server(&log) {
+          Ok((url, child)) => {
+            if let Some(guard) = handle.try_state::<ServerGuard>() {
+              guard.set(child);
+            } else {
+              let mut child = child;
+              let _ = child.kill();
+              let _ = child.wait();
+            }
+            url
+          }
+          Err(reason) => {
+            log_line(&log, &format!("[shell] startup failed: {reason}"));
+            let Some(window) = handle.get_webview_window("main") else {
+              return;
+            };
+            let Ok(base) = window.url() else {
+              return;
+            };
+            match base.join(&format!("error.html?reason={reason}")) {
+              Ok(url) => url,
+              Err(_) => return,
+            }
+          }
+        };
+        if let Some(window) = handle.get_webview_window("main") {
+          if let Err(err) = window.navigate(target) {
+            log_line(&log, &format!("[shell] navigate failed: {err}"));
+          }
+        }
+      });
+      Ok(())
+    });
   }
 
   builder
