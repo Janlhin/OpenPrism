@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useRef, useState } from "react";
 import {
   api,
   api2,
@@ -15,11 +15,12 @@ import {
   type SkillLoose,
 } from "../api";
 import { takeChatPrefill } from "../prefill";
+import { createStreamBatch } from "../chatStream";
 import { CheckSolidIcon, ChevronDownIcon, CloseIcon, SlidersIcon, StopIcon, SwitchPartnerIcon } from "../icons";
 import { FaceAvatar } from "../components/FaceEditor";
 import { AttachmentTray, toAttachmentInputs, type PendingAttachment } from "../components/Attachments";
 import { Markdown } from "../markdown";
-import { useLightbox } from "../lightbox";
+import { useLightbox, type LightboxImage } from "../lightbox";
 
 /** 历史分段加载的每页条数（2026-09-23）：首屏取最近一段，触顶续取更早一段 */
 const EVENTS_PAGE_SIZE = 50;
@@ -130,7 +131,162 @@ function foldEvents(
   return items;
 }
 
-export function Chat({
+/** 伙伴头像：放模块级保证引用稳定，不因 Chat 重渲染破坏行 memo */
+function partnerAvatar(name: string, warm = false) {
+  return (
+    <span
+      className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-sm font-semibold ${warm ? "bg-warm2 text-warm" : "bg-accent3 text-accent"}`}
+    >
+      {name.slice(0, 1)}
+    </span>
+  );
+}
+
+/** 单条消息渲染项（#322）：props 不变时跳过整行渲染，历史 Markdown 不随输入或流式增量重解析 */
+const ChatRow = memo(function ChatRow({
+  item,
+  agents,
+  showReasoning,
+  username,
+  userFace,
+  activeConvId,
+  openImage,
+}: {
+  item: RenderItem;
+  agents: AgentLoose[];
+  showReasoning: boolean;
+  username: string;
+  userFace: FaceLoose;
+  activeConvId: string | null;
+  openImage: (image: LightboxImage) => void;
+}) {
+  if (item.kind === "switch") {
+    return (
+      <div className="flex items-center gap-3 text-xs text-ink3">
+        <span className="h-px flex-1 bg-line" />
+        {item.label}
+        <span className="h-px flex-1 bg-line" />
+      </div>
+    );
+  }
+  if (item.kind === "turn-error") {
+    return (
+      <div className="flex items-center gap-3 text-xs text-warm">
+        <span className="h-px flex-1 bg-line" />
+        ⚠️ 这一回合回复失败
+        <span className="h-px flex-1 bg-line" />
+      </div>
+    );
+  }
+  if (item.kind === "user") {
+    return (
+      <div className="flex justify-end gap-2.5">
+        <div className="flex max-w-[85%] flex-col items-end gap-1.5">
+          {item.images.length > 0 && (
+            <div className="flex flex-wrap justify-end gap-1.5">
+              {item.images.map((image, index) => {
+                // 双形态（2026-10-17 媒体膨胀治理）：老事件内联 base64，新事件 blobRef 走接口按需取
+                const src = imageSrcOf(activeConvId ?? "", image);
+                return (
+                  <button
+                    key={index}
+                    type="button"
+                    title="点击看大图"
+                    className="cursor-zoom-in transition hover:opacity-90"
+                    onClick={() => openImage({ src, name: `发送的图片 ${index + 1}` })}
+                  >
+                    <img
+                      src={src}
+                      alt="发送的图片"
+                      loading="lazy"
+                      className="max-h-52 rounded-xl border border-line object-cover"
+                    />
+                  </button>
+                );
+              })}
+            </div>
+          )}
+          {item.files.length > 0 && (
+            <div className="flex flex-wrap justify-end gap-1.5">
+              {item.files.map((name, index) => (
+                <span key={index} className="rounded-lg border border-line bg-surface2 px-2.5 py-1.5 text-xs text-ink2">
+                  📄 {name}
+                </span>
+              ))}
+            </div>
+          )}
+          {item.text !== "" && (
+            <div className="whitespace-pre-wrap rounded-2xl rounded-tr-md bg-accent2 px-4 py-3 text-[15px] leading-relaxed text-white">
+              {item.text}
+            </div>
+          )}
+        </div>
+        <FaceAvatar name={username} face={userFace} size={32} />
+      </div>
+    );
+  }
+  if (item.kind === "assistant") {
+    const speaker = agents.find((a) => a.id === item.agentId);
+    return (
+      <div className="flex max-w-[85%] gap-2.5">
+        {speaker ? <FaceAvatar name={speaker.name} face={speaker.identity} size={32} /> : partnerAvatar("助")}
+        <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+          {showReasoning && item.reasoning !== "" && (
+            <details className="group">
+              <summary className="cursor-pointer list-none text-xs text-ink3 transition hover:text-ink">
+                思考过程 · 点击展开
+              </summary>
+              <div className="mt-1.5 rounded-lg border-l-2 border-accent bg-accent3/60 px-3 py-2 text-xs leading-relaxed text-ink2">
+                {item.reasoning}
+              </div>
+            </details>
+          )}
+          <div className="rounded-2xl rounded-tl-md bg-surface2 px-4 py-3 text-[15px] leading-relaxed text-ink">
+            <Markdown text={item.text} />
+          </div>
+          {item.interrupted && (
+            <span className="w-fit rounded-md bg-warm2 px-2 py-0.5 text-[11px] text-warm">已中止</span>
+          )}
+          {item.model !== undefined && (
+            <span className="w-fit rounded-md bg-surface2 px-2 py-0.5 text-[11px] text-ink3" title="这条回复的生成模型">
+              {item.model}
+            </span>
+          )}
+        </div>
+      </div>
+    );
+  }
+  return (
+    <div className="flex gap-2.5">
+      <div
+        className={`mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full ${item.ok ? "bg-accent3 text-accent" : "bg-warm2 text-warm"}`}
+      >
+        {item.ok ? <CheckSolidIcon className="h-4 w-4" /> : <span className="text-xs font-bold">✕</span>}
+      </div>
+      <div className="rounded-xl border border-line bg-accent3/50 px-3 py-2 text-sm">
+        <div className="font-medium text-ink">{item.name}</div>
+        <div className="whitespace-pre-wrap text-ink2">{item.text}</div>
+        {item.artifacts !== undefined && item.artifacts.length > 0 && (
+          <div className="mt-1.5 flex flex-wrap gap-1.5">
+            {item.artifacts.map((artifact) => (
+              <a
+                key={artifact.ref}
+                href={`/api/skills/${artifact.sid}/artifacts/${artifact.ref}`}
+                download
+                className="rounded-md bg-surface px-2 py-1 text-xs text-accent underline-offset-2 transition hover:underline"
+                title={artifact.mediaType}
+              >
+                ⬇ {artifact.name}
+              </a>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+});
+
+export const Chat = memo(function Chat({
   reloadConversations,
   activeConvId,
   username,
@@ -450,6 +606,12 @@ export function Chat({
     setQueue([]);
     if (!activeConvId) return;
     void loadEvents(activeConvId).catch(() => undefined);
+    // 高频增量按帧合并（#322）：一帧最多 setState 一次，流式 Markdown 只解析当前增量
+    const batch = createStreamBatch(
+      setStream,
+      (cb) => requestAnimationFrame(cb),
+      (handle) => cancelAnimationFrame(handle),
+    );
     const close = openConversationStream(activeConvId, (event: LiveEventLoose) => {
       if (activeIdRef.current !== activeConvId) return;
       if (event.type === "status") {
@@ -457,14 +619,14 @@ export function Chat({
         if (event.status === "running") setGenerating(true);
         else settleAndFlush();
       } else if (event.type === "reasoning-delta") {
-        setStream((s) => ({ reasoning: (s?.reasoning ?? "") + (event.text ?? ""), text: s?.text ?? "" }));
+        batch.append("reasoning", event.text ?? "");
       } else if (event.type === "text-delta") {
-        setStream((s) => ({ reasoning: s?.reasoning ?? "", text: (s?.text ?? "") + (event.text ?? "") }));
+        batch.append("text", event.text ?? "");
       } else if (event.type === "assistant") {
         // 最终消息以日志为准，先把增量清掉；turn-end 时统一重放
-        setStream(null);
+        batch.reset();
       } else if (event.type === "turn-end" || event.type === "error" || event.type === "budget-exhausted") {
-        setStream(null);
+        batch.reset();
         if (event.type === "error") {
           setBanner(
             event.error === "model_not_configured"
@@ -519,7 +681,10 @@ export function Chat({
         );
       }
     });
-    return close;
+    return () => {
+      batch.dispose();
+      close();
+    };
   }, [activeConvId, loadEvents]);
 
   useEffect(() => {
@@ -531,7 +696,9 @@ export function Chat({
       el.scrollTop = el.scrollHeight - pendingHeightRef.current;
       return;
     }
-    el.scrollTo({ top: el.scrollHeight });
+    // 滚动跟随合到 rAF：同一帧内 items 与 stream 多次变化只滚动一次
+    const frame = requestAnimationFrame(() => el.scrollTo({ top: el.scrollHeight }));
+    return () => cancelAnimationFrame(frame);
   }, [items, stream]);
 
   // 点外部收起伙伴/模型下拉
@@ -575,14 +742,6 @@ export function Chat({
       setBanner(`切换模型失败：${(err as Error).message}`);
     }
   };
-
-  const partnerAvatar = (name: string, warm = false) => (
-    <span
-      className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-sm font-semibold ${warm ? "bg-warm2 text-warm" : "bg-accent3 text-accent"}`}
-    >
-      {name.slice(0, 1)}
-    </span>
-  );
 
   const boundProvider = modelProviderId !== undefined ? providers.find((p) => p.id === modelProviderId) : undefined;
   const agentDefaultProvider = currentAgent?.identity?.modelProviderId
@@ -821,132 +980,18 @@ export function Chat({
           }}
         >
           {!historyEnd && <div className="py-1 text-center text-xs text-ink3">上滑加载更早的消息…</div>}
-          {items.map((item) =>
-            item.kind === "switch" ? (
-              <div key={item.key} className="flex items-center gap-3 text-xs text-ink3">
-                <span className="h-px flex-1 bg-line" />
-                {item.label}
-                <span className="h-px flex-1 bg-line" />
-              </div>
-            ) : item.kind === "turn-error" ? (
-              <div key={item.key} className="flex items-center gap-3 text-xs text-warm">
-                <span className="h-px flex-1 bg-line" />
-                ⚠️ 这一回合回复失败
-                <span className="h-px flex-1 bg-line" />
-              </div>
-            ) : item.kind === "user" ? (
-              <div key={item.key} className="flex justify-end gap-2.5">
-                <div className="flex max-w-[85%] flex-col items-end gap-1.5">
-                  {item.images.length > 0 && (
-                    <div className="flex flex-wrap justify-end gap-1.5">
-                      {item.images.map((image, index) => {
-                        // 双形态（2026-10-17 媒体膨胀治理）：老事件内联 base64，新事件 blobRef 走接口按需取
-                        const src = imageSrcOf(activeConvId ?? "", image);
-                        return (
-                          <button
-                            key={index}
-                            type="button"
-                            title="点击看大图"
-                            className="cursor-zoom-in transition hover:opacity-90"
-                            onClick={() => openImage({ src, name: `发送的图片 ${index + 1}` })}
-                          >
-                            <img
-                              src={src}
-                              alt="发送的图片"
-                              loading="lazy"
-                              className="max-h-52 rounded-xl border border-line object-cover"
-                            />
-                          </button>
-                        );
-                      })}
-                    </div>
-                  )}
-                  {item.files.length > 0 && (
-                    <div className="flex flex-wrap justify-end gap-1.5">
-                      {item.files.map((name, index) => (
-                        <span
-                          key={index}
-                          className="rounded-lg border border-line bg-surface2 px-2.5 py-1.5 text-xs text-ink2"
-                        >
-                          📄 {name}
-                        </span>
-                      ))}
-                    </div>
-                  )}
-                  {item.text !== "" && (
-                    <div className="whitespace-pre-wrap rounded-2xl rounded-tr-md bg-accent2 px-4 py-3 text-[15px] leading-relaxed text-white">
-                      {item.text}
-                    </div>
-                  )}
-                </div>
-                <FaceAvatar name={username} face={userFace} size={32} />
-              </div>
-            ) : item.kind === "assistant" ? (
-              <div key={item.key} className="flex max-w-[85%] gap-2.5">
-                {(() => {
-                  const speaker = agents.find((a) => a.id === item.agentId);
-                  return speaker ? (
-                    <FaceAvatar name={speaker.name} face={speaker.identity} size={32} />
-                  ) : (
-                    partnerAvatar("助")
-                  );
-                })()}
-                <div className="flex min-w-0 flex-1 flex-col gap-1.5">
-                  {showReasoning && item.reasoning !== "" && (
-                    <details className="group">
-                      <summary className="cursor-pointer list-none text-xs text-ink3 transition hover:text-ink">
-                        思考过程 · 点击展开
-                      </summary>
-                      <div className="mt-1.5 rounded-lg border-l-2 border-accent bg-accent3/60 px-3 py-2 text-xs leading-relaxed text-ink2">
-                        {item.reasoning}
-                      </div>
-                    </details>
-                  )}
-                  <div className="rounded-2xl rounded-tl-md bg-surface2 px-4 py-3 text-[15px] leading-relaxed text-ink">
-                    <Markdown text={item.text} />
-                  </div>
-                  {item.interrupted && (
-                    <span className="w-fit rounded-md bg-warm2 px-2 py-0.5 text-[11px] text-warm">已中止</span>
-                  )}
-                  {item.model !== undefined && (
-                    <span
-                      className="w-fit rounded-md bg-surface2 px-2 py-0.5 text-[11px] text-ink3"
-                      title="这条回复的生成模型"
-                    >
-                      {item.model}
-                    </span>
-                  )}
-                </div>
-              </div>
-            ) : (
-              <div key={item.key} className="flex gap-2.5">
-                <div
-                  className={`mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full ${item.ok ? "bg-accent3 text-accent" : "bg-warm2 text-warm"}`}
-                >
-                  {item.ok ? <CheckSolidIcon className="h-4 w-4" /> : <span className="text-xs font-bold">✕</span>}
-                </div>
-                <div className="rounded-xl border border-line bg-accent3/50 px-3 py-2 text-sm">
-                  <div className="font-medium text-ink">{item.name}</div>
-                  <div className="whitespace-pre-wrap text-ink2">{item.text}</div>
-                  {item.artifacts !== undefined && item.artifacts.length > 0 && (
-                    <div className="mt-1.5 flex flex-wrap gap-1.5">
-                      {item.artifacts.map((artifact) => (
-                        <a
-                          key={artifact.ref}
-                          href={`/api/skills/${artifact.sid}/artifacts/${artifact.ref}`}
-                          download
-                          className="rounded-md bg-surface px-2 py-1 text-xs text-accent underline-offset-2 transition hover:underline"
-                          title={artifact.mediaType}
-                        >
-                          ⬇ {artifact.name}
-                        </a>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              </div>
-            ),
-          )}
+          {items.map((item) => (
+            <ChatRow
+              key={item.key}
+              item={item}
+              agents={agents}
+              showReasoning={showReasoning}
+              username={username}
+              userFace={userFace}
+              activeConvId={activeConvId}
+              openImage={openImage}
+            />
+          ))}
 
           {stream && (
             <div className="flex max-w-[85%] flex-col gap-1.5">
@@ -1093,4 +1138,4 @@ export function Chat({
       </main>
     </div>
   );
-}
+});
