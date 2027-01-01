@@ -65,6 +65,18 @@ export const zh = {
   "common.cancel": "取消",
   "common.save": "保存",
 
+  // 全局浮层与通用组件
+  "version.newAvailable": "🚀 新版本已发布",
+  "version.reloadNow": "立即刷新",
+  "lightbox.viewLabel": "图片查看",
+  "lightbox.viewNamed": "查看图片：{name}",
+  "lightbox.fit": "适应窗口",
+  "lightbox.actualSize": "原尺寸",
+  "lightbox.download": "下载",
+  "lightbox.close": "关闭",
+  "lightbox.image": "图片",
+  "markdown.clickToEnlarge": "点击看大图",
+
   // IM 通道页
   "im.title": "IM 通道",
   "im.subtitle": "通道可插拔 · 收发对称",
@@ -183,6 +195,17 @@ export const en: Record<MsgKey, string> = {
   "common.unbind": "Unbind",
   "common.cancel": "Cancel",
   "common.save": "Save",
+
+  "version.newAvailable": "🚀 A new version is available",
+  "version.reloadNow": "Reload now",
+  "lightbox.viewLabel": "Image viewer",
+  "lightbox.viewNamed": "View image: {name}",
+  "lightbox.fit": "Fit to window",
+  "lightbox.actualSize": "Actual size",
+  "lightbox.download": "Download",
+  "lightbox.close": "Close",
+  "lightbox.image": "Image",
+  "markdown.clickToEnlarge": "Click to enlarge",
 
   "im.title": "IM channels",
   "im.subtitle": "Pluggable channels · two-way",
