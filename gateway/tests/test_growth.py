@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import http.cookiejar
 import json
 import os
@@ -13,7 +14,7 @@ import threading
 import unittest
 import urllib.error
 import urllib.request
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
@@ -30,6 +31,7 @@ from gateway.im.persist import (
     PersistentBindingStore,
 )
 from gateway.im.registry import ImRegistry
+from gateway.routes import growth as growth_routes
 from gateway.routes import store as route_store
 from gateway.routes.growth import _safe_log_name
 from gateway.rtc_client import RtcClient
@@ -37,6 +39,19 @@ from gateway.tests.helpers import MockRtcServer
 
 # 2026-12-31T10:00:00Z（mock 缝 B 权威日期 2026-12-31 当天，tz=0 桶内）
 FIXED_TS = int(datetime(2026, 12, 31, 10, 0, 0, tzinfo=timezone.utc).timestamp() * 1000)
+
+
+def _analytics_sample_rows() -> tuple[list[int], list[int], int]:
+    """#359 确定性样本：360 行共享 72 个时间戳、12 个本地日期（tz=+08:00）。"""
+    tz = 480
+    tzinfo = timezone(timedelta(minutes=tz))
+    day_ms = 86_400_000
+    anchor = int(datetime(2026, 12, 31, 18, 0, tzinfo=tzinfo).timestamp() * 1000)
+    flow_ts = [anchor - d * day_ms - (18 - h) * 3_600_000
+               for d in range(12) for h in (1, 7, 12, 18, 22) for _ in range(4)]
+    checkin_ts = [anchor - d * day_ms - (18 - h) * 3_600_000
+                  for d in range(6) for h in (9, 20) for _ in range(10)]
+    return flow_ts, checkin_ts, tz
 
 
 def _seed_db(path: Path) -> GatewayDB:
@@ -442,6 +457,96 @@ class GrowthEndpointsTest(unittest.TestCase):
             self.assertEqual(cal["2026-12-31"], 5)
             self.assertEqual(cal["2026-12-21"], cap - 5)
             self.assertTrue(any("扫描上限" in s for s in view["overview"]["insights"]))
+
+    # ── #359：单次请求缓存本地时间解析，聚合结果逐字段不变 ────────
+    def test_analytics_caches_local_time_parses(self) -> None:
+        flow_ts, checkin_ts, tz = _analytics_sample_rows()
+        uid = self.uid()
+        self.app.db.upsert_plan(uid, "p1", {"title": "计划-p1"})
+        with self.app.db.transaction() as conn:
+            conn.executemany(
+                "INSERT INTO ledger (uid, kind, ts, payload_json) VALUES (?, 'event', ?, ?)",
+                [(uid, ts, json.dumps({"category": "咖啡", "value": 1, "unit": "杯"}, ensure_ascii=False))
+                 for ts in flow_ts],
+            )
+            conn.executemany(
+                "INSERT INTO ledger (uid, kind, ts, payload_json) VALUES (?, 'checkin', ?, ?)",
+                [(uid, ts, json.dumps({"planId": "p1", "done": True}, ensure_ascii=False))
+                 for ts in checkin_ts],
+            )
+        tzinfo = timezone(timedelta(minutes=tz))
+        real_fromtimestamp = datetime.fromtimestamp
+        real_fromisoformat = date.fromisoformat
+        parsed_ts: list[float] = []
+        strptime_calls: list[Any] = []
+        fromisoformat_calls: list[str] = []
+
+        def count_fromtimestamp(ts: float, *args: Any, **kwargs: Any) -> datetime:
+            parsed_ts.append(ts)
+            return real_fromtimestamp(ts, *args, **kwargs)
+
+        def count_strptime(*args: Any, **kwargs: Any) -> datetime:
+            strptime_calls.append(args[:2])
+            return datetime.strptime(*args, **kwargs)
+
+        def count_fromisoformat(value: str) -> Any:
+            fromisoformat_calls.append(value)
+            return real_fromisoformat(value)
+
+        with patch("gateway.routes.growth.datetime", wraps=datetime) as fake_dt, patch(
+            "gateway.routes.growth.date_cls", wraps=date
+        ) as fake_date:
+            fake_dt.fromtimestamp.side_effect = count_fromtimestamp
+            fake_dt.strptime.side_effect = count_strptime
+            fake_date.fromisoformat.side_effect = count_fromisoformat
+            status, view = self.req("GET", f"/api/analytics?range=year&tz={tz}")
+            # 同一日期桶的 weekday 只解析一次
+            fromisoformat_calls.clear()
+            local = growth_routes._LocalTime(tz)
+            for ts in flow_ts + checkin_ts:
+                local.weekday(real_fromtimestamp(ts / 1000, tz=tzinfo).strftime("%Y-%m-%d"))
+            weekday_parses = len(fromisoformat_calls)
+
+        self.assertEqual(status, 200)
+        unique_ts = set(flow_ts) | set(checkin_ts)
+        unique_dates = {real_fromtimestamp(ts / 1000, tz=tzinfo).strftime("%Y-%m-%d") for ts in unique_ts}
+        self.assertEqual((len(flow_ts), len(checkin_ts), len(unique_ts), len(unique_dates)), (240, 120, 72, 12))
+        self.assertEqual(len(parsed_ts), len(unique_ts))
+        self.assertEqual(len(strptime_calls), 4)  # 仅两次 _date_bounds 的起止日期
+        self.assertEqual(weekday_parses, len(unique_dates))
+        # 与修复前同批种子数据的完整响应 JSON 逐字段一致（无真实计时断言）
+        digest = hashlib.sha256(json.dumps(view, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
+        self.assertEqual(digest, "ebec5281ee7786b7a0e3b99efab675018d59cb9857728c6d95f7f6fc9c18768d")
+
+        expected_flows = [0] * 7
+        expected_checkins = [0] * 7
+        expected_punchcard: dict[tuple[int, int], int] = {}
+        expected_hours = {"morning": 0, "afternoon": 0, "evening": 0, "night": 0}
+        for ts in flow_ts:
+            local = real_fromtimestamp(ts / 1000, tz=tzinfo)
+            wd = datetime.strptime(local.strftime("%Y-%m-%d"), "%Y-%m-%d").weekday()
+            expected_flows[wd] += 1
+            slot = local.hour
+            expected_punchcard[(wd, slot)] = expected_punchcard.get((wd, slot), 0) + 1
+            key = "morning" if 5 <= slot < 11 else "afternoon" if 11 <= slot < 17 else "evening" if 17 <= slot < 23 else "night"
+            expected_hours[key] += 1
+        for ts in checkin_ts:
+            local = real_fromtimestamp(ts / 1000, tz=tzinfo)
+            wd = datetime.strptime(local.strftime("%Y-%m-%d"), "%Y-%m-%d").weekday()
+            expected_checkins[wd] += 1
+        for wd, row in enumerate(view["execution"]["weekdayRhythm"]):
+            self.assertEqual(row["weekday"], wd)
+            self.assertEqual(row["flows"], expected_flows[wd])
+            self.assertEqual(row["checkins"], expected_checkins[wd])
+            self.assertEqual(row["total"], expected_flows[wd] + expected_checkins[wd])
+        self.assertEqual(
+            {(c["weekday"], c["slot"]): c["count"] for c in view["rhythm"]["punchcard"]},
+            expected_punchcard,
+        )
+        self.assertEqual(view["rhythm"]["hourBuckets"], expected_hours)
+        self.assertEqual(view["overview"]["totalFlows"], len(flow_ts))
+        self.assertEqual(view["overview"]["totalCheckins"], len(checkin_ts))
+        self.assertEqual(view["overview"]["activeDays"], len(unique_dates))
 
     # ── P0-4：适配器 seen_store 公开注入 + 内存硬上限 + 重启去重 ──
     def test_adapter_seen_store_injection_memory_bound_and_restart(self) -> None:

@@ -42,13 +42,37 @@ def _bucket_date(ts_ms: int, tz_minutes: int) -> str:
     return local.strftime("%Y-%m-%d")
 
 
-def _bucket_hour(ts_ms: int, tz_minutes: int) -> int:
-    local = datetime.fromtimestamp(ts_ms / 1000, tz=timezone(timedelta(minutes=tz_minutes)))
-    return local.hour
+class _LocalTime:
+    """单次请求的本地时间解析缓存：同一 ts 仅解析一次本地日期与小时，同一日期仅解析一次星期。"""
+    def __init__(self, tz_minutes: int) -> None:
+        self.tzinfo = timezone(timedelta(minutes=tz_minutes))
+        self._parts: dict[int, tuple[str, int]] = {}
+        self._weekdays: dict[str, int] = {}
+
+    def date(self, ts_ms: int) -> str:
+        return self.parts(ts_ms)[0]
+
+    def hour(self, ts_ms: int) -> int:
+        return self.parts(ts_ms)[1]
+
+    def parts(self, ts_ms: int) -> tuple[str, int]:
+        parts = self._parts.get(ts_ms)
+        if parts is None:
+            local = datetime.fromtimestamp(ts_ms / 1000, tz=self.tzinfo)
+            parts = (local.strftime("%Y-%m-%d"), local.hour)
+            self._parts[ts_ms] = parts
+        return parts
+
+    def weekday(self, day: str) -> int:
+        wd = self._weekdays.get(day)
+        if wd is None:
+            wd = date_cls.fromisoformat(day).weekday()
+            self._weekdays[day] = wd
+        return wd
 
 
 def _shift_date(date: str, days: int) -> str:
-    return (datetime.strptime(date, "%Y-%m-%d") + timedelta(days=days)).strftime("%Y-%m-%d")
+    return (date_cls.fromisoformat(date) + timedelta(days=days)).isoformat()
 
 
 def _week_key(date: str) -> str:
@@ -111,13 +135,15 @@ def _load_flows(
 
 
 def _load_flows_with_truncation(
-    ctx: Context, tz: int, *, start: str | None = None, end: str | None = None
+    ctx: Context, tz: int, *, start: str | None = None, end: str | None = None,
+    local: _LocalTime | None = None,
 ) -> tuple[list[dict[str, Any]], bool]:
     """加载窗口内最新流水（seq 升序）并报告是否触及扫描上限，避免静默丢失近期数据。"""
     lo, hi = _date_bounds(start, end, tz) if start and end else (None, None)
     raw, truncated = ctx.store.list_events_with_truncation(
         ctx.uid, limit=MAX_SCAN_ROWS, ts_from=lo, ts_to=hi
     )
+    local = local or _LocalTime(tz)
     flows: list[dict[str, Any]] = []
     for entry in raw:
         if entry["voided"]:
@@ -130,7 +156,7 @@ def _load_flows_with_truncation(
         flows.append({
             "seq": entry["seq"],
             "ts": entry["ts"],
-            "date": _bucket_date(entry["ts"], tz),
+            "date": local.date(entry["ts"]),
             "category": category,
             "note": payload.get("note"),
             "value": value if isinstance(value, (int, float)) and not isinstance(value, bool) else None,
@@ -146,7 +172,8 @@ def _load_checkins(
 
 
 def _load_checkins_with_truncation(
-    ctx: Context, tz: int, *, start: str | None = None, end: str | None = None
+    ctx: Context, tz: int, *, start: str | None = None, end: str | None = None,
+    local: _LocalTime | None = None,
 ) -> tuple[list[dict[str, Any]], bool]:
     lo, hi = _date_bounds(start, end, tz) if start and end else (None, None)
     titles = {p["planId"]: p["title"] for p in ctx.deps.db.list_plans(ctx.uid)}
@@ -156,6 +183,7 @@ def _load_checkins_with_truncation(
     truncated = len(rows) > MAX_SCAN_ROWS
     if truncated:
         rows = rows[:MAX_SCAN_ROWS]
+    local = local or _LocalTime(tz)
     out: list[dict[str, Any]] = []
     for entry in rows:
         if entry["voided"]:
@@ -167,7 +195,7 @@ def _load_checkins_with_truncation(
         out.append({
             "seq": entry["seq"],
             "ts": entry["ts"],
-            "date": _bucket_date(entry["ts"], tz),
+            "date": local.date(entry["ts"]),
             "planId": plan_id,
             "title": titles.get(plan_id, ""),
         })
@@ -619,11 +647,12 @@ def get_analytics(ctx: Context) -> tuple[int, dict[str, Any]]:
             },
         }
 
+    local = _LocalTime(tz)
     week_cache: dict[str, str] = {}
 
     def week_start(d: str) -> str:
         if d not in week_cache:
-            dt = datetime.strptime(d, "%Y-%m-%d").date()
+            dt = date_cls.fromisoformat(d)
             week_cache[d] = (dt - timedelta(days=dt.weekday())).isoformat()
         return week_cache[d]
 
@@ -632,8 +661,8 @@ def get_analytics(ctx: Context) -> tuple[int, dict[str, Any]]:
     prev_end = _shift_date(start, -1)
     # 单次日期范围 SQL 查询 + 索引；超预算时保留窗口内最新 MAX_SCAN_ROWS 行并上报 truncated
     load_start = min(prev_start, _shift_date(anchor, -89), _shift_date(week_start(anchor), -11 * 7))
-    flows, flows_truncated = _load_flows_with_truncation(ctx, tz, start=load_start, end=anchor)
-    checkins, checkins_truncated = _load_checkins_with_truncation(ctx, tz, start=load_start, end=anchor)
+    flows, flows_truncated = _load_flows_with_truncation(ctx, tz, start=load_start, end=anchor, local=local)
+    checkins, checkins_truncated = _load_checkins_with_truncation(ctx, tz, start=load_start, end=anchor, local=local)
     truncated = flows_truncated or checkins_truncated
     window_flows = _date_window(flows, start, anchor)
     window_checkins = _date_window(checkins, start, anchor)
@@ -659,11 +688,11 @@ def get_analytics(ctx: Context) -> tuple[int, dict[str, Any]]:
 
     weekday_rhythm = _empty_weekday_rhythm()
     for f in window_flows:
-        wd = datetime.strptime(f["date"], "%Y-%m-%d").weekday()
+        wd = local.weekday(f["date"])
         weekday_rhythm[wd]["flows"] += 1
         weekday_rhythm[wd]["total"] += 1
     for c in window_checkins:
-        wd = datetime.strptime(c["date"], "%Y-%m-%d").weekday()
+        wd = local.weekday(c["date"])
         weekday_rhythm[wd]["checkins"] += 1
         weekday_rhythm[wd]["total"] += 1
 
@@ -706,8 +735,8 @@ def get_analytics(ctx: Context) -> tuple[int, dict[str, Any]]:
     punchcard_map: dict[tuple[int, int], dict[str, Any]] = {}
     hour_buckets = {"morning": 0, "afternoon": 0, "evening": 0, "night": 0}
     for f in window_flows:
-        weekday = datetime.strptime(f["date"], "%Y-%m-%d").weekday()
-        slot = _bucket_hour(f["ts"], tz)
+        weekday = local.weekday(f["date"])
+        slot = local.hour(f["ts"])
         cell = punchcard_map.setdefault((weekday, slot), {"weekday": weekday, "slot": slot, "count": 0, "flows": 0, "checkins": 0})
         cell["count"] += 1
         cell["flows"] += 1
