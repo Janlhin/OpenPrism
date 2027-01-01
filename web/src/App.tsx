@@ -594,6 +594,17 @@ function Shell({
     return list;
   }, []);
 
+  // 确保至少一个会话：初始化与删除最后一个会话后共用，避免聊天页停在无 activeConvId 的不可发送态
+  const ensureConversations = useCallback(async () => {
+    let list = await api.listConversations();
+    if (list.length === 0) {
+      await api.createConversation();
+      list = await api.listConversations();
+    }
+    setConversations(list);
+    return list;
+  }, []);
+
   // 技能卡片「使用」→ 预填 /技能名 并跳回对话（2026-10-21 技能系统）
   useEffect(() => {
     const goChat = (): void => setView("chat");
@@ -603,16 +614,10 @@ function Shell({
 
   useEffect(() => {
     // 确保至少一个会话并选中最近——集中在壳子做，避免页面各自挂载时竞态建空会话
-    void (async () => {
-      let list = await api.listConversations();
-      if (list.length === 0) {
-        await api.createConversation();
-        list = await api.listConversations();
-      }
-      setConversations(list);
-      setActiveConvId((cur) => cur ?? list[0]?.id ?? null);
-    })().catch(() => undefined);
-  }, []);
+    void ensureConversations()
+      .then((list) => setActiveConvId((cur) => cur ?? list[0]?.id ?? null))
+      .catch(() => undefined);
+  }, [ensureConversations]);
 
   // 未读数轮询：徽标挂在「提醒」导航项、窄屏顶栏与「更多」标签上
   useEffect(() => {
@@ -670,8 +675,8 @@ function Shell({
   const removeConversation = async (id: string) => {
     if (!window.confirm(t("confirm.deleteConversation"))) return;
     await api.deleteConversation(id);
-    const list = await reloadConversations();
-    setActiveConvId((cur) => (cur === id ? (list[0]?.id ?? null) : cur));
+    const list = await ensureConversations();
+    setActiveConvId((cur) => (list.some((c) => c.id === cur) ? cur : (list[0]?.id ?? null)));
   };
 
   // 场景打标（2026-10-12 工作台化一期）：落库后刷新列表；当前过滤场景被清空到无人使用时目录自然消失
