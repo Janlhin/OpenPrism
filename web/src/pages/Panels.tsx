@@ -127,6 +127,24 @@ function gatewayMessage(e: unknown): string {
   return String((e as Error).message ?? e);
 }
 
+/** 分类管理写操作：busy 在途防重入 + 捕获错误就地展示；run 内部先 reload 再切换选择 */
+export async function withCategoryBusy(
+  busy: boolean,
+  setBusy: (busy: boolean) => void,
+  run: () => Promise<void>,
+  onError: (message: string) => void,
+): Promise<void> {
+  if (busy) return;
+  setBusy(true);
+  try {
+    await run();
+  } catch (e) {
+    onError(gatewayMessage(e));
+  } finally {
+    setBusy(false);
+  }
+}
+
 /** 盘面页：单接口总览（消除 N+1 与跨量纲混加）+ 单分类量纲自适应（累计/状态/频次）+ 周一对齐可点热力图 */
 export function Panels() {
   const [categories, setCategories] = useState<CategoryStatLoose[]>([]);
@@ -742,21 +760,21 @@ export function Panels() {
                 <button
                   disabled={catActionBusy}
                   className="rounded-lg bg-accent2 px-3.5 py-2 text-sm font-semibold text-white transition hover:opacity-90 disabled:opacity-50"
-                  onClick={async () => {
+                  onClick={() => {
                     const dest = mergeTo.trim();
-                    if (catActionBusy || dest === "" || dest === selected) return;
-                    setCatActionBusy(true);
-                    try {
-                      const result = await api4.mergeCategory(selected, dest);
-                      setMessage(`已合并 ${result.moved} 笔（历史留痕，可审计）`);
-                      setMergeTo("");
-                      setSelected(dest);
-                      await reload();
-                    } catch (e) {
-                      setMessage(`合并失败：${gatewayMessage(e)}`);
-                    } finally {
-                      setCatActionBusy(false);
-                    }
+                    if (dest === "" || dest === selected) return;
+                    void withCategoryBusy(
+                      catActionBusy,
+                      setCatActionBusy,
+                      async () => {
+                        const result = await api4.mergeCategory(selected, dest);
+                        await reload();
+                        setMessage(`已合并 ${result.moved} 笔（历史留痕，可审计）`);
+                        setMergeTo("");
+                        setSelected(dest);
+                      },
+                      (err) => setMessage(`合并失败：${err}`),
+                    );
                   }}
                 >
                   合并
@@ -764,20 +782,19 @@ export function Panels() {
                 <button
                   disabled={catActionBusy}
                   className="rounded-lg border border-line bg-surface px-3.5 py-2 text-sm text-ink2 transition hover:text-ink disabled:opacity-50"
-                  onClick={async () => {
-                    if (catActionBusy) return;
-                    setCatActionBusy(true);
-                    try {
-                      await api4.archiveCategory(selected);
-                      setMessage(`已归档「${selected}」（数据保留，目录不再显示）`);
-                      setSelected("全部");
-                      await reload();
-                    } catch (e) {
-                      setMessage(`归档失败：${gatewayMessage(e)}`);
-                    } finally {
-                      setCatActionBusy(false);
-                    }
-                  }}
+                  onClick={() =>
+                    void withCategoryBusy(
+                      catActionBusy,
+                      setCatActionBusy,
+                      async () => {
+                        await api4.archiveCategory(selected);
+                        await reload();
+                        setMessage(`已归档「${selected}」（数据保留，目录不再显示）`);
+                        setSelected("全部");
+                      },
+                      (err) => setMessage(`归档失败：${err}`),
+                    )
+                  }
                 >
                   归档此分类
                 </button>
@@ -791,19 +808,18 @@ export function Panels() {
                     key={name}
                     disabled={catActionBusy}
                     className="rounded-full border border-line px-3 py-1 text-xs text-ink2 transition hover:text-ink disabled:opacity-50"
-                    onClick={async () => {
-                      if (catActionBusy) return;
-                      setCatActionBusy(true);
-                      try {
-                        await api4.unarchiveCategory(name);
-                        setMessage(`已恢复「${name}」`);
-                        await reload();
-                      } catch (e) {
-                        setMessage(`恢复失败：${gatewayMessage(e)}`);
-                      } finally {
-                        setCatActionBusy(false);
-                      }
-                    }}
+                    onClick={() =>
+                      void withCategoryBusy(
+                        catActionBusy,
+                        setCatActionBusy,
+                        async () => {
+                          await api4.unarchiveCategory(name);
+                          await reload();
+                          setMessage(`已恢复「${name}」`);
+                        },
+                        (err) => setMessage(`恢复失败：${err}`),
+                      )
+                    }
                   >
                     {name} ↺ 恢复
                   </button>
