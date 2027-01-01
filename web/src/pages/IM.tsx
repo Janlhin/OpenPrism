@@ -277,8 +277,9 @@ export function IM() {
   const [qqBusy, setQqBusy] = useState(false);
   const [imStatuses, setImStatuses] = useState<ImChannelStatus[]>([]);
   const [overseas, setOverseas] = useState<Record<string, { configured: boolean; public: Record<string, string> }>>({});
-  // 扫码状态轮询代数：关闭弹层/过期后旧循环自动退场
+  // 扫码状态轮询代数与在途请求中止器：关闭弹层/过期/卸载时旧循环退场
   const pollGenRef = useRef(0);
+  const pollAbortRef = useRef<AbortController | null>(null);
 
   const refresh = useCallback(async () => {
     try {
@@ -349,6 +350,15 @@ export function IM() {
     }
   };
 
+  useEffect(
+    () => () => {
+      pollGenRef.current += 1;
+      pollAbortRef.current?.abort();
+      pollAbortRef.current = null;
+    },
+    [],
+  );
+
   useEffect(() => {
     void refresh();
     void refreshQq();
@@ -378,28 +388,35 @@ export function IM() {
   /** 扫码状态长轮询循环（每轮 ~35s 由服务端保持；confirmed 即绑定完成） */
   const pollStatus = useCallback(
     async (qrcode: string, gen: number) => {
-      for (;;) {
-        if (pollGenRef.current !== gen) return;
-        let round: { status: "wait" | "scaned" | "confirmed" | "expired" };
-        try {
-          round = await apiIm.bindStatus(qrcode);
-        } catch (e) {
-          setError(`查询扫码状态失败：${(e as Error).message}`);
-          return;
+      const abort = new AbortController();
+      pollAbortRef.current = abort;
+      try {
+        for (;;) {
+          if (pollGenRef.current !== gen) return;
+          let round: { status: "wait" | "scaned" | "confirmed" | "expired" };
+          try {
+            round = await apiIm.bindStatus(qrcode, abort.signal);
+          } catch (e) {
+            if (pollGenRef.current !== gen) return;
+            setError(`查询扫码状态失败：${(e as Error).message}`);
+            return;
+          }
+          if (pollGenRef.current !== gen) return;
+          if (round.status === "confirmed") {
+            pollGenRef.current += 1; // 停轮询
+            setQr(null);
+            setPhase("idle");
+            await refresh();
+            return;
+          }
+          if (round.status === "expired") {
+            setPhase("expired");
+            return;
+          }
+          if (round.status === "scaned") setPhase("scaned");
         }
-        if (pollGenRef.current !== gen) return;
-        if (round.status === "confirmed") {
-          pollGenRef.current += 1; // 停轮询
-          setQr(null);
-          setPhase("idle");
-          await refresh();
-          return;
-        }
-        if (round.status === "expired") {
-          setPhase("expired");
-          return;
-        }
-        if (round.status === "scaned") setPhase("scaned");
+      } finally {
+        if (pollAbortRef.current === abort) pollAbortRef.current = null;
       }
     },
     [refresh],
@@ -410,6 +427,7 @@ export function IM() {
     setError(null);
     try {
       const next = await apiIm.bindQRCode();
+      pollAbortRef.current?.abort();
       pollGenRef.current += 1;
       const gen = pollGenRef.current;
       setQr(next);
@@ -424,6 +442,8 @@ export function IM() {
 
   const closeQr = () => {
     pollGenRef.current += 1; // 旧轮询退场
+    pollAbortRef.current?.abort();
+    pollAbortRef.current = null;
     setQr(null);
     setPhase("idle");
   };
