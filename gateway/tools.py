@@ -239,7 +239,7 @@ class ToolRegistry:
             command, params = _command_for(name, values)
             key: str | None = None
             if name in WRITE_TOOLS:
-                key = idempotency_key or (str(caller_key) if caller_key else None) or uuid.uuid4().hex
+                key = idempotency_key or (str(caller_key) if caller_key else None)
             resp: RtcResponse = self.rtc.call_for_uid(
                 uid, command, params, idempotency_key=key
             )
@@ -272,6 +272,6 @@ class ToolRegistry:
             "contractVersion": resp.contract_version,
             "tzdbVersion": resp.tzdb_version,
         }
-        if key is not None:
-            result["idempotencyKey"] = key
+        if key is not None or resp.idempotency_key is not None:
+            result["idempotencyKey"] = resp.idempotency_key or key
         return result

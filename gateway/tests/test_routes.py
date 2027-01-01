@@ -46,7 +46,7 @@ class RoutesBaseTest(unittest.TestCase):
         self.db = GatewayDB(self.config.db_path)
         self.mock = MockRtcServer()
         self.mock.__enter__()
-        self.rtc = RtcClient(self.mock.url, data_dir=self.data)
+        self.rtc = RtcClient(self.mock.url, data_dir=self.data, db=self.db)
         self.deps = {"db": self.db, "rtc": self.rtc, "config": self.config, "secret": "unit-test-secret"}
         for uid, name in ((UID1, "alice"), (UID2, "bob")):
             salt = hashlib.sha256(uid.encode()).hexdigest()[:32]

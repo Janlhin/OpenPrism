@@ -228,7 +228,8 @@ def dispatch(
     except H.RouteError as exc:
         return exc.status, {"error": exc.message, "code": exc.code}
     except RtcContractError as exc:
-        return 502, {"error": H.render_error(exc.code, locale=resolved.locale), "code": exc.code}
+        status = 409 if exc.status == 409 else 502
+        return status, {"error": H.render_error(exc.code, locale=resolved.locale), "code": exc.code}
     except Exception:  # noqa: BLE001 - 兜底不泄漏栈
         return 500, {"error": "internal server error", "code": "INTERNAL_ERROR"}
 

@@ -14,7 +14,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 _MIGRATIONS: dict[int, str] = {
     1: """
@@ -119,7 +119,26 @@ _MIGRATIONS: dict[int, str] = {
     ALTER TABLE users ADD COLUMN timezone TEXT;
     ALTER TABLE users ADD COLUMN tz_confirmed INTEGER;
     """,
+
+    # 3: #284 缝 A → 缝 B 写幂等/outbox：调用前落键与指纹，成功回填原响应
+    3: """
+    CREATE TABLE IF NOT EXISTS rtc_outbox (
+        uid TEXT NOT NULL,
+        command TEXT NOT NULL,
+        idempotency_key TEXT NOT NULL,
+        fingerprint TEXT NOT NULL,
+        response_json TEXT,
+        created_ts INTEGER NOT NULL,
+        updated_ts INTEGER NOT NULL,
+        PRIMARY KEY (uid, command, idempotency_key)
+    );
+    CREATE INDEX IF NOT EXISTS idx_rtc_outbox_uid ON rtc_outbox(uid);
+    """,
 }
+
+
+class IdempotencyConflict(Exception):
+    """同一幂等键被复用于不同请求参数。"""
 
 
 def now_ms() -> int:
@@ -516,3 +535,34 @@ class GatewayDB:
             }
             for r in rows
         ]
+
+    # ── rtc_outbox（#284 写 RTC 幂等/outbox，不碰 rtc.db） ────
+    def claim_rtc_write(self, uid: str, command: str, key: str, fingerprint: str) -> str | None:
+        """调用缝 B 前原子登记 (uid, command, key, fingerprint)；返回已存原响应 JSON（若有）。"""
+        ts = now_ms()
+        with self.write_transaction() as conn:
+            row = conn.execute(
+                "SELECT fingerprint, response_json FROM rtc_outbox "
+                "WHERE uid = ? AND command = ? AND idempotency_key = ?",
+                (uid, command, key),
+            ).fetchone()
+            if row is not None:
+                if row["fingerprint"] != fingerprint:
+                    raise IdempotencyConflict("幂等键已用于不同的请求参数")
+                return row["response_json"]
+            conn.execute(
+                "INSERT INTO rtc_outbox "
+                "(uid, command, idempotency_key, fingerprint, response_json, created_ts, updated_ts) "
+                "VALUES (?, ?, ?, ?, NULL, ?, ?)",
+                (uid, command, key, fingerprint, ts, ts),
+            )
+            return None
+
+    def finish_rtc_write(self, uid: str, command: str, key: str, response: dict[str, Any]) -> None:
+        """回填缝 B 成功响应；仅写空响应行，避免并发重放覆盖先到结果。"""
+        with self.transaction() as conn:
+            conn.execute(
+                "UPDATE rtc_outbox SET response_json = ?, updated_ts = ? "
+                "WHERE uid = ? AND command = ? AND idempotency_key = ? AND response_json IS NULL",
+                (json.dumps(response, ensure_ascii=False), now_ms(), uid, command, key),
+            )

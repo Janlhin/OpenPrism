@@ -7,16 +7,33 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import urllib.error
 import urllib.request
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
+from .db import GatewayDB, IdempotencyConflict
+
 CONTRACT_VERSION = "1.0"
 UID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
+KEY_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,128}$")
+# 幂等落账的写命令（read/preview 不落 outbox）
+WRITE_COMMANDS = frozenset({"create", "add-window", "edit", "ack", "postpone", "cancel"})
+
+
+def client_idempotency_key(body: Mapping[str, Any]) -> str | None:
+    """校验缝 A 客户端幂等键；无键返回 None，由网关生成并随响应返回。"""
+    raw = body.get("idempotencyKey")
+    if raw is None:
+        return None
+    if not isinstance(raw, str) or not KEY_RE.match(raw.strip()):
+        raise ValueError("idempotencyKey 需为 1–128 位字母、数字或 _.:-")
+    return raw.strip()
+
 
 
 class RtcContractError(Exception):
@@ -45,6 +62,7 @@ class RtcResponse:
     params: dict[str, Any]
     rev: Any
     seq: Any
+    idempotency_key: str | None = None
 
     @property
     def raw(self) -> dict[str, Any]:
@@ -147,12 +165,14 @@ class RtcClient:
         timeout: float = 10.0,
         data_dir: Path | str | None = None,
         urlopen: Callable[..., Any] | None = None,
+        db: GatewayDB | None = None,
     ) -> None:
         self.base_url = base_url.rstrip("/")
         self.contract_version = contract_version
         self.timeout = timeout
         self.data_dir = Path(data_dir).expanduser().resolve() if data_dir is not None else None
         self._urlopen = urlopen if urlopen is not None else urllib.request.urlopen
+        self.db = db
 
     def workspace(self, uid: str, data_dir: Path | str | None = None) -> Path:
         root = data_dir if data_dir is not None else self.data_dir
@@ -168,11 +188,20 @@ class RtcClient:
         *,
         idempotency_key: str | None = None,
     ) -> RtcResponse:
+        return self._send(workspace, command, translate_params(command, params or {}), idempotency_key)
+
+    def _send(
+        self,
+        workspace: Path | str,
+        command: str,
+        params: Mapping[str, Any],
+        idempotency_key: str | None,
+    ) -> RtcResponse:
         body = {
             "contractVersion": self.contract_version,
             "workspace": str(workspace),
             "command": command,
-            "params": translate_params(command, params or {}),
+            "params": params,
             "idempotencyKey": idempotency_key,
         }
         raw = json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
@@ -202,11 +231,48 @@ class RtcClient:
         idempotency_key: str | None = None,
         data_dir: Path | str | None = None,
     ) -> RtcResponse:
-        return self.call(
-            self.workspace(uid, data_dir),
-            command,
-            params,
-            idempotency_key=idempotency_key,
+        workspace = self.workspace(uid, data_dir)
+        if command.lower() not in WRITE_COMMANDS:
+            return self.call(workspace, command, params, idempotency_key=idempotency_key)
+        # #284：无客户端键时按规范化请求指纹确定性生成，双击/重放同一请求复用同一 key；
+        # 调用缝 B 前先落 outbox，超时/崩溃后重试取回原响应，不重复落账。
+        translated = translate_params(command, params or {})
+        fingerprint = self._fingerprint(workspace, command, translated)
+        key = idempotency_key or f"gw-{fingerprint[:32]}"
+        if self.db is None:
+            return replace(self._send(workspace, command, translated, key), idempotency_key=key)
+        try:
+            cached = self.db.claim_rtc_write(uid, command, key, fingerprint)
+        except IdempotencyConflict as exc:
+            raise RtcContractError("IDEMPOTENCY_CONFLICT", str(exc), status=409) from exc
+        if cached is not None:
+            return self._from_cached(cached, key)
+        resp = self._send(workspace, command, translated, key)
+        self.db.finish_rtc_write(uid, command, key, resp.raw)
+        return replace(resp, idempotency_key=key)
+
+    def _fingerprint(self, workspace: Path, command: str, params: Mapping[str, Any]) -> str:
+        """与缝 B 对齐的规范化请求指纹；只含缝 B 契约字段，不含宿主壳元数据。"""
+        canonical = {
+            "contractVersion": self.contract_version,
+            "command": command,
+            "workspace": str(workspace.resolve()),
+            "params": params,
+        }
+        raw = json.dumps(canonical, sort_keys=True, ensure_ascii=False, separators=(",", ":"), default=str)
+        return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+    @staticmethod
+    def _from_cached(text: str, key: str) -> RtcResponse:
+        data = json.loads(text)
+        return RtcResponse(
+            contract_version=str(data["contractVersion"]),
+            tzdb_version=str(data["tzdbVersion"]),
+            code=str(data["code"]),
+            params=dict(data["params"]),
+            rev=data["rev"],
+            seq=data["seq"],
+            idempotency_key=key,
         )
 
     def parse_response(self, text: str, *, status: int = 200) -> RtcResponse:
