@@ -16,6 +16,7 @@ const STATUS_LABEL: Record<string, string> = {
 export function Jobs() {
   const [jobs, setJobs] = useState<JobLoose[]>([]);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [togglingId, setTogglingId] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -35,6 +36,9 @@ export function Jobs() {
   }, [reload]);
 
   const toggle = async (job: JobLoose) => {
+    if (togglingId !== null) return;
+    setTogglingId(job.jobId);
+    setMessage(null);
     try {
       await seamFetch<JobLoose>(`/api/jobs/${encodeURIComponent(job.jobId)}/enable`, {
         method: "POST",
@@ -43,6 +47,9 @@ export function Jobs() {
       await reload();
     } catch (e) {
       setMessage(`切换失败：${seamErrorText(e)}`);
+      await reload();
+    } finally {
+      setTogglingId(null);
     }
   };
 
@@ -117,6 +124,7 @@ export function Jobs() {
               checked={job.enabled}
               label={`启用「${job.title}」`}
               title={job.enabled ? "停用" : "启用"}
+              disabled={togglingId !== null}
               onChange={() => void toggle(job)}
             />
           </div>
