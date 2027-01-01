@@ -25,7 +25,7 @@ from ..auth import AuthError, validate_timezone
 from ..conversation.log import log_path_for, stream_events
 from ..db import GatewayDB, now_ms
 from ..i18n import render_error
-from ..rtc_client import RtcClient, RtcCommand, RtcContractError
+from ..rtc_client import CLIENT_GUI, RtcClient, RtcCommand, RtcContractError
 from . import crypto
 from .store import RouteStore
 
@@ -119,8 +119,14 @@ class Context:
         self, command: str, rtc_params: Mapping[str, Any] | None = None, *, idempotency_key: str | None = None
     ) -> Any:
         try:
+            # 缝 A 的已鉴权用户请求统一记为 gui + uid（#283）。
             return self.require_rtc().call_for_uid(
-                self.uid, command, rtc_params, idempotency_key=idempotency_key
+                self.uid,
+                command,
+                rtc_params,
+                idempotency_key=idempotency_key,
+                client=CLIENT_GUI,
+                actor_id=self.uid,
             )
         except RtcContractError as exc:
             raise RouteError(502, render_error(exc.code, locale=self.deps.locale), exc.code) from exc
@@ -840,7 +846,7 @@ def get_export_data(ctx: Context) -> tuple[int, dict[str, Any]]:
     if user is None:
         raise RouteError(401, "unauthorized", "UNAUTHORIZED")
     try:
-        rtc_view = ctx.require_rtc().overview(ctx.uid).raw
+        rtc_view = ctx.require_rtc().overview(ctx.uid, client=CLIENT_GUI, actor_id=ctx.uid).raw
     except RtcContractError as exc:
         raise RouteError(502, render_error(exc.code, locale=ctx.deps.locale), exc.code) from exc
     categories, archived = _panel_categories(ctx)
@@ -1039,7 +1045,7 @@ def get_tzinfo(ctx: Context) -> tuple[int, dict[str, Any]]:
     tzdb_version: str | None = None
     resp = None
     try:
-        resp = ctx.require_rtc().call_for_uid(ctx.uid, RtcCommand.NOW)
+        resp = ctx.require_rtc().call_for_uid(ctx.uid, RtcCommand.NOW, client=CLIENT_GUI, actor_id=ctx.uid)
     except RouteError:
         resp = None  # 缝 B 不可达：退回档案侧事实，字段留空标注
     except RtcContractError as exc:
@@ -1648,7 +1654,7 @@ def _ics_status_reachable(ctx: Context) -> bool:
     if isinstance(cached, tuple) and len(cached) == 2 and cached[1] is True and now - cached[0] < ICS_STATUS_CACHE_TTL:
         return True
     try:
-        rtc.call_for_uid(ctx.uid, RtcCommand.STATUS)
+        rtc.call_for_uid(ctx.uid, RtcCommand.STATUS, client=CLIENT_GUI, actor_id=ctx.uid)
     except RouteError as exc:
         if exc.status >= 500:
             return False  # 缝 B 不可达：降级为不可用，不 502 打死设置页

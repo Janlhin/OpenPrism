@@ -353,6 +353,9 @@ class ConversationEngineTest(unittest.TestCase):
                 # 缝 B 只收到 create，带引擎确定性幂等键，不含裸 ISO / --now
                 self.assertEqual([r["body"]["command"] for r in rtc.requests], ["create"])
                 self.assertEqual(rtc.requests[0]["body"]["idempotencyKey"], f"conv-{result.turn_id}-call-1")
+                # #283：对话工具调用标 model + cid，与 GUI/宿主/系统调用可区分
+                self.assertEqual(rtc.requests[0]["body"]["client"], "model")
+                self.assertEqual(rtc.requests[0]["body"]["actorId"], "c1")
                 self.assertNotIn("2026-12-31T", json.dumps(rtc.requests[0]["body"], ensure_ascii=False))
                 # 模型看到的消息与重放投影逐字一致
                 log = EventLog(result.log_path)

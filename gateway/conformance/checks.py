@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
 from gateway import i18n
-from gateway.rtc_client import CONTRACT_VERSION, RtcClient, RtcCommand, translate_params
+from gateway.rtc_client import CLIENT_SYSTEM, CONTRACT_VERSION, RtcClient, RtcCommand, translate_params
 from gateway.tools import ToolValidationError, validate_args
 
 SUCCESS_KEYS = frozenset({"contractVersion", "tzdbVersion", "code", "params", "rev", "seq"})
@@ -97,6 +97,7 @@ class SeamB:
             "command": command,
             "params": dict(params or {}),
             "idempotencyKey": idempotency_key,
+            "client": CLIENT_SYSTEM,
         }
         raw = json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         req = urllib.request.Request(

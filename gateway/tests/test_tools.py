@@ -52,6 +52,8 @@ class ControlledToolsTest(unittest.TestCase):
             self.assertEqual(status["message"], i18n.render("STATUS", status["params"], locale="zh"))
             self.assertNotIn("idempotencyKey", status)
             self.assertIsNone(mock.last_body["idempotencyKey"])
+            self.assertEqual(mock.last_body["client"], "model")
+            self.assertNotIn("actorId", mock.last_body)
 
             preview = tools.call("rtc_preview", {"title": "交报表", "when": "明天下午三点"}, uid="u1")
             self.assertTrue(preview["ok"])
@@ -78,6 +80,10 @@ class ControlledToolsTest(unittest.TestCase):
             self.assertTrue(ack["ok"])
             self.assertEqual(mock.last_body["command"], "ack")
             self.assertEqual(ack["code"], "ACKED")
+
+            tools.call("rtc_status", {}, uid="u1", client="gui", actor_id="u1")
+            self.assertEqual(mock.last_body["client"], "gui")
+            self.assertEqual(mock.last_body["actorId"], "u1")
 
     def test_errors_rendered_via_i18n(self) -> None:
         with MockRtcServer(lambda _b: (400, {"isError": True, "code": "TIME_AMBIGUOUS", "message": "RAW PROSE"})) as mock:

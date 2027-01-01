@@ -30,7 +30,7 @@ from .routes import Download, crypto as route_crypto, dispatch
 from .routes.store import RouteStore
 from .config import GatewayConfig
 from .db import GatewayDB, now_ms
-from .rtc_client import RtcClient, RtcCommand, RtcContractError
+from .rtc_client import CLIENT_GUI, CLIENT_SYSTEM, RtcClient, RtcCommand, RtcContractError
 from .scheduler import Scheduler
 from .tools import ToolRegistry
 
@@ -112,7 +112,7 @@ class GatewayApp:
         }
         if query.get("checkRtc", [""])[0] in ("1", "true", "yes"):
             try:
-                resp = self.rtc.call(self.config.rtc_root, RtcCommand.STATUS, {}, idempotency_key=None)
+                resp = self.rtc.call(self.config.rtc_root, RtcCommand.STATUS, {}, idempotency_key=None, client=CLIENT_SYSTEM)
                 result["rtc"] = {
                     "url": self.config.rtc_http_url,
                     "reachable": True,
@@ -133,7 +133,7 @@ class GatewayApp:
             raise ApiError(400, "tz 需为不超过 ±840 的整数（分钟）", "INVALID_TZ")
         try:
             # 日期由 RTC 权威给出；网关不自己算日期时间。
-            resp = self.rtc.call_for_uid(uid, RtcCommand.NOW)
+            resp = self.rtc.call_for_uid(uid, RtcCommand.NOW, client=CLIENT_GUI, actor_id=uid)
         except RtcContractError as exc:
             raise self.rtc_error(exc) from exc
         data = resp.params.get("data") or {}
@@ -210,7 +210,7 @@ class GatewayApp:
         key = uuid.uuid4().hex
         try:
             # 创建入口收口：带时间/提醒的计划一律经缝 B create，网关不自行算日期时间。
-            resp = self.rtc.call_for_uid(uid, RtcCommand.CREATE, params, idempotency_key=key)
+            resp = self.rtc.call_for_uid(uid, RtcCommand.CREATE, params, idempotency_key=key, client=CLIENT_GUI, actor_id=uid)
         except RtcContractError as exc:
             raise self.rtc_error(exc) from exc
         plan_id = str(resp.params.get("planId") or resp.params.get("uid") or key)
@@ -244,7 +244,7 @@ class GatewayApp:
         key = uuid.uuid4().hex
         rtc_params = {"planId": plan_id, **patch}
         try:
-            resp = self.rtc.call_for_uid(uid, RtcCommand.EDIT, rtc_params, idempotency_key=key)
+            resp = self.rtc.call_for_uid(uid, RtcCommand.EDIT, rtc_params, idempotency_key=key, client=CLIENT_GUI, actor_id=uid)
         except RtcContractError as exc:
             if exc.code not in ("UNKNOWN_COMMAND", "UNKNOWN_CMD", "COMMAND_NOT_FOUND"):
                 raise self.rtc_error(exc) from exc
@@ -275,7 +275,7 @@ class GatewayApp:
                 rtc_params["date"] = body["date"]
             key = uuid.uuid4().hex
             try:
-                resp = self.rtc.call_for_uid(uid, RtcCommand.ACK, rtc_params, idempotency_key=key)
+                resp = self.rtc.call_for_uid(uid, RtcCommand.ACK, rtc_params, idempotency_key=key, client=CLIENT_GUI, actor_id=uid)
             except RtcContractError as exc:
                 raise self.rtc_error(exc) from exc
             payload["rtcCode"] = resp.code
@@ -293,7 +293,7 @@ class GatewayApp:
 
     def rtc_overview(self, uid: str) -> dict[str, Any]:
         try:
-            return self.rtc.overview(uid).raw
+            return self.rtc.overview(uid, client=CLIENT_GUI, actor_id=uid).raw
         except RtcContractError as exc:
             raise self.rtc_error(exc) from exc
 
@@ -494,7 +494,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
         if path.startswith("/api/tools/") and method == "POST":
             name = unquote(path[len("/api/tools/"):])
             if "/" not in name:
-                return app.tools.call(name, self._read_json(), uid=uid, locale=self._locale(query))
+                return app.tools.call(name, self._read_json(), uid=uid, locale=self._locale(query), client=CLIENT_GUI, actor_id=uid)
 
         # 基础清单 / 对话入口（与 gateway.db 表对齐）
         if method == "GET" and path == "/api/plan-containers":

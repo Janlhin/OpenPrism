@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .. import i18n
-from ..rtc_client import RtcContractError
+from ..rtc_client import CLIENT_MODEL, RtcContractError
 from ..tools import ToolRegistry, ToolValidationError, WRITE_TOOLS
 from .llm import LLMClient, LLMError, LLMEvent
 from .log import EventLog, log_path_for
@@ -224,6 +224,7 @@ class ConversationEngine:
         args: Any,
         *,
         uid: str,
+        conversation_id: str,
         locale: str,
         turn_id: str,
         call_id: str,
@@ -236,7 +237,10 @@ class ConversationEngine:
         try:
             if not isinstance(args, dict):
                 raise ToolValidationError("INVALID_ARGUMENT", "args 必须是 JSON 对象", {})
-            raw = self.tools.call(name, args, uid=uid, locale=lang, idempotency_key=key)
+            raw = self.tools.call(
+                name, args, uid=uid, locale=lang, idempotency_key=key,
+                client=CLIENT_MODEL, actor_id=conversation_id,
+            )
         except ToolValidationError as exc:
             raw = {"ok": False, "tool": name, "error": {"code": exc.code, "message": str(exc)}}
         except RtcContractError as exc:
@@ -332,7 +336,8 @@ class ConversationEngine:
                     {"turnId": turn_id, "toolCallId": call_id, "name": name, "arguments": args},
                 )
                 result = self._invoke_tool(
-                    name, args, uid=uid, locale=lang, turn_id=turn_id, call_id=call_id
+                    name, args, uid=uid, conversation_id=conversation_id,
+                    locale=lang, turn_id=turn_id, call_id=call_id,
                 )
                 error_code = str((result.get("error") or {}).get("code") or "")
                 if not result.get("ok") and error_code in RETRYABLE_TOOL_CODES:
