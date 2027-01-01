@@ -825,7 +825,7 @@ export function Chat({
           ref={scrollRef}
           onScroll={() => {
             const el = scrollRef.current;
-            if (el && el.scrollTop < 80 && activeConvId) void loadOlder(activeConvId);
+            if (el && el.scrollTop < 80 && activeConvId) void loadOlder(activeConvId).catch(() => undefined);
           }}
         >
           {!historyEnd && <div className="py-1 text-center text-xs text-ink3">上滑加载更早的消息…</div>}
