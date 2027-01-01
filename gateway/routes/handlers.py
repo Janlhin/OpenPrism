@@ -27,7 +27,7 @@ from ..db import GatewayDB, now_ms
 from ..i18n import render_error
 from ..rtc_client import RtcClient, RtcCommand, RtcContractError
 from . import crypto
-from .store import RouteStore
+from .store import DEFAULT_NOTIFICATION_LIMIT, RouteStore
 
 PERIODS = frozenset({"today", "week", "month", "year"})
 WIDGET_KINDS = frozenset({"note", "progress", "plan", "metric", "habit_grid", "feed", "checklist"})
@@ -164,6 +164,12 @@ def _query_int(ctx: Context, name: str, default: int, *, lo: int, hi: int) -> in
     except ValueError as exc:
         raise RouteError(400, f"{name} 需为整数", "INVALID_ARGUMENT") from exc
     return _require_int(parsed, name, lo=lo, hi=hi)
+
+
+def _query_optional_int(ctx: Context, name: str, *, lo: int, hi: int) -> int | None:
+    if not ctx.q(name):
+        return None
+    return _query_int(ctx, name, lo, lo=lo, hi=hi)
 
 
 def _require_dict(value: Any, name: str) -> dict[str, Any]:
@@ -388,7 +394,11 @@ def post_panels_unarchive(ctx: Context) -> tuple[int, dict[str, Any]]:
 # ── notifications ───────────────────────────────────────────
 def get_notifications(ctx: Context) -> tuple[int, dict[str, Any]]:
     unread = ctx.q("unread") in ("1", "true", "yes")
-    return 200, ctx.store.list_notifications(ctx.uid, unread_only=unread)
+    limit = _query_int(ctx, "limit", DEFAULT_NOTIFICATION_LIMIT, lo=1, hi=1000)
+    before_seq = _query_optional_int(ctx, "before", lo=1, hi=2**63 - 1)
+    return 200, ctx.store.list_notifications(
+        ctx.uid, unread_only=unread, limit=limit, before_seq=before_seq
+    )
 
 
 def post_notifications_read(ctx: Context) -> tuple[int, dict[str, Any]]:
