@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { api, api2, type ModelProvider, type RtcIcsReconcile, type TzInfo } from "../api";
+import { api, api2, type DesktopSettingsLoose, type ModelProvider, type RtcIcsReconcile, type TzInfo } from "../api";
 import { InfoIcon } from "../icons";
 import { SyncPanel } from "./SyncPanel";
 
@@ -32,6 +32,37 @@ function derivePlatform(baseURL: string): string {
   } catch {
     return "";
   }
+}
+
+/** 桌面设置滑轨开关（role=switch，禁用时整体置灰） */
+function DesktopToggle(props: {
+  label: string;
+  desc: string;
+  checked: boolean;
+  disabled?: boolean;
+  onChange: (value: boolean) => void;
+}) {
+  return (
+    <div className={`flex items-center justify-between gap-3 py-2.5 ${props.disabled ? "opacity-50" : ""}`}>
+      <div className="min-w-0">
+        <div className="text-sm font-medium text-ink">{props.label}</div>
+        <div className="mt-0.5 text-xs leading-relaxed text-ink3">{props.desc}</div>
+      </div>
+      <button
+        type="button"
+        role="switch"
+        aria-checked={props.checked}
+        aria-label={props.label}
+        disabled={props.disabled}
+        onClick={() => props.onChange(!props.checked)}
+        className={`relative h-6 w-11 shrink-0 rounded-full transition ${props.checked ? "bg-accent2" : "bg-line"} disabled:cursor-not-allowed`}
+      >
+        <span
+          className={`absolute top-0.5 h-5 w-5 rounded-full bg-white shadow transition-all ${props.checked ? "left-[22px]" : "left-0.5"}`}
+        />
+      </button>
+    </div>
+  );
 }
 
 function formatWindow(n: number | null): string {
@@ -214,6 +245,9 @@ export function Settings() {
   const [tzInfo, setTzInfo] = useState<TzInfo | null>(null);
   // S10（Rules_Todo_Cron#184）：ICS 导出对账卡（最近对账时间 / 漂移 / 快照状态）
   const [icsReconcile, setIcsReconcile] = useState<RtcIcsReconcile | null>(null);
+  // #278 桌面分节：仅桌面壳返回 desktop=true 时渲染
+  const [desktop, setDesktop] = useState<DesktopSettingsLoose | null>(null);
+  const [desktopBusy, setDesktopBusy] = useState(false);
 
   const reload = () => {
     api
@@ -234,6 +268,10 @@ export function Settings() {
       .getIcsReconcile()
       .then(setIcsReconcile)
       .catch(() => setIcsReconcile(null));
+    api
+      .getDesktopSettings()
+      .then(setDesktop)
+      .catch(() => setDesktop(null));
   };
 
   useEffect(reload, []);
@@ -383,6 +421,38 @@ export function Settings() {
       setMessage({ ok: false, text: `连接失败：${(e as Error).message}` });
     } finally {
       setFormTesting(false);
+    }
+  };
+
+  const saveDesktop = async (patch: Partial<Omit<DesktopSettingsLoose, "desktop">>) => {
+    if (!desktop || desktopBusy) return;
+    setDesktopBusy(true);
+    setMessage(null);
+    try {
+      setDesktop(
+        await api.putDesktopSettings({
+          trayIcon: patch.trayIcon ?? desktop.trayIcon,
+          minimizeToTray: patch.minimizeToTray ?? desktop.minimizeToTray,
+          keepGatewayOnClose: patch.keepGatewayOnClose ?? desktop.keepGatewayOnClose,
+        }),
+      );
+      setMessage({ ok: true, text: "桌面设置已保存" });
+    } catch (e) {
+      setMessage({ ok: false, text: `保存失败：${(e as Error).message}` });
+    } finally {
+      setDesktopBusy(false);
+    }
+  };
+
+  const stopGateway = async () => {
+    setDesktopBusy(true);
+    setMessage(null);
+    try {
+      await api.stopGateway();
+      setMessage({ ok: true, text: "本地网关已停止，窗口即将切换到网关停止页。" });
+    } catch (e) {
+      setMessage({ ok: false, text: `停止失败：${(e as Error).message}` });
+      setDesktopBusy(false);
     }
   };
 
@@ -841,6 +911,49 @@ export function Settings() {
 
       {/* Git 同步（2026-12-08）：概览 / 仓库设置 / 远端 / 一键同步 / 危险动作，独立成件挂在本页 */}
       <SyncPanel />
+
+      {/* 桌面壳分节（#278）：仅 OP_DESKTOP_SHELL=1 的桌面壳可见 */}
+      {desktop?.desktop && (
+        <div className="mt-6 rounded-xl border border-line bg-surface p-4">
+          <div className="text-sm font-semibold text-ink">桌面</div>
+          <p className="mt-1 text-xs leading-relaxed text-ink3">
+            以下选项仅在桌面应用中生效，保存后立即同步到托盘与窗口行为，并持久化到本机。
+          </p>
+          <div className="mt-2 divide-y divide-line">
+            <DesktopToggle
+              label="托盘图标"
+              desc="在系统托盘显示 OpenPrism 图标；关闭后托盘入口消失，下面两项也会置灰。"
+              checked={desktop.trayIcon}
+              disabled={desktopBusy}
+              onChange={(trayIcon) => void saveDesktop({ trayIcon })}
+            />
+            <DesktopToggle
+              label="最小化到托盘"
+              desc="开启后点最小化隐藏到托盘；点击托盘图标可唤回窗口。"
+              checked={desktop.minimizeToTray}
+              disabled={desktopBusy || !desktop.trayIcon}
+              onChange={(minimizeToTray) => void saveDesktop({ minimizeToTray })}
+            />
+            <DesktopToggle
+              label="关闭窗口时保留网关"
+              desc="开启后点关闭（X）只把窗口隐藏到托盘，网关继续在后台运行。"
+              checked={desktop.keepGatewayOnClose}
+              disabled={desktopBusy || !desktop.trayIcon}
+              onChange={(keepGatewayOnClose) => void saveDesktop({ keepGatewayOnClose })}
+            />
+          </div>
+          <div className="mt-3 border-t border-line pt-3">
+            <button
+              type="button"
+              disabled={desktopBusy}
+              className="rounded-lg border border-warm px-3 py-1.5 text-xs font-medium text-warm transition hover:bg-warm/10 disabled:opacity-50"
+              onClick={() => void stopGateway()}
+            >
+              关闭网关
+            </button>
+          </div>
+        </div>
+      )}
 
       <p className="mt-6 text-xs leading-relaxed text-ink3">
         OpenAI 兼容协议（DeepSeek / GLM / Qwen / Moonshot /
