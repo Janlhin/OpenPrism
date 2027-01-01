@@ -142,6 +142,13 @@ export function AttachmentTray({
     itemsRef.current = next;
     onChange(next);
   };
+  const enqueue = (run: () => Promise<void> | void) => {
+    queueRef.current = queueRef.current.then(run, run);
+  };
+  // 移除同样进队列：否则在途 add 完成时会用启动时的快照 next 覆盖掉刚刚删掉的附件
+  const remove = (id: string) => {
+    enqueue(() => commit(itemsRef.current.filter((each) => each.id !== id)));
+  };
 
   // 父组件清空或恢复附件时同步最新值
   useEffect(() => {
@@ -188,7 +195,7 @@ export function AttachmentTray({
         );
       }
     };
-    queueRef.current = queueRef.current.then(run, run);
+    enqueue(run);
   };
 
   return (
@@ -262,7 +269,7 @@ export function AttachmentTray({
               type="button"
               title="移除"
               className="absolute -right-1.5 -top-1.5 flex h-5 w-5 items-center justify-center rounded-full bg-warm text-[11px] font-bold text-white"
-              onClick={() => commit(itemsRef.current.filter((each) => each.id !== item.id))}
+              onClick={() => remove(item.id)}
             >
               ×
             </button>
@@ -276,12 +283,7 @@ export function AttachmentTray({
               {item.name}
             </span>
             <span className="text-ink3">{formatBytes(item.bytes)}</span>
-            <button
-              type="button"
-              title="移除"
-              className="font-bold text-warm"
-              onClick={() => commit(itemsRef.current.filter((each) => each.id !== item.id))}
-            >
+            <button type="button" title="移除" className="font-bold text-warm" onClick={() => remove(item.id)}>
               ×
             </button>
           </span>
