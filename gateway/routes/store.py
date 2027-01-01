@@ -237,6 +237,11 @@ CREATE TABLE IF NOT EXISTS gw_sync_remotes (
 );
 CREATE INDEX IF NOT EXISTS idx_gw_sync_remotes_uid ON gw_sync_remotes(uid);
 
+CREATE TABLE IF NOT EXISTS gw_sync_pending (
+    uid TEXT PRIMARY KEY,
+    dev TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS gw_sync_plans (
     uid TEXT NOT NULL,
     plan_id TEXT NOT NULL,

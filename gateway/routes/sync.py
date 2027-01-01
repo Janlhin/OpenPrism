@@ -83,7 +83,7 @@ def is_valid_entry(entry: Any, dev: str) -> bool:  # #46：行结构契约
     ts = entry.get("ts")
     if isinstance(ts, bool) or not isinstance(ts, (int, float)):
         return False
-    if entry.get("op") not in OPS:
+    if not isinstance(entry.get("op"), str) or entry["op"] not in OPS:
         return False
     op = entry["op"]
     patch = entry.get("patch")
@@ -101,39 +101,50 @@ def is_valid_entry(entry: Any, dev: str) -> bool:  # #46：行结构契约
     return True
 
 
-def _read_uid_ledger(data_dir: Path, uid: str) -> tuple[list[dict[str, Any]], int]:
+def _pending_device(db: GatewayDB, uid: str) -> str | None:
+    with db.transaction() as conn:
+        row = conn.execute("SELECT dev FROM gw_sync_pending WHERE uid = ?", (uid,)).fetchone()
+    return row[0] if row else None
+
+
+def _read_uid_ledger(base: Path, pending_dev: str | None) -> tuple[list[dict[str, Any]], int]:
     """读取该 uid 全部设备日志；坏行隔离计数，绝不进入归并重放（#46）。"""
-    base = ledger_dir(data_dir, uid)
     entries: list[dict[str, Any]] = []
     skipped = 0
     if not base.is_dir():
         return entries, skipped
-    for log_path in sorted(base.glob("*.jsonl")):
+    for log_path in sorted(base.iterdir()):
+        if log_path.suffix != ".jsonl":
+            continue
         entry_dev = log_path.stem
         if not DEV_RE.match(entry_dev):
             continue
-        for line in log_path.read_text(encoding="utf-8", errors="replace").splitlines():
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                parsed = json.loads(line)
-            except ValueError:
-                skipped += 1
-                continue
-            if is_valid_entry(parsed, entry_dev):
-                entries.append(parsed)
-            else:
-                skipped += 1
+        # JSONL 只认 LF。逐行解码，截断的 UTF-8 不得影响下一行，标题里的 U+2028 也不是分隔符。
+        recovering = entry_dev == pending_dev
+        with log_path.open("r+b" if recovering else "rb") as fh:
+            # 上次可能在 flush 和 fsync 之间中断。同步失败时保留标记，不能确认重试成功。
+            if recovering:
+                os.fsync(fh.fileno())
+            for line in fh:
+                if not line.strip():
+                    continue
+                try:
+                    parsed = json.loads(line.decode("utf-8"))
+                except (ValueError, RecursionError):
+                    skipped += 1
+                    continue
+                if is_valid_entry(parsed, entry_dev):
+                    entries.append(parsed)
+                else:
+                    skipped += 1
     return entries, skipped
 
 
-def _rebuild_projection(db: GatewayDB, uid: str, data_dir: Path) -> dict[str, int]:
+def _rebuild_projection(db: GatewayDB, uid: str, entries: list[dict[str, Any]]) -> int:
     """按 (ts, dev, seq) 归并序全量重建投影（#55：与批次划分无关地收敛），单事务（#40）。
 
     void 行不直接改投影状态（审计在日志里）；append/patch 折叠出计划最新状态。
     """
-    entries, skipped = _read_uid_ledger(data_dir, uid)
     entries.sort(key=lambda e: (e["ts"], e["dev"], e["seq"]))
     plans: dict[str, dict[str, Any]] = {}
     for entry in entries:
@@ -151,16 +162,31 @@ def _rebuild_projection(db: GatewayDB, uid: str, data_dir: Path) -> dict[str, in
             state["title"] = title
         if isinstance(patch.get("status"), str) and patch["status"]:
             state["status"] = patch["status"]
-    with db.transaction() as conn:
-        conn.execute("DELETE FROM gw_sync_plans WHERE uid = ?", (uid,))
+    with db.write_transaction() as conn:
+        old_ids = {r[0] for r in conn.execute("SELECT plan_id FROM gw_sync_plans WHERE uid = ?", (uid,))}
+        conn.executemany("DELETE FROM gw_sync_plans WHERE uid = ? AND plan_id = ?",
+                         ((uid, pid) for pid in old_ids - plans.keys()))
+        # 只更新内容变化的行，重试或中断恢复不能刷新未修改计划的 updatedTs。
         for plan_id, state in plans.items():
             conn.execute(
-                "INSERT OR REPLACE INTO gw_sync_plans (uid, plan_id, title, status, payload_json, updated_ts)"
-                " VALUES (?, ?, ?, ?, ?, ?)",
+                """INSERT INTO gw_sync_plans (uid, plan_id, title, status, payload_json, updated_ts)
+                   VALUES (?, ?, ?, ?, ?, ?)
+                   ON CONFLICT(uid, plan_id) DO UPDATE SET
+                     title=excluded.title, status=excluded.status, payload_json=excluded.payload_json,
+                     updated_ts=excluded.updated_ts
+                   WHERE title<>excluded.title OR status<>excluded.status OR payload_json<>excluded.payload_json""",
                 (uid, plan_id, state["title"], state["status"],
                  json.dumps(state["patch"], ensure_ascii=False), now_ms()),
             )
-    return {"plans": len(plans), "skipped": skipped}
+        # 投影与恢复标记一起提交，进程退出不会留下半个投影。
+        conn.execute("DELETE FROM gw_sync_pending WHERE uid = ?", (uid,))
+    return len(plans)
+
+
+def _check_retry(previous: dict[str, Any], entry: dict[str, Any]) -> None:
+    # Python 认为 True == 1，但两者是不同的 JSON 值。字段顺序则不影响重试。
+    if json.dumps(previous, sort_keys=True) != json.dumps(entry, sort_keys=True):
+        raise RouteError(409, "同一设备序号对应不同内容", "SYNC_SEQUENCE_CONFLICT")
 
 
 def post_sync_ingest(ctx: Context) -> tuple[int, dict[str, Any]]:
@@ -171,27 +197,58 @@ def post_sync_ingest(ctx: Context) -> tuple[int, dict[str, Any]]:
     data_dir: Path = ctx.deps.config.data_dir
     base = ledger_dir(data_dir, ctx.uid)
     with _uid_lock(ctx.uid):  # #83：整个读-追加-重放串行
-        valid: list[dict[str, Any]] = []
+        history, skipped = _read_uid_ledger(base, _pending_device(ctx.deps.db, ctx.uid))
+        # 重试只补缺行。先校验整个批次，避免序号冲突时已经写入前半批。
+        fresh: dict[int, dict[str, Any]] = {}
         rejected = 0
         for entry in entries:
-            if is_valid_entry(entry, dev):  # #46：落盘前校验完整结构
-                valid.append(entry)
-            else:
+            if not is_valid_entry(entry, dev):
                 rejected += 1
-        if valid:
+                continue
+            seq = entry["seq"]
+            if seq in fresh:
+                _check_retry(fresh[seq], entry)
+            else:
+                fresh[seq] = entry
+        stored = set()
+        for old in history:
+            if old["dev"] == dev and old["seq"] in fresh:
+                _check_retry(old, fresh[old["seq"]])
+                stored.add(old["seq"])
+        for seq in stored:
+            del fresh[seq]
+        if fresh:
             base.mkdir(parents=True, exist_ok=True)
             log_path = (base / f"{dev}.jsonl").resolve()
             if not log_path.is_relative_to(base.resolve()):  # #45：路径兜底断言
                 raise RouteError(400, "dev 越出日志目录", "INVALID_ARGUMENT")
-            with log_path.open("a", encoding="utf-8") as fh:
-                for entry in valid:
-                    fh.write(json.dumps(entry, ensure_ascii=False, separators=(",", ":")) + "\n")
-        result = _rebuild_projection(ctx.deps.db, ctx.uid, data_dir)
-    return 200, {"ok": True, "applied": len(valid), "rejected": rejected,
-                 "skipped": result["skipped"], "plans": result["plans"]}
+            if log_path.name != f"{dev}.jsonl":
+                raise RouteError(409, "设备日志文件名冲突", "SYNC_DEVICE_CONFLICT")
+            # 先持久化恢复标记，再追加日志。每个 uid 串行写入，只有本次设备尚未同步。
+            with ctx.deps.db.write_transaction() as conn:
+                conn.execute("INSERT OR REPLACE INTO gw_sync_pending (uid, dev) VALUES (?, ?)", (ctx.uid, dev))
+            with log_path.open("a+b") as fh:
+                fh.seek(0, os.SEEK_END)
+                if fh.tell():
+                    fh.seek(-1, os.SEEK_END)
+                    if fh.read(1) != b"\n":
+                        fh.write(b"\n")  # 保留完整末行或残片，绝不把下一条拼到它后面。
+                for entry in fresh.values():
+                    fh.write((json.dumps(entry, ensure_ascii=False, separators=(",", ":")) + "\n").encode())
+                fh.flush()
+                os.fsync(fh.fileno())
+            history.extend(fresh.values())
+        plans = _rebuild_projection(ctx.deps.db, ctx.uid, history)
+    return 200, {"ok": True, "applied": len(fresh), "rejected": rejected,
+                 "skipped": skipped, "plans": plans}
 
 
 def get_sync_plans(ctx: Context) -> tuple[int, dict[str, Any]]:
+    with _uid_lock(ctx.uid):
+        pending_dev = _pending_device(ctx.deps.db, ctx.uid)
+        if pending_dev is not None:
+            history, _ = _read_uid_ledger(ledger_dir(ctx.deps.config.data_dir, ctx.uid), pending_dev)
+            _rebuild_projection(ctx.deps.db, ctx.uid, history)
     with ctx.deps.db.transaction() as conn:
         rows = conn.execute(
             "SELECT plan_id, title, status, payload_json, updated_ts FROM gw_sync_plans WHERE uid = ? ORDER BY plan_id",
