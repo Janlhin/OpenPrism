@@ -5,7 +5,7 @@ use std::os::windows::process::CommandExt;
 use std::net::{Ipv4Addr, SocketAddrV4, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
@@ -23,6 +23,7 @@ const DEFAULT_RTC_HTTP_URL: &str = "http://127.0.0.1:8788";
 const DEFAULT_GATEWAY_PORT: u16 = 8787;
 const SETTINGS_FILE: &str = "desktop-settings.json";
 const ENDPOINT_FILE: &str = "gateway.endpoint.json";
+static SETTINGS_WRITE_SEQ: AtomicU64 = AtomicU64::new(0);
 const GATEWAY_ONLY_ARG: &str = "--gateway-only";
 
 /// 本地前端页 origin（Tauri 资产协议），网关停止页靠它回到壳自带页面。
@@ -85,7 +86,20 @@ impl DesktopSettings {
       "autostart": false,
       "gatewayOnlyOnAutostart": true,
     });
-    let _ = fs::write(path, serde_json::to_string_pretty(&json).unwrap_or_default());
+    // 唯一临时文件 + 原子替换，避免与网关并发写互相覆盖或产生半文件
+    let nonce = SystemTime::now()
+      .duration_since(SystemTime::UNIX_EPOCH)
+      .map(|d| d.as_nanos())
+      .unwrap_or(0);
+    let seq = SETTINGS_WRITE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let temp = path.with_file_name(format!(
+      ".{SETTINGS_FILE}.{}.{nonce}.{seq}.tmp",
+      std::process::id()
+    ));
+    if fs::write(&temp, serde_json::to_string_pretty(&json).unwrap_or_default()).is_ok() {
+      let _ = fs::rename(&temp, path);
+    }
+    let _ = fs::remove_file(&temp);
   }
 }
 
@@ -234,40 +248,84 @@ fn endpoint_path(data_dir: &Path) -> PathBuf {
   data_dir.join(ENDPOINT_FILE)
 }
 
-fn write_endpoint(data_dir: &Path, port: u16, pid: u32) {
+struct GatewayEndpoint {
+  port: u16,
+  pid: u32,
+  startup_token: String,
+}
+
+/// 一次性启动握手 token（RandomState 由系统熵播种，无需新增依赖）。
+fn startup_token() -> String {
+  use std::collections::hash_map::RandomState;
+  use std::hash::{BuildHasher, Hasher};
+  let random = RandomState::new();
+  let mut token = String::with_capacity(32);
+  for seed in 0..2u8 {
+    let mut hasher = random.build_hasher();
+    hasher.write_u8(seed);
+    token.push_str(&format!("{:016x}", hasher.finish()));
+  }
+  token
+}
+
+fn write_endpoint(data_dir: &Path, port: u16, pid: u32, token: &str) {
   let started_at = SystemTime::now()
     .duration_since(SystemTime::UNIX_EPOCH)
     .unwrap_or_default()
     .as_millis();
-  let json = serde_json::json!({ "port": port, "pid": pid, "startedAt": started_at });
+  let json = serde_json::json!({
+    "port": port,
+    "pid": pid,
+    "startedAt": started_at,
+    "startupToken": token,
+  });
   let _ = fs::create_dir_all(data_dir);
   let _ = fs::write(endpoint_path(data_dir), serde_json::to_string_pretty(&json).unwrap_or_default());
 }
 
-fn read_endpoint_port(data_dir: &Path) -> Option<u16> {
+fn read_endpoint(data_dir: &Path) -> Option<GatewayEndpoint> {
   let raw = fs::read_to_string(endpoint_path(data_dir)).ok()?;
   let value = serde_json::from_str::<serde_json::Value>(&raw).ok()?;
-  value.get("port")?.as_u64()?.try_into().ok()
+  Some(GatewayEndpoint {
+    port: value.get("port")?.as_u64()?.try_into().ok()?,
+    pid: value.get("pid")?.as_u64()?.try_into().ok()?,
+    startup_token: value.get("startupToken")?.as_str()?.to_string(),
+  })
 }
 
-/// 探活 /api/health：仅当网关 HTTP 服务返回 200 才认定可复用。
-fn health_ok(port: u16) -> bool {
+/// 探活 /api/health：必须返回 200 且回显本应用一次性 token、service 与端点 pid，拒绝第三方服务误连。
+fn health_ok(port: u16, pid: u32, token: &str) -> bool {
   let address: std::net::SocketAddr = SocketAddrV4::new(Ipv4Addr::LOCALHOST, port).into();
   let Ok(mut stream) = TcpStream::connect_timeout(&address, Duration::from_millis(600)) else {
     return false;
   };
   let _ = stream.set_read_timeout(Some(Duration::from_millis(600)));
   let _ = stream.set_write_timeout(Some(Duration::from_millis(600)));
-  let request = format!("GET /api/health HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");
+  let request = format!(
+    "GET /api/health HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-OpenPrism-Startup-Token: {token}\r\nConnection: close\r\n\r\n"
+  );
   if stream.write_all(request.as_bytes()).is_err() {
     return false;
   }
-  let mut buf = [0u8; 4096];
-  let Ok(n) = stream.read(&mut buf) else {
+  let mut response = Vec::new();
+  if stream.take(64 * 1024).read_to_end(&mut response).is_err() {
+    return false;
+  }
+  let text = String::from_utf8_lossy(&response);
+  let status_line = text.lines().next().unwrap_or("");
+  if !(status_line.starts_with("HTTP/1.1 200") || status_line.starts_with("HTTP/1.0 200")) {
+    return false;
+  }
+  let Some((_, body)) = text.split_once("\r\n\r\n") else {
     return false;
   };
-  let head = String::from_utf8_lossy(&buf[..n]);
-  head.starts_with("HTTP/1.1 200") || head.starts_with("HTTP/1.0 200")
+  let Ok(value) = serde_json::from_str::<serde_json::Value>(body.trim()) else {
+    return false;
+  };
+  value.get("ok").and_then(serde_json::Value::as_bool) == Some(true)
+    && value.get("service").and_then(serde_json::Value::as_str) == Some("op-gateway")
+    && value.get("pid").and_then(serde_json::Value::as_u64) == Some(u64::from(pid))
+    && value.get("startupToken").and_then(serde_json::Value::as_str) == Some(token)
 }
 
 fn fixed_port() -> u16 {
@@ -450,9 +508,12 @@ fn choose_port() -> Option<u16> {
   Some(port)
 }
 
-fn wait_until_health(port: u16, deadline: Instant) -> bool {
+fn wait_until_health(port: u16, pid: u32, token: &str, child: &mut Child, deadline: Instant) -> bool {
   while Instant::now() < deadline {
-    if health_ok(port) {
+    if matches!(child.try_wait(), Ok(Some(_))) {
+      return false;
+    }
+    if health_ok(port, pid, token) {
       return true;
     }
     thread::sleep(Duration::from_millis(250));
@@ -483,6 +544,7 @@ fn spawn_local_server(
   root: &Path,
   data_dir: &Path,
   port: u16,
+  token: &str,
   log: &Option<File>,
 ) -> Result<Child, String> {
   if !root.join("gateway/__main__.py").is_file() {
@@ -502,6 +564,7 @@ fn spawn_local_server(
       .arg("gateway")
       .current_dir(root)
       .env("OP_PORT", port.to_string())
+      .env("OP_STARTUP_TOKEN", token)
       .env("OP_DATA", data_dir)
       .env("OP_STATIC_DIR", root.join("web/dist"))
       .env("RTC_HTTP_URL", &rtc_url)
@@ -538,12 +601,13 @@ fn start_gateway_process(
   root: &Path,
   data_dir: &Path,
   port: u16,
+  token: &str,
   log: &Option<File>,
 ) -> Result<Child, String> {
-  let mut child = spawn_local_server(root, data_dir, port, log)?;
+  let mut child = spawn_local_server(root, data_dir, port, token, log)?;
   log_line(log, &format!("[shell] server port: {port}"));
 
-  if !wait_until_health(port, Instant::now() + STARTUP_TIMEOUT) {
+  if !wait_until_health(port, child.id(), token, &mut child, Instant::now() + STARTUP_TIMEOUT) {
     let _ = child.kill();
     let _ = child.wait();
     return Err("server-timeout".to_string());
@@ -558,7 +622,8 @@ fn start_local_server(
   log: &Option<File>,
 ) -> Result<(Url, Child), String> {
   let port = choose_port().ok_or_else(|| "no-port".to_string())?;
-  let child = start_gateway_process(root, data_dir, port, log)?;
+  let token = startup_token();
+  let child = start_gateway_process(root, data_dir, port, &token, log)?;
   let url = match Url::parse(&format!("http://127.0.0.1:{port}/")) {
     Ok(url) => url,
     Err(_) => {
@@ -568,6 +633,7 @@ fn start_local_server(
       return Err("bad-local-url".to_string());
     }
   };
+  write_endpoint(data_dir, port, child.id(), &token);
   Ok((url, child))
 }
 
@@ -610,21 +676,23 @@ fn prepare() -> Startup {
         };
       }
       DesktopSettings::ensure_file(&data_dir.join(SETTINGS_FILE));
-      // #279：开机只启动网关留下的进程直接复用；不 spawn、退出时也不停它
-      if let Some(port) = read_endpoint_port(&data_dir).filter(|port| health_ok(*port)) {
-        log_line(&log, &format!("[shell] reusing existing gateway on port {port}"));
-        if let Ok(url) = Url::parse(&format!("http://127.0.0.1:{port}/")) {
-          return Startup {
-            url: WebviewUrl::External(url),
-            guard: None,
-          };
+      // #279：开机只启动网关留下的进程经握手校验后复用；不 spawn、退出时也不停它
+      if let Some(endpoint) = read_endpoint(&data_dir) {
+        if !health_ok(endpoint.port, endpoint.pid, &endpoint.startup_token) {
+          log_line(&log, "[shell] endpoint health handshake failed; spawning own gateway");
+        } else {
+          let port = endpoint.port;
+          log_line(&log, &format!("[shell] reusing existing gateway on port {port}"));
+          if let Ok(url) = Url::parse(&format!("http://127.0.0.1:{port}/")) {
+            return Startup {
+              url: WebviewUrl::External(url),
+              guard: None,
+            };
+          }
         }
       }
       match start_local_server(&root, &data_dir, &log) {
         Ok((url, child)) => {
-          if let Some(port) = url.port() {
-            write_endpoint(&data_dir, port, child.id());
-          }
           Startup {
             url: WebviewUrl::External(url),
             guard: Some(ServerGuard {
@@ -656,9 +724,6 @@ fn start_gateway(state: State<'_, Arc<ShellState>>) -> Result<String, String> {
   }
   let root = state.root.clone().ok_or_else(|| "missing-app".to_string())?;
   let (url, child) = start_local_server(&root, &state.base.join("data"), &state.log)?;
-  if let Some(port) = url.port() {
-    write_endpoint(&state.base.join("data"), port, child.id());
-  }
   *state.guard.child.lock().unwrap_or_else(|e| e.into_inner()) = Some(child);
   *state.gateway_url.lock().unwrap_or_else(|e| e.into_inner()) = url.clone();
   log_line(&state.log, &format!("[shell] gateway restarted at {url}"));
@@ -731,14 +796,15 @@ fn run_gateway_only() {
   }
   DesktopSettings::ensure_file(&data_dir.join(SETTINGS_FILE));
   let port = fixed_port();
-  let mut child = match start_gateway_process(&root, &data_dir, port, &log) {
+  let token = startup_token();
+  let mut child = match start_gateway_process(&root, &data_dir, port, &token, &log) {
     Ok(child) => child,
     Err(reason) => {
       log_line(&log, &format!("[shell] gateway-only startup failed: {reason}"));
       return;
     }
   };
-  write_endpoint(&data_dir, port, child.id());
+  write_endpoint(&data_dir, port, child.id(), &token);
   log_line(&log, &format!("[shell] gateway-only ready on port {port}"));
   loop {
     thread::sleep(Duration::from_millis(500));
@@ -748,10 +814,11 @@ fn run_gateway_only() {
         log_line(&log, &format!("[shell] gateway-only child exited: {status}"));
         let _ = child.wait();
         thread::sleep(Duration::from_secs(1));
-        match start_gateway_process(&root, &data_dir, port, &log) {
+        let next_token = startup_token();
+        match start_gateway_process(&root, &data_dir, port, &next_token, &log) {
           Ok(next) => {
             child = next;
-            write_endpoint(&data_dir, port, child.id());
+            write_endpoint(&data_dir, port, child.id(), &next_token);
             log_line(&log, "[shell] gateway-only child respawned");
           }
           Err(reason) => log_line(&log, &format!("[shell] gateway-only respawn failed: {reason}")),
@@ -916,14 +983,52 @@ mod tests {
   fn endpoint_file_roundtrip() {
     let dir = std::env::temp_dir().join(format!("openprism-endpoint-test-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
-    assert_eq!(read_endpoint_port(&dir), None);
-    write_endpoint(&dir, 8787, 4242);
-    assert_eq!(read_endpoint_port(&dir), Some(8787));
+    assert!(read_endpoint(&dir).is_none());
+    write_endpoint(&dir, 8787, 4242, "tok123");
+    let endpoint = read_endpoint(&dir).unwrap();
+    assert_eq!(endpoint.port, 8787);
+    assert_eq!(endpoint.pid, 4242);
+    assert_eq!(endpoint.startup_token, "tok123");
     let raw = fs::read_to_string(endpoint_path(&dir)).unwrap();
     let value = serde_json::from_str::<serde_json::Value>(&raw).unwrap();
     assert_eq!(value["port"], 8787);
     assert_eq!(value["pid"], 4242);
+    assert_eq!(value["startupToken"], "tok123");
     assert!(value["startedAt"].as_u64().unwrap() > 0);
     fs::remove_dir_all(&dir).unwrap();
+  }
+
+  fn fake_health_server(response: String) -> (u16, thread::JoinHandle<()>) {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind");
+    let port = listener.local_addr().expect("addr").port();
+    let handle = thread::spawn(move || {
+      if let Ok((mut stream, _)) = listener.accept() {
+        let mut buf = [0u8; 1024];
+        let _ = stream.read(&mut buf);
+        let _ = stream.write_all(response.as_bytes());
+      }
+    });
+    (port, handle)
+  }
+
+  #[test]
+  fn health_ok_accepts_only_own_gateway() {
+    let token = "abc123";
+    let pid = std::process::id();
+    let body = format!(
+      "{{\"ok\": true, \"service\": \"op-gateway\", \"pid\": {pid}, \"startupToken\": \"{token}\"}}"
+    );
+    let ok = format!(
+      "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+      body.len()
+    );
+    let (port, handle) = fake_health_server(ok);
+    assert!(health_ok(port, pid, token));
+    handle.join().unwrap();
+
+    let foreign = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}".to_string();
+    let (port, handle) = fake_health_server(foreign);
+    assert!(!health_ok(port, pid, token));
+    handle.join().unwrap();
   }
 }

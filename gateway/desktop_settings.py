@@ -4,11 +4,15 @@ from __future__ import annotations
 
 import json
 import os
+import tempfile
+import threading
+import uuid
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Mapping
 
 SETTINGS_FILE = "desktop-settings.json"
+_PATCH_LOCK = threading.Lock()
 
 
 @dataclass(frozen=True)
@@ -52,9 +56,28 @@ def load(data_dir: Path) -> DesktopSettings:
 def save(data_dir: Path, settings: DesktopSettings) -> None:
     data_dir.mkdir(parents=True, exist_ok=True)
     path = settings_path(data_dir)
-    temp = path.with_name(f".{SETTINGS_FILE}.tmp")
-    temp.write_text(json.dumps(settings.as_dict(), ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    os.replace(temp, path)
+    # 唯一临时文件避免并发写互相覆盖或留下半文件
+    with tempfile.NamedTemporaryFile(
+        mode="w",
+        encoding="utf-8",
+        dir=data_dir,
+        prefix=f".{SETTINGS_FILE}.",
+        suffix=f".{uuid.uuid4().hex}.tmp",
+        delete=False,
+    ) as handle:
+        temp = Path(handle.name)
+        try:
+            handle.write(json.dumps(settings.as_dict(), ensure_ascii=False, indent=2) + "\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        except BaseException:
+            temp.unlink(missing_ok=True)
+            raise
+    try:
+        os.replace(temp, path)
+    except BaseException:
+        temp.unlink(missing_ok=True)
+        raise
 
 
 def patch(data_dir: Path, body: Mapping[str, Any]) -> DesktopSettings:
@@ -63,9 +86,11 @@ def patch(data_dir: Path, body: Mapping[str, Any]) -> DesktopSettings:
     for key, value in body.items():
         if key not in fields or not isinstance(value, bool):
             raise ValueError(f"invalid desktop setting: {key}")
-    current = load(data_dir)
-    updated = DesktopSettings.from_mapping({**current.as_dict(), **body})
-    save(data_dir, updated)
+    # 串行化读改写，避免并发 PUT 丢失彼此的字段更新
+    with _PATCH_LOCK:
+        current = load(data_dir)
+        updated = DesktopSettings.from_mapping({**current.as_dict(), **body})
+        save(data_dir, updated)
     return updated
 
 

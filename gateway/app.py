@@ -110,10 +110,13 @@ class GatewayApp:
         result: dict[str, Any] = {
             "ok": True,
             "service": "op-gateway",
+            "pid": os.getpid(),
             "contractVersion": self.config.contract_version,
             "dataDir": str(self.config.data_dir),
             "rtc": {"url": self.config.rtc_http_url, "reachable": False},
         }
+        if self.config.startup_token:
+            result["startupToken"] = self.config.startup_token
         if query.get("checkRtc", [""])[0] in ("1", "true", "yes"):
             try:
                 resp = self.rtc.call(self.config.rtc_root, RtcCommand.STATUS, {}, idempotency_key=None)
@@ -473,7 +476,9 @@ class GatewayHandler(BaseHTTPRequestHandler):
         if uid is None or app.db.get_user_by_uid(uid) is None:
             raise auth.AuthError("unauthorized", 401, "UNAUTHORIZED")
 
-        # ── 桌面壳设置与网关停止（登录态；desktop 标志由 OP_DESKTOP_SHELL=1 决定） ──
+        # ── 桌面壳设置与网关停止：非桌面壳（含远程浏览器）一律拒绝，防止关闭本机网关或改设置 ──
+        if path in ("/api/desktop/settings", "/api/desktop/gateway/stop") and not desktop_settings.is_desktop_shell():
+            raise ApiError(403, "仅桌面壳可访问", "DESKTOP_ONLY")
         if path == "/api/desktop/settings":
             if method == "GET":
                 return {
