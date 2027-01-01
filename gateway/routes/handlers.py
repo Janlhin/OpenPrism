@@ -240,11 +240,12 @@ def post_void(ctx: Context) -> tuple[int, dict[str, Any]]:
 
 
 # ── panels ──────────────────────────────────────────────────
-def _panel_categories(ctx: Context) -> tuple[list[dict[str, Any]], list[str]]:
+def _panel_categories(ctx: Context) -> tuple[list[dict[str, Any]], list[str], list[dict[str, Any]]]:
     merges: dict[str, str] = ctx.store.get_setting(ctx.uid, "panel.merges", {})
     archived: list[str] = ctx.store.get_setting(ctx.uid, "panels.archived", [])
+    events = ctx.store.list_events(ctx.uid)
     buckets: dict[str, dict[str, Any]] = {}
-    for entry in ctx.store.list_events(ctx.uid):
+    for entry in events:
         if entry["voided"]:
             continue
         category = str(entry["payload"].get("category") or "")
@@ -265,11 +266,11 @@ def _panel_categories(ctx: Context) -> tuple[list[dict[str, Any]], list[str]]:
         values = bucket.pop("values")
         bucket["avg"] = (bucket["total"] / len(values)) if values else None
         result.append(bucket)
-    return result, archived
+    return result, archived, events
 
 
 def get_panels(ctx: Context) -> tuple[int, dict[str, Any]]:
-    categories, archived = _panel_categories(ctx)
+    categories, archived, _ = _panel_categories(ctx)
     return 200, {"categories": categories, "archived": archived}
 
 
@@ -279,10 +280,10 @@ def get_panels_overview(ctx: Context) -> tuple[int, dict[str, Any]]:
         raise RouteError(400, "period 需为 today | week | month | year", "INVALID_ARGUMENT")
     _query_int(ctx, "tz", 0, lo=-840, hi=840)
     anchor = _rtc_anchor_safe(ctx, RtcCommand.NOW) or {}
-    categories, archived = _panel_categories(ctx)
+    categories, archived, events = _panel_categories(ctx)
     flows = [
         {"seq": e["seq"], "ts": e["ts"], **e["payload"]}
-        for e in ctx.store.list_events(ctx.uid)
+        for e in events
         if not e["voided"]
     ]
     return 200, {
@@ -335,8 +336,8 @@ def get_panels_progress(ctx: Context) -> tuple[int, dict[str, Any]]:
     anchor = _rtc_anchor(ctx)
     plans = ctx.deps.db.list_plans(ctx.uid)
     done = sum(1 for p in plans if p["done"])
-    categories, _ = _panel_categories(ctx)
-    voided = sum(1 for e in ctx.store.list_events(ctx.uid) if e["voided"])
+    categories, _, events = _panel_categories(ctx)
+    voided = sum(1 for e in events if e["voided"])
     top = max(categories, key=lambda c: c["count"]) if categories else None
     completion = {"done": done, "total": len(plans), "rate": (done / len(plans)) if plans else 0.0}
     return 200, {
@@ -843,7 +844,7 @@ def get_export_data(ctx: Context) -> tuple[int, dict[str, Any]]:
         rtc_view = ctx.require_rtc().overview(ctx.uid).raw
     except RtcContractError as exc:
         raise RouteError(502, render_error(exc.code, locale=ctx.deps.locale), exc.code) from exc
-    categories, archived = _panel_categories(ctx)
+    categories, archived, _ = _panel_categories(ctx)
     return 200, {
         "contractVersion": ctx.deps.rtc.contract_version if ctx.deps.rtc else "1.0",
         "uid": ctx.uid,

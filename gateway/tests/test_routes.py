@@ -437,5 +437,42 @@ class MigrationTest(unittest.TestCase):
         self.assertEqual(list(self.data.rglob("rtc.db")), [])
 
 
+class DedupeQueriesTest(RoutesBaseTest):
+    def test_panels_and_journal_edition_query_once(self) -> None:
+        # #368：同请求内复用已查询结果，不重复 list_events / list_plans
+        from unittest import mock
+        from gateway.routes.store import RouteStore
+
+        RouteStore(self.db)
+        self.db.append_ledger(UID1, "event", {"category": "餐饮", "value": 10})
+        orig_events = RouteStore.list_events
+        calls: list[str] = []
+
+        def counted_events(self: RouteStore, uid: str, **kwargs: Any) -> Any:
+            calls.append("events")
+            return orig_events(self, uid, **kwargs)
+
+        with mock.patch.object(RouteStore, "list_events", counted_events):
+            status, _ = self.call("GET", "/api/panels/overview")
+            self.assertEqual(status, 200)
+            self.assertEqual(calls, ["events"])
+            calls.clear()
+            status, _ = self.call("GET", "/api/panels/progress")
+            self.assertEqual(status, 200)
+            self.assertEqual(calls, ["events"])
+
+        orig_plans = GatewayDB.list_plans
+        plan_calls: list[str] = []
+
+        def counted_plans(self: GatewayDB, uid: str) -> Any:
+            plan_calls.append("plans")
+            return orig_plans(self, uid)
+
+        with mock.patch.object(GatewayDB, "list_plans", counted_plans):
+            status, _ = self.call("GET", "/api/journal/edition", query={"kind": ["week"], "key": ["2026-W01"]})
+            self.assertEqual(status, 200)
+            self.assertEqual(plan_calls, ["plans"])
+
+
 if __name__ == "__main__":
     unittest.main()
