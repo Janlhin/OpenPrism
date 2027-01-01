@@ -240,11 +240,27 @@ def post_void(ctx: Context) -> tuple[int, dict[str, Any]]:
 
 
 # ── panels ──────────────────────────────────────────────────
-def _panel_categories(ctx: Context) -> tuple[list[dict[str, Any]], list[str]]:
+def _period_start_ms(period: str, today: str, tz: int) -> int:
+    """按 RTC 权威 today 与用户时区计算周期起点（毫秒），与前端 periodStart 同口径。"""
+    if not today:
+        return 0  # RTC 不可达时不过滤，保留降级语义
+    day = datetime.strptime(today, "%Y-%m-%d")
+    if period == "week":
+        day -= timedelta(days=day.weekday())
+    elif period == "month":
+        day = day.replace(day=1)
+    elif period == "year":
+        day = day.replace(month=1, day=1)
+    local = datetime(day.year, day.month, day.day, tzinfo=timezone(timedelta(minutes=tz)))
+    return int(local.timestamp() * 1000)
+
+
+def _panel_categories(ctx: Context) -> tuple[list[dict[str, Any]], list[str], list[dict[str, Any]]]:
     merges: dict[str, str] = ctx.store.get_setting(ctx.uid, "panel.merges", {})
     archived: list[str] = ctx.store.get_setting(ctx.uid, "panels.archived", [])
+    events = ctx.store.list_events(ctx.uid)
     buckets: dict[str, dict[str, Any]] = {}
-    for entry in ctx.store.list_events(ctx.uid):
+    for entry in events:
         if entry["voided"]:
             continue
         category = str(entry["payload"].get("category") or "")
@@ -265,11 +281,11 @@ def _panel_categories(ctx: Context) -> tuple[list[dict[str, Any]], list[str]]:
         values = bucket.pop("values")
         bucket["avg"] = (bucket["total"] / len(values)) if values else None
         result.append(bucket)
-    return result, archived
+    return result, archived, events
 
 
 def get_panels(ctx: Context) -> tuple[int, dict[str, Any]]:
-    categories, archived = _panel_categories(ctx)
+    categories, archived, _ = _panel_categories(ctx)
     return 200, {"categories": categories, "archived": archived}
 
 
@@ -277,18 +293,20 @@ def get_panels_overview(ctx: Context) -> tuple[int, dict[str, Any]]:
     period = ctx.q("period", "today")
     if period not in PERIODS:
         raise RouteError(400, "period 需为 today | week | month | year", "INVALID_ARGUMENT")
-    _query_int(ctx, "tz", 0, lo=-840, hi=840)
+    tz = _query_int(ctx, "tz", 0, lo=-840, hi=840)
     anchor = _rtc_anchor_safe(ctx, RtcCommand.NOW) or {}
-    categories, archived = _panel_categories(ctx)
+    today = _rtc_date(anchor)
+    categories, archived, events = _panel_categories(ctx)
+    start = _period_start_ms(period, today, tz)
     flows = [
         {"seq": e["seq"], "ts": e["ts"], **e["payload"]}
-        for e in ctx.store.list_events(ctx.uid)
-        if not e["voided"]
+        for e in events
+        if not e["voided"] and e["ts"] >= start
     ]
     return 200, {
         "period": period,
         # S4/S5 客户端零换算：盘面页的 today 也由服务端（RTC 权威）给出，前端不再本地取日期
-        "today": _rtc_date(anchor),
+        "today": today,
         "count": len(flows),
         "activeCategories": len(categories),
         "archived": archived,
@@ -306,14 +324,16 @@ def get_panels_category(ctx: Context) -> tuple[int, dict[str, Any]]:
     period = ctx.q("period", "today")
     if period not in PERIODS:
         raise RouteError(400, "period 需为 today | week | month | year", "INVALID_ARGUMENT")
-    _query_int(ctx, "tz", 0, lo=-840, hi=840)
+    tz = _query_int(ctx, "tz", 0, lo=-840, hi=840)
     anchor = _rtc_anchor(ctx, RtcCommand.HISTORY, {"range": period})
     merges: dict[str, str] = ctx.store.get_setting(ctx.uid, "panel.merges", {})
     canonical = merges.get(category, category)
+    start = _period_start_ms(period, _rtc_date(anchor), tz)
     flows = [
         {"seq": e["seq"], "ts": e["ts"], **e["payload"]}
         for e in ctx.store.list_events(ctx.uid)
-        if not e["voided"] and merges.get(str(e["payload"].get("category") or ""), e["payload"].get("category")) == canonical
+        if not e["voided"] and e["ts"] >= start
+        and merges.get(str(e["payload"].get("category") or ""), e["payload"].get("category")) == canonical
     ]
     values = [f["value"] for f in flows if isinstance(f.get("value"), (int, float)) and not isinstance(f.get("value"), bool)]
     return 200, {
@@ -335,8 +355,8 @@ def get_panels_progress(ctx: Context) -> tuple[int, dict[str, Any]]:
     anchor = _rtc_anchor(ctx)
     plans = ctx.deps.db.list_plans(ctx.uid)
     done = sum(1 for p in plans if p["done"])
-    categories, _ = _panel_categories(ctx)
-    voided = sum(1 for e in ctx.store.list_events(ctx.uid) if e["voided"])
+    categories, _, events = _panel_categories(ctx)
+    voided = sum(1 for e in events if e["voided"])
     top = max(categories, key=lambda c: c["count"]) if categories else None
     completion = {"done": done, "total": len(plans), "rate": (done / len(plans)) if plans else 0.0}
     return 200, {
@@ -843,7 +863,7 @@ def get_export_data(ctx: Context) -> tuple[int, dict[str, Any]]:
         rtc_view = ctx.require_rtc().overview(ctx.uid).raw
     except RtcContractError as exc:
         raise RouteError(502, render_error(exc.code, locale=ctx.deps.locale), exc.code) from exc
-    categories, archived = _panel_categories(ctx)
+    categories, archived, _ = _panel_categories(ctx)
     return 200, {
         "contractVersion": ctx.deps.rtc.contract_version if ctx.deps.rtc else "1.0",
         "uid": ctx.uid,

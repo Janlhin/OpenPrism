@@ -7,6 +7,7 @@ import json
 import sqlite3
 import tempfile
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -435,6 +436,32 @@ class MigrationTest(unittest.TestCase):
         with self.db.transaction() as conn:
             self.assertEqual(conn.execute("SELECT COUNT(*) FROM plans").fetchone()[0], 2)
         self.assertEqual(list(self.data.rglob("rtc.db")), [])
+
+
+class PanelsPeriodFilterTest(RoutesBaseTest):
+    def test_overview_filters_by_period_and_scans_events_once(self) -> None:
+        # #375：按 RTC 权威 today 过滤 period 内流水，整次请求只读一遍事件
+        from unittest import mock
+        from gateway.routes.store import RouteStore
+
+        RouteStore(self.db)
+        ts_today = int(datetime(2026, 12, 31, 10, 0, tzinfo=timezone.utc).timestamp() * 1000)
+        ts_old = int(datetime(2026, 11, 1, 10, 0, tzinfo=timezone.utc).timestamp() * 1000)
+        self.db.append_ledger(UID1, "event", {"category": "餐饮", "value": 10}, ts=ts_today)
+        self.db.append_ledger(UID1, "event", {"category": "交通", "value": 5}, ts=ts_old)
+        orig = RouteStore.list_events
+        calls: list[str] = []
+
+        def counted(self: RouteStore, uid: str, **kwargs: Any) -> Any:
+            calls.append("events")
+            return orig(self, uid, **kwargs)
+
+        with mock.patch.object(RouteStore, "list_events", counted):
+            status, body = self.call("GET", "/api/panels/overview", query={"period": ["today"], "tz": ["0"]})
+        self.assertEqual(status, 200)
+        self.assertEqual([f["category"] for f in body["flows"]], ["餐饮"])
+        self.assertEqual(body["count"], 1)
+        self.assertEqual(len(calls), 1)
 
 
 if __name__ == "__main__":
