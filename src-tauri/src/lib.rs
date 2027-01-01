@@ -227,11 +227,38 @@ fn start_local_server(log: &Option<File>) -> Result<(Url, Child), String> {
   Ok((url, child))
 }
 
-fn prepare() -> Startup {
+fn open_log() -> Option<File> {
   let base = app_data_root();
-  let log = fs::create_dir_all(&base)
+  fs::create_dir_all(&base)
     .ok()
-    .and_then(|_| OpenOptions::new().create(true).append(true).open(base.join("desktop-server.log")).ok());
+    .and_then(|_| OpenOptions::new().create(true).append(true).open(base.join("desktop-server.log")).ok())
+}
+
+/// 错误页「重试」入口：重新拉起本地网关并把子进程交给已托管的 ServerGuard。
+#[tauri::command]
+async fn retry_startup(app: tauri::AppHandle) -> Result<String, String> {
+  tauri::async_runtime::spawn_blocking(move || {
+    let guard = app.state::<ServerGuard>();
+    let log = open_log();
+    log_line(&log, "[shell] retry startup requested");
+    guard.stop();
+    match start_local_server(&log) {
+      Ok((url, child)) => {
+        *guard.child.lock().map_err(|_| "guard-locked".to_string())? = Some(child);
+        Ok(url.to_string())
+      }
+      Err(reason) => {
+        log_line(&log, &format!("[shell] retry failed: {reason}"));
+        Err(reason)
+      }
+    }
+  })
+  .await
+  .map_err(|_| "retry-task-failed".to_string())?
+}
+
+fn prepare() -> Startup {
+  let log = open_log();
   log_line(&log, "[shell] desktop shell starting");
 
   if let Ok(remote) = std::env::var("OPENPRISM_REMOTE_URL") {
@@ -271,10 +298,12 @@ fn error_url(reason: &str) -> WebviewUrl {
 pub fn run() {
   let startup = prepare();
 
-  let mut builder = tauri::Builder::default().runtime(tauri_runtime_wry::Wry::default());
-  if let Some(guard) = startup.guard {
-    builder = builder.manage(guard);
-  }
+  let builder = tauri::Builder::default()
+    .runtime(tauri_runtime_wry::Wry::default())
+    .manage(startup.guard.unwrap_or(ServerGuard {
+      child: Mutex::new(None),
+    }))
+    .invoke_handler(tauri::generate_handler![retry_startup]);
 
   let mut context = tauri::generate_context!();
   if let Some(window) = context.config_mut().app.windows.first_mut() {
