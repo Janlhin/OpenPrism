@@ -161,12 +161,27 @@ export interface LiveEventLoose {
   ok?: boolean;
 }
 
+let unauthorizedHandler: (() => void) | null = null;
+
+/** 注册/注销 401 会话失效回调（App 挂载时订阅，过期或被撤销后回到登录态） */
+export function setUnauthorizedHandler(handler: (() => void) | null): void {
+  unauthorizedHandler = handler;
+}
+
+/** 非登录/注册凭据错误外的 API 返回 401 时广播会话失效 */
+export function notifyUnauthorized(res: Response, path: string): void {
+  if (res.status === 401 && !path.startsWith("/api/auth/login") && !path.startsWith("/api/auth/register")) {
+    unauthorizedHandler?.();
+  }
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(path, {
     ...init,
     headers: { "Content-Type": "application/json", ...(init?.headers ?? {}) },
   });
   if (!res.ok) {
+    notifyUnauthorized(res, path);
     let error = `HTTP ${res.status}`;
     let code: string | undefined;
     try {
@@ -622,6 +637,7 @@ export const api2 = {
     form.append("file", file, file.name);
     const res = await fetch("/api/skills/install-zip", { method: "POST", body: form });
     if (!res.ok) {
+      notifyUnauthorized(res, "/api/skills/install-zip");
       let error = `HTTP ${res.status}`;
       try {
         error = ((await res.json()) as { error?: string }).error ?? error;

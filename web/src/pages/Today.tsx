@@ -5,6 +5,7 @@ import {
   api3,
   apiExperiments,
   apiW,
+  notifyUnauthorized,
   type ChecklistPayloadLoose,
   type CockpitExtrasLoose,
   type CockpitHabitStripLoose,
@@ -81,6 +82,7 @@ async function gwFetch<T>(path: string, init?: RequestInit): Promise<T> {
     headers: { "Content-Type": "application/json", ...(init?.headers ?? {}) },
   });
   if (!res.ok) {
+    notifyUnauthorized(res, path);
     let message = `请求失败（HTTP ${res.status}）`;
     try {
       const body = (await res.json()) as { error?: string; code?: string };
