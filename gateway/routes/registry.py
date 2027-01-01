@@ -21,6 +21,7 @@ from urllib.parse import unquote
 
 from ..db import GatewayDB
 from ..rtc_client import RtcContractError
+from . import calendar as CAL
 from . import growth as G
 from . import handlers as H
 from . import mcps as MCP
@@ -111,6 +112,8 @@ ROUTES: tuple[Route, ...] = (
     _route("GET", r"/api/export/data\.json", H.get_export_data, "export.dataJson"),
     _route("GET", r"/api/export/data\.md", H.get_export_data_md, "export.dataMd"),
     _route("GET", r"/api/memory/export", H.get_memory_export, "memory.export"),
+    _route("GET", r"/api/export/calendar\.jsc", CAL.get_calendar_jsc, "export.calendarJsc"),
+    _route("GET", r"/api/export/calendar\.ics", CAL.get_calendar_ics, "export.calendarIcs"),
 
     # tz 时区事实与确认（S6/S7/S8，Rules_Todo_Cron#184）
     _route("GET", r"/api/tzinfo", H.get_tzinfo, "tz.info"),
