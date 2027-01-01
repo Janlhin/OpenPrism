@@ -14,7 +14,7 @@ python scripts/perf-baseline.py
 
 ```bash
 python scripts/perf-baseline.py --events 10000 --iterations 5 \
-  --startup-max-ms 5000 --route-max-ms 250 --peak-rss-max-mb 80
+  --startup-max-ms 5000 --peak-rss-max-mb 80
 ```
 
 `--route-max-ms` 会覆盖下表所有路由阈值；不传则按各路由单独阈值判定。`--events`、`--iterations` 改变样本规模时应同步放宽阈值。
