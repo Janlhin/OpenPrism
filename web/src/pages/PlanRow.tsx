@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api, type PlanStatusLoose, type PlanViewV2, type TodayView } from "../api";
 import { daysUntil } from "../days";
 import { CheckSolidIcon } from "../icons";
@@ -217,6 +217,26 @@ function projTimeLabel(plan: PlanViewV2, viewDate: string): { text: string; tone
   return { text: "", tone: "" };
 }
 
+/** 时间面板六项草稿统一由 plan 派生：打开面板或收到新 plan 时按此重置，不再停留在挂载快照 */
+const timeDraftOf = (plan: PlanViewV2) => ({
+  schedDate: plan.scheduledDate ?? "",
+  schedTime: plan.scheduledTime ?? "",
+  waitDate: plan.waitDate ?? "",
+  waitTime: plan.waitTime ?? "",
+  dueDate: plan.dueDate ?? plan.due ?? "",
+  dueTime: plan.dueTime ?? "",
+});
+
+type TimeDraft = ReturnType<typeof timeDraftOf>;
+
+const sameTimeDraft = (a: TimeDraft, b: TimeDraft) =>
+  a.schedDate === b.schedDate &&
+  a.schedTime === b.schedTime &&
+  a.waitDate === b.waitDate &&
+  a.waitTime === b.waitTime &&
+  a.dueDate === b.dueDate &&
+  a.dueTime === b.dueTime;
+
 function ProjectionPlanRow({
   plan,
   viewDate,
@@ -228,12 +248,35 @@ function ProjectionPlanRow({
 }) {
   const [busy, setBusy] = useState(false);
   const [timeEditing, setTimeEditing] = useState(false);
-  const [schedDate, setSchedDate] = useState(plan.scheduledDate ?? "");
-  const [schedTime, setSchedTime] = useState(plan.scheduledTime ?? "");
-  const [waitDate, setWaitDate] = useState(plan.waitDate ?? "");
-  const [waitTime, setWaitTime] = useState(plan.waitTime ?? "");
-  const [dueDateDraft, setDueDateDraft] = useState(plan.dueDate ?? plan.due ?? "");
-  const [dueTime, setDueTime] = useState(plan.dueTime ?? "");
+  const [draft, setDraft] = useState<TimeDraft>(() => timeDraftOf(plan));
+  const baseline = useRef<TimeDraft>(timeDraftOf(plan));
+  const [staleTimes, setStaleTimes] = useState(false);
+
+  // plan 时间字段变化：未开面板直接对齐最新值；编辑中只标记外部变更，不擅改用户正在填的草稿
+  useEffect(() => {
+    const latest = timeDraftOf(plan);
+    if (!timeEditing) {
+      baseline.current = latest;
+      setDraft(latest);
+      setStaleTimes(false);
+    } else if (!sameTimeDraft(latest, baseline.current)) {
+      setStaleTimes(true);
+    }
+  }, [plan, timeEditing]);
+
+  const setDraftField = (key: keyof TimeDraft, value: string) => setDraft((d) => ({ ...d, [key]: value }));
+
+  const resetDraft = () => {
+    const latest = timeDraftOf(plan);
+    baseline.current = latest;
+    setDraft(latest);
+    setStaleTimes(false);
+  };
+
+  const resetDraftAndOpen = () => {
+    resetDraft();
+    setTimeEditing(true);
+  };
 
   const terminal = plan.status === "done" || plan.dropped === true;
   const time = projTimeLabel(plan, viewDate);
@@ -273,13 +316,22 @@ function ProjectionPlanRow({
 
   const saveTimes = async () => {
     if (busy) return;
+    if (staleTimes) {
+      window.alert("计划时间已被其他端更新，请先刷新草稿再保存");
+      return;
+    }
     setBusy(true);
     try {
       // 网关 /api/plans/:id/times 仅接受白名单字段：计划日→start、截止日→end；
-      // 网关把时间字段原样交缝 B，前端不换算日期。
+      // 网关把时间字段原样交缝 B，前端不换算日期。只提交相对基准变动的那一组，不整组覆写另一端的时间。
       const patch: Record<string, string> = {};
-      if (schedDate !== "") patch.start = schedTime !== "" ? `${schedDate}T${schedTime}` : schedDate;
-      if (dueDateDraft !== "") patch.end = dueTime !== "" ? `${dueDateDraft}T${dueTime}` : dueDateDraft;
+      const startChanged =
+        draft.schedDate !== baseline.current.schedDate || draft.schedTime !== baseline.current.schedTime;
+      const endChanged = draft.dueDate !== baseline.current.dueDate || draft.dueTime !== baseline.current.dueTime;
+      if (startChanged && draft.schedDate !== "")
+        patch.start = draft.schedTime !== "" ? `${draft.schedDate}T${draft.schedTime}` : draft.schedDate;
+      if (endChanged && draft.dueDate !== "")
+        patch.end = draft.dueTime !== "" ? `${draft.dueDate}T${draft.dueTime}` : draft.dueDate;
       if (Object.keys(patch).length === 0) {
         window.alert("至少填写计划日或截止日");
         return;
@@ -338,16 +390,34 @@ function ProjectionPlanRow({
           <button
             className={`${action} text-ink3 hover:bg-surface2 hover:text-ink`}
             disabled={busy}
-            onClick={() => setTimeEditing((v) => !v)}
+            onClick={timeEditing ? () => setTimeEditing(false) : resetDraftAndOpen}
           >
             时间
           </button>
         </div>
         {timeEditing && (
           <div className="mt-2 flex flex-wrap items-center gap-2">
-            <TimePair label="计划" date={schedDate} time={schedTime} onDate={setSchedDate} onTime={setSchedTime} />
-            <TimePair label="等待" date={waitDate} time={waitTime} onDate={setWaitDate} onTime={setWaitTime} />
-            <TimePair label="截止" date={dueDateDraft} time={dueTime} onDate={setDueDateDraft} onTime={setDueTime} />
+            <TimePair
+              label="计划"
+              date={draft.schedDate}
+              time={draft.schedTime}
+              onDate={(v) => setDraftField("schedDate", v)}
+              onTime={(v) => setDraftField("schedTime", v)}
+            />
+            <TimePair
+              label="等待"
+              date={draft.waitDate}
+              time={draft.waitTime}
+              onDate={(v) => setDraftField("waitDate", v)}
+              onTime={(v) => setDraftField("waitTime", v)}
+            />
+            <TimePair
+              label="截止"
+              date={draft.dueDate}
+              time={draft.dueTime}
+              onDate={(v) => setDraftField("dueDate", v)}
+              onTime={(v) => setDraftField("dueTime", v)}
+            />
             <button
               className="rounded bg-accent2 px-2.5 py-1.5 text-xs font-semibold text-white transition hover:opacity-90 disabled:opacity-50"
               disabled={busy}
@@ -358,6 +428,15 @@ function ProjectionPlanRow({
             <button className="text-xs text-ink3 transition hover:text-ink" onClick={() => setTimeEditing(false)}>
               取消
             </button>
+            {staleTimes && (
+              <p className="w-full text-[11px] text-warm">
+                计划时间已被其他端更新，当前草稿已过时；请
+                <button className="underline" onClick={resetDraft}>
+                  刷新为最新值
+                </button>
+                后再保存。
+              </p>
+            )}
             <p className="w-full text-[11px] text-ink3">网关仅同步计划日与截止日；等待日暂不落库。</p>
           </div>
         )}
