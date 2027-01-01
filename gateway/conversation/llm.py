@@ -43,12 +43,14 @@ class LLMError(Exception):
         *,
         status: int | None = None,
         payload: Mapping[str, Any] | None = None,
+        retry_after: float | None = None,
     ) -> None:
         normalized = code if code in ERROR_CODES else "SERVER"
         super().__init__(message or f"LLM {normalized}" + (f" (HTTP {status})" if status else ""))
         self.code = normalized
         self.status = status
         self.payload = dict(payload or {})
+        self.retry_after = retry_after
 
 
 @dataclass(frozen=True)
@@ -81,17 +83,30 @@ class LLMEvent:
     finish_reason: str | None = None
 
 
+def _parse_retry_after(headers: Mapping[str, str] | None) -> float | None:
+    raw = headers.get("Retry-After") if headers else None
+    if raw is None:
+        return None
+    try:
+        seconds = float(raw.strip())
+    except ValueError:
+        return None
+    return seconds if seconds >= 0 else None
+
+
 def normalize_error(
     status: int | None = None,
     body: Any = None,
     *,
     error: BaseException | None = None,
+    headers: Mapping[str, str] | None = None,
 ) -> LLMError:
     """把 HTTP 状态、错误体或异常归一为稳定 code。"""
     if isinstance(error, LLMError):
         return error
+    retry_after = _parse_retry_after(headers)
     if isinstance(error, (socket.timeout, TimeoutError)):
-        return LLMError("TIMEOUT", "LLM TIMEOUT")
+        return LLMError("TIMEOUT", "LLM TIMEOUT", retry_after=retry_after)
     payload = body if isinstance(body, Mapping) else {}
     err = payload.get("error") if isinstance(payload.get("error"), Mapping) else payload
     raw = " ".join(
@@ -100,29 +115,29 @@ def normalize_error(
     ).lower()
     if status is not None:
         if status in (401, 403):
-            return LLMError("AUTH", "LLM AUTH", status=status, payload=payload)
+            return LLMError("AUTH", "LLM AUTH", status=status, payload=payload, retry_after=retry_after)
         if status == 402 or "quota" in raw or "billing" in raw or "insufficient" in raw:
-            return LLMError("QUOTA", "LLM QUOTA", status=status, payload=payload)
+            return LLMError("QUOTA", "LLM QUOTA", status=status, payload=payload, retry_after=retry_after)
         if status == 429 or "rate_limit" in raw or "rate limit" in raw:
-            return LLMError("RATE_LIMIT", "LLM RATE_LIMIT", status=status, payload=payload)
+            return LLMError("RATE_LIMIT", "LLM RATE_LIMIT", status=status, payload=payload, retry_after=retry_after)
         if status >= 500:
-            return LLMError("SERVER", "LLM SERVER", status=status, payload=payload)
+            return LLMError("SERVER", "LLM SERVER", status=status, payload=payload, retry_after=retry_after)
         if status >= 400:
-            return LLMError("SERVER", "LLM SERVER", status=status, payload=payload)
+            return LLMError("SERVER", "LLM SERVER", status=status, payload=payload, retry_after=retry_after)
     if "quota" in raw or "billing" in raw:
-        return LLMError("QUOTA", "LLM QUOTA", payload=payload)
+        return LLMError("QUOTA", "LLM QUOTA", payload=payload, retry_after=retry_after)
     if "rate_limit" in raw or "rate limit" in raw:
-        return LLMError("RATE_LIMIT", "LLM RATE_LIMIT", payload=payload)
+        return LLMError("RATE_LIMIT", "LLM RATE_LIMIT", payload=payload, retry_after=retry_after)
     if "auth" in raw or "api_key" in raw or "unauthorized" in raw:
-        return LLMError("AUTH", "LLM AUTH", payload=payload)
+        return LLMError("AUTH", "LLM AUTH", payload=payload, retry_after=retry_after)
     if isinstance(error, urllib.error.URLError):
         reason = error.reason
         if isinstance(reason, (socket.timeout, TimeoutError)):
-            return LLMError("TIMEOUT", "LLM TIMEOUT")
-        return LLMError("TRANSPORT", "LLM TRANSPORT")
+            return LLMError("TIMEOUT", "LLM TIMEOUT", retry_after=retry_after)
+        return LLMError("TRANSPORT", "LLM TRANSPORT", retry_after=retry_after)
     if isinstance(error, OSError):
-        return LLMError("TRANSPORT", "LLM TRANSPORT")
-    return LLMError("SERVER", "LLM SERVER", payload=payload)
+        return LLMError("TRANSPORT", "LLM TRANSPORT", retry_after=retry_after)
+    return LLMError("SERVER", "LLM SERVER", payload=payload, retry_after=retry_after)
 
 
 def to_openai_tools(schemas: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
@@ -275,7 +290,7 @@ class LLMClient:
                 parsed = json.loads(raw)
             except ValueError:
                 parsed = {"message": raw[:512]}
-            raise normalize_error(status=exc.code, body=parsed) from exc
+            raise normalize_error(status=exc.code, body=parsed, headers=exc.headers) from exc
         except (urllib.error.URLError, socket.timeout, TimeoutError, OSError) as exc:
             raise normalize_error(error=exc) from exc
 

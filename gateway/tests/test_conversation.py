@@ -73,17 +73,23 @@ class MockLLMServer:
                     kind, payload = outer._handler(body)
                 except Exception as exc:  # noqa: BLE001
                     kind, payload = "json", (500, {"error": {"code": str(exc)}})
+                extra_headers: dict[str, str] = {}
                 if kind == "sse":
                     data = payload if isinstance(payload, bytes) else sse_response(payload)
                     ctype = "text/event-stream; charset=utf-8"
                     status = 200
                 else:
-                    status, obj = payload
+                    if isinstance(payload, tuple) and len(payload) == 3:
+                        status, obj, extra_headers = payload
+                    else:
+                        status, obj = payload
                     data = json.dumps(obj, ensure_ascii=False).encode("utf-8")
                     ctype = "application/json; charset=utf-8"
                 self.send_response(status)
                 self.send_header("Content-Type", ctype)
                 self.send_header("Content-Length", str(len(data)))
+                for key, value in (extra_headers or {}).items():
+                    self.send_header(key, value)
                 self.end_headers()
                 try:
                     self.wfile.write(data)
@@ -432,6 +438,7 @@ class ConversationEngineTest(unittest.TestCase):
                 self.assertIn("上限", result.text)
 
     def test_retry_budget_on_retryable_llm_errors(self) -> None:
+        sleeps: list[float] = []
         with MockRtcServer() as rtc:
             def llm_handler(_body: dict[str, Any]) -> tuple[str, Any]:
                 if len(llm_outer.requests) <= 3:
@@ -442,15 +449,36 @@ class ConversationEngineTest(unittest.TestCase):
             with llm_outer:
                 engine, _m, _db = make_engine(
                     llm_outer.url, rtc.url, self.data,
-                    config=EngineConfig(max_steps=3, max_retry_failures=2), with_memory=False,
+                    config=EngineConfig(max_steps=3, max_retry_failures=2, sleep_fn=sleeps.append), with_memory=False,
                 )
                 result = engine.run_turn("u1", "c5", "你好")
                 self.assertEqual(result.status, "llm_error")
                 self.assertEqual(result.retry_failures, 2)
                 self.assertEqual(len(llm_outer.requests), 3)
+                self.assertEqual(sleeps, [0.25, 0.5])
                 self.assertEqual(result.text, _fallback_zh_rate())
                 errors = [e for e in result.events if e["type"] == "error"]
                 self.assertEqual([e["payload"]["code"] for e in errors], ["RATE_LIMIT", "RATE_LIMIT", "RATE_LIMIT"])
+
+    def test_retry_respects_retry_after_header(self) -> None:
+        # #343：429 + Retry-After: 2 时遵循服务端退避
+        sleeps: list[float] = []
+        with MockRtcServer() as rtc:
+            def llm_handler(_body: dict[str, Any]) -> tuple[str, Any]:
+                if len(llm_outer.requests) == 1:
+                    return "json", (429, {"error": {"code": "rate_limit_exceeded"}}, {"Retry-After": "2"})
+                return "sse", [delta_chunk("恢复成功")]
+
+            llm_outer = MockLLMServer(llm_handler)
+            with llm_outer:
+                engine, _m, _db = make_engine(
+                    llm_outer.url, rtc.url, self.data,
+                    config=EngineConfig(max_steps=3, max_retry_failures=2, sleep_fn=sleeps.append), with_memory=False,
+                )
+                result = engine.run_turn("u1", "c5-retry-after", "你好")
+        self.assertEqual(result.status, "completed")
+        self.assertEqual(result.text, "恢复成功")
+        self.assertEqual(sleeps, [2.0])
 
     def test_retry_budget_on_retryable_tool_errors(self) -> None:
         with MockRtcServer(lambda _b: (503, {"isError": True, "code": "RTC_UNREACHABLE", "message": "boom"})) as rtc:
