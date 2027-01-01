@@ -311,6 +311,21 @@ class MemoryTest(unittest.TestCase):
         self.assertNotIn("prefers English", ctx["prompt"])
         self.assertIn("交报", keywords("提醒我交报表"))
 
+    def test_build_context_queries_and_tokenizes_once(self) -> None:
+        # #358：一次查询 + 分词缓存命中后，第二轮只剩 query 切词
+        from unittest import mock
+        from gateway.conversation import memory as memory_mod
+
+        self.memory.add("u1", "用户偏好中文回执", kind="resident", topic="profile", importance=10)
+        self.memory.add("u1", "每周五交报表", kind="fact", topic="报表 截止", importance=3)
+        first = self.memory.build_context("u1", "提醒我交报表")
+        with mock.patch.object(self.memory.db, "list_memory_items", wraps=self.memory.db.list_memory_items) as query, \
+                mock.patch.object(memory_mod, "keywords", wraps=memory_mod.keywords) as kw:
+            second = self.memory.build_context("u1", "提醒我交报表")
+        self.assertEqual(second, first)
+        self.assertEqual(query.call_count, 1)
+        self.assertEqual(kw.call_count, 1)
+
     def test_no_fabrication_and_status_archived(self) -> None:
         empty = self.memory.build_context("u1", "随便问问")
         self.assertEqual(empty["prompt"], "")
@@ -318,6 +333,29 @@ class MemoryTest(unittest.TestCase):
         self.assertTrue(self.memory.set_status("u1", item["id"], "archived"))
         self.assertEqual(self.memory.build_context("u1", "健康 过敏")["prompt"], "")
         self.assertFalse(self.memory.set_status("u1", "missing", "archived"))
+
+
+class MasterKeyCacheTest(unittest.TestCase):
+    def test_master_key_reads_secret_file_once(self) -> None:
+        # #358：同目录重复取主密钥只读盘一次
+        import os
+        from unittest import mock
+        from gateway.routes import crypto
+
+        reads: list[Path] = []
+        orig_read = Path.read_bytes
+
+        def counted(self: Path, *args: object) -> bytes:
+            if self.name == "secret.key":
+                reads.append(self)
+            return orig_read(self, *args)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.dict(os.environ, {"OP_SECRET_KEY": ""}), mock.patch.object(Path, "read_bytes", counted):
+                first = crypto.master_key(tmp)
+                second = crypto.master_key(tmp)
+            self.assertEqual(first, second)
+            self.assertEqual(len(reads), 1)
 
 
 class ConversationEngineTest(unittest.TestCase):
