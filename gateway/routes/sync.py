@@ -112,19 +112,21 @@ def _read_uid_ledger(data_dir: Path, uid: str) -> tuple[list[dict[str, Any]], in
         entry_dev = log_path.stem
         if not DEV_RE.match(entry_dev):
             continue
-        for line in log_path.read_text(encoding="utf-8", errors="replace").splitlines():
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                parsed = json.loads(line)
-            except ValueError:
-                skipped += 1
-                continue
-            if is_valid_entry(parsed, entry_dev):
-                entries.append(parsed)
-            else:
-                skipped += 1
+        # #336：逐行流式读取，避免整份设备日志进内存
+        with log_path.open("r", encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    parsed = json.loads(line)
+                except ValueError:
+                    skipped += 1
+                    continue
+                if is_valid_entry(parsed, entry_dev):
+                    entries.append(parsed)
+                else:
+                    skipped += 1
     return entries, skipped
 
 
@@ -151,15 +153,18 @@ def _rebuild_projection(db: GatewayDB, uid: str, data_dir: Path) -> dict[str, in
             state["title"] = title
         if isinstance(patch.get("status"), str) and patch["status"]:
             state["status"] = patch["status"]
+    ts = now_ms()
     with db.transaction() as conn:
         conn.execute("DELETE FROM gw_sync_plans WHERE uid = ?", (uid,))
-        for plan_id, state in plans.items():
-            conn.execute(
-                "INSERT OR REPLACE INTO gw_sync_plans (uid, plan_id, title, status, payload_json, updated_ts)"
-                " VALUES (?, ?, ?, ?, ?, ?)",
+        conn.executemany(
+            "INSERT OR REPLACE INTO gw_sync_plans (uid, plan_id, title, status, payload_json, updated_ts)"
+            " VALUES (?, ?, ?, ?, ?, ?)",
+            [
                 (uid, plan_id, state["title"], state["status"],
-                 json.dumps(state["patch"], ensure_ascii=False), now_ms()),
-            )
+                 json.dumps(state["patch"], ensure_ascii=False), ts)
+                for plan_id, state in plans.items()
+            ],
+        )
     return {"plans": len(plans), "skipped": skipped}
 
 

@@ -323,6 +323,25 @@ class DeviceSyncTest(SyncRoutesBaseTest):
             base["target_seq"] = extra.get("target_seq", seq)
         return base
 
+    def test_ingest_streams_ledger_without_read_text(self) -> None:
+        # #336：设备日志改为逐行流式读取，不再整文件 read_text
+        from unittest import mock
+
+        entries = [self.entry(dev="d1", seq=i, ts=1000 + i, op="append", patch={"title": f"计划{i}"}) for i in range(10)]
+        reads: list[Path] = []
+        orig = Path.read_text
+
+        def counted(self: Path, *args: Any, **kwargs: Any) -> str:
+            if self.suffix == ".jsonl":
+                reads.append(self)
+            return orig(self, *args, **kwargs)
+
+        with mock.patch.object(Path, "read_text", counted):
+            status, body = self.call("POST", "/api/sync/ingest", {"dev": "d1", "entries": entries})
+        self.assertEqual(status, 200)
+        self.assertEqual(body["applied"], 10)
+        self.assertEqual(reads, [])
+
     def test_dev_whitelist_blocks_traversal(self) -> None:  # #45
         for dev in ("../evil", "a/b", "a\\b", "..", ".", "", "a\x00b", "x" * 65):
             status, _ = self.call("POST", "/api/sync/ingest", {"dev": dev, "entries": []})
