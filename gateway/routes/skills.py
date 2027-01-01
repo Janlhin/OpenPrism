@@ -8,7 +8,8 @@
 - #70：产物扫描有数量/单文件/总字节上限；
 - #77 / #32：所有 docker CLI 调用带超时，失败容器用独立短超时 `rm -f` 清理；原始错误只写服务端日志，
   对用户仅给可读中文摘要 + 稳定错误码，不泄漏路径/子进程输出；
-- #205：SSE 客户端断连（BrokenPipe/ConnectionReset）立即终止推送并注销订阅者，另带心跳。
+- #205：SSE 客户端断连（BrokenPipe/ConnectionReset）立即终止推送并注销订阅者，另带心跳；
+- #369：任何移除订阅者的路径（超量/慢消费/TTL/LRU）都投递终态，SSE 生成器立即结束。
 """
 
 from __future__ import annotations
@@ -95,18 +96,35 @@ class ProgressHub:
         self._lock = threading.Lock()
         self._entries: dict[str, _ProgressEntry] = {}
 
+    @staticmethod
+    def _terminate(sub: queue.Queue[Any]) -> None:
+        """向被移除的订阅队列投递终态（#369）：队列满时挤出最旧事件腾位，绝不阻塞。"""
+        while True:
+            try:
+                sub.put_nowait(_TERMINATE)
+                return
+            except queue.Full:
+                try:
+                    sub.get_nowait()
+                except queue.Empty:
+                    pass
+
+    def _drop_entry_locked(self, key: str) -> None:
+        entry = self._entries.pop(key)
+        with entry.lock:
+            subs = list(entry.subscribers)
+            entry.subscribers.clear()
+        for sub in subs:
+            self._terminate(sub)
+
     def _evict_locked(self) -> None:
         now = time.monotonic()
         expired = [k for k, e in self._entries.items() if now - e.last_touch > HUB_ENTRY_TTL_S]
         for key in expired:
-            entry = self._entries.pop(key)
-            with entry.lock:
-                entry.subscribers.clear()
+            self._drop_entry_locked(key)
         while len(self._entries) > MAX_HUB_ENTRIES:
             key = min(self._entries, key=lambda k: self._entries[k].last_touch)
-            entry = self._entries.pop(key)
-            with entry.lock:
-                entry.subscribers.clear()
+            self._drop_entry_locked(key)
 
     def _entry(self, key: str) -> _ProgressEntry:
         with self._lock:
@@ -127,10 +145,11 @@ class ProgressHub:
 
     @staticmethod
     def _drop_slow(entry: _ProgressEntry, sub: queue.Queue[Any]) -> None:
-        """队列已满：注销慢订阅者，绝不阻塞安装工作线程。"""
+        """队列已满：注销慢订阅者并通知其结束（#369），绝不阻塞安装工作线程。"""
         with entry.lock:
             if sub in entry.subscribers:
                 entry.subscribers.remove(sub)
+        ProgressHub._terminate(sub)
 
     def emit(self, key: str, event: dict[str, Any]) -> None:
         entry = self._entry(key)
@@ -155,7 +174,7 @@ class ProgressHub:
         entry = self._entry(key)
         with entry.lock:
             if len(entry.subscribers) >= MAX_SUBSCRIBERS_PER_ENTRY:
-                entry.subscribers.pop(0)  # 淘汰最早的订阅者，保持有界
+                self._terminate(entry.subscribers.pop(0))  # 淘汰最早的订阅者并通知其结束（#369）
             entry.subscribers.append(sub)
             entry.last_touch = time.monotonic()
         return sub
