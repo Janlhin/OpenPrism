@@ -3,7 +3,7 @@ use std::io::Write;
 use std::net::{Ipv4Addr, SocketAddrV4, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
@@ -19,6 +19,7 @@ const STARTUP_TIMEOUT: Duration = Duration::from_secs(60);
 const IDENTIFIER: &str = "com.janlhin.openprism.desktop";
 const DEFAULT_RTC_HTTP_URL: &str = "http://127.0.0.1:8788";
 const SETTINGS_FILE: &str = "desktop-settings.json";
+static SETTINGS_WRITE_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// 本地前端页 origin（Tauri 资产协议），网关停止页靠它回到壳自带页面。
 #[cfg(windows)]
@@ -72,7 +73,20 @@ impl DesktopSettings {
       "minimizeToTray": false,
       "keepGatewayOnClose": false,
     });
-    let _ = fs::write(path, serde_json::to_string_pretty(&json).unwrap_or_default());
+    // 唯一临时文件 + 原子替换，避免与网关并发写互相覆盖或产生半文件
+    let nonce = SystemTime::now()
+      .duration_since(SystemTime::UNIX_EPOCH)
+      .map(|d| d.as_nanos())
+      .unwrap_or(0);
+    let seq = SETTINGS_WRITE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let temp = path.with_file_name(format!(
+      ".{SETTINGS_FILE}.{}.{nonce}.{seq}.tmp",
+      std::process::id()
+    ));
+    if fs::write(&temp, serde_json::to_string_pretty(&json).unwrap_or_default()).is_ok() {
+      let _ = fs::rename(&temp, path);
+    }
+    let _ = fs::remove_file(&temp);
   }
 }
 

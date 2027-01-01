@@ -85,14 +85,15 @@ class DesktopSettingsApiTest(unittest.TestCase):
         self.assertEqual(status, 401)
 
         self.req("POST", "/api/auth/register", {"username": "shell-user", "password": "password123"})
-        status, body = self.req("GET", "/api/desktop/settings")
-        self.assertEqual(status, 200)
-        self.assertEqual(body, {"desktop": False, "trayIcon": True, "minimizeToTray": False, "keepGatewayOnClose": False})
+        status, _ = self.req("GET", "/api/desktop/settings")
+        self.assertEqual(status, 403)
+        status, _ = self.req("PUT", "/api/desktop/settings", {"trayIcon": False})
+        self.assertEqual(status, 403)
 
         os.environ["OP_DESKTOP_SHELL"] = "1"
         status, body = self.req("GET", "/api/desktop/settings")
         self.assertEqual(status, 200)
-        self.assertTrue(body["desktop"])
+        self.assertEqual(body, {"desktop": True, "trayIcon": True, "minimizeToTray": False, "keepGatewayOnClose": False})
 
         status, body = self.req("PUT", "/api/desktop/settings", {"trayIcon": False, "minimizeToTray": True})
         self.assertEqual(status, 200)
@@ -110,6 +111,9 @@ class DesktopSettingsApiTest(unittest.TestCase):
         status, _ = self.req("POST", "/api/desktop/gateway/stop", anonymous=True)
         self.assertEqual(status, 401)
         self.req("POST", "/api/auth/register", {"username": "stop-user", "password": "password123"})
+        status, _ = self.req("POST", "/api/desktop/gateway/stop")
+        self.assertEqual(status, 403)
+        os.environ["OP_DESKTOP_SHELL"] = "1"
         status, body = self.req("POST", "/api/desktop/gateway/stop")
         self.assertEqual(status, 200)
         self.assertTrue(body["ok"])
