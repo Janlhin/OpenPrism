@@ -1148,7 +1148,7 @@ def validate_tz_value(value: Any) -> int:
         raise RouteError(400, str(exc), "INVALID_TZ") from exc
 
 
-def _task_view(uid: str, row: Mapping[str, Any], store: RouteStore) -> dict[str, Any]:
+def _task_view(row: Mapping[str, Any], last: dict[str, Any] | None) -> dict[str, Any]:
     view: dict[str, Any] = {
         "id": row["id"],
         "title": row["title"],
@@ -1165,7 +1165,6 @@ def _task_view(uid: str, row: Mapping[str, Any], store: RouteStore) -> dict[str,
     if row.get("builtin"):
         view["builtin"] = row["builtin"]
         view["customized"] = bool(row.get("customized"))
-    last = store.last_task_run(uid, row["id"])
     if last is not None:
         view["lastRun"] = last
     return view
@@ -1173,7 +1172,8 @@ def _task_view(uid: str, row: Mapping[str, Any], store: RouteStore) -> dict[str,
 
 def get_tasks(ctx: Context) -> tuple[int, dict[str, Any]]:
     rows = ctx.store.list_tasks_full(ctx.uid)
-    return 200, [_task_view(ctx.uid, r, ctx.store) for r in rows]
+    last_runs = ctx.store.last_task_runs(ctx.uid)
+    return 200, [_task_view(r, last_runs.get(r["id"])) for r in rows]
 
 
 def post_tasks(ctx: Context) -> tuple[int, dict[str, Any]]:
@@ -1198,7 +1198,7 @@ def post_tasks(ctx: Context) -> tuple[int, dict[str, Any]]:
         customized=False,
     )
     row = ctx.store.get_task_full(ctx.uid, created["id"])
-    return 200, _task_view(ctx.uid, row, ctx.store)  # type: ignore[arg-type]
+    return 200, _task_view(row, ctx.store.last_task_run(ctx.uid, row["id"]))
 
 
 def _load_task(ctx: Context) -> dict[str, Any]:
@@ -1239,7 +1239,7 @@ def put_task(ctx: Context) -> tuple[int, dict[str, Any]]:
         ctx.store.put_task_meta(ctx.uid, task_id, builtin=row["builtin"], customized=True)
     ctx.store.update_task(ctx.uid, task_id, patch)
     updated = ctx.store.get_task_full(ctx.uid, task_id)
-    return 200, _task_view(ctx.uid, updated, ctx.store)  # type: ignore[arg-type]
+    return 200, _task_view(updated, ctx.store.last_task_run(ctx.uid, updated["id"]))
 
 
 def delete_task(ctx: Context) -> tuple[int, dict[str, Any]]:
@@ -1571,12 +1571,13 @@ def get_jobs(ctx: Context) -> tuple[int, dict[str, Any]]:
     user = ctx.deps.db.get_user_by_uid(ctx.uid)
     tz = user["tz_offset_minutes"] if user is not None and user["tz_offset_minutes"] is not None else 0
     now = _now_ms()
+    last_run_ts = ctx.store.last_job_run_ts_map(ctx.uid)
     for job in jobs:
         next_at: int | None = None
         if job.get("cron") and job["enabled"]:
             try:
                 trigger = {"kind": "cron", "expr": job["cron"]}
-                anchor = ctx.store.last_job_run_ts(ctx.uid, job["jobId"]) or job["updatedTs"]
+                anchor = last_run_ts.get(job["jobId"]) or job["updatedTs"]
                 # 与 scheduler._dispatch_jobs 使用同一用户时区与锚点语义
                 next_at = next_due(trigger, anchor, tz, now=now)
             except Exception:  # noqa: BLE001 - 非法 cron 不阻断列表
