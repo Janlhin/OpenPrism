@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api, api2, type ModelProvider, type RtcIcsReconcile, type TzInfo } from "../api";
 import { InfoIcon } from "../icons";
 import { SyncPanel } from "./SyncPanel";
@@ -210,6 +210,10 @@ export function Settings() {
     interestThreshold: 3,
     embeddingProviderId: null,
   });
+  // 门槛输入框的本地草稿：输入过程中不被异步响应覆盖，失焦/回车后提交
+  const [thresholdDraft, setThresholdDraft] = useState<string | null>(null);
+  // 记忆配置写请求串行化，避免乱序返回把新值回写成旧值
+  const memorySaveChain = useRef<Promise<void>>(Promise.resolve());
   // S7/S8（Rules_Todo_Cron#184）：时区权威事实卡（时区名 / tzdb 版本 / NTP 校准态）
   const [tzInfo, setTzInfo] = useState<TzInfo | null>(null);
   // S10（Rules_Todo_Cron#184）：ICS 导出对账卡（最近对账时间 / 漂移 / 快照状态）
@@ -317,21 +321,45 @@ export function Settings() {
     }
   };
 
-  const saveMemoryConfig = async (patch: {
+  const saveMemoryConfig = (patch: {
     interestThreshold?: number | null;
     embeddingProviderId?: string | null;
-  }) => {
+  }): Promise<void> => {
     setBusy(true);
     setMessage(null);
-    try {
-      const result = await api2.patchMemoryConfig(patch);
-      setMemoryConfig(result.config);
-      setMessage({ ok: true, text: "记忆设置已保存" });
-    } catch (e) {
-      setMessage({ ok: false, text: `保存失败：${(e as Error).message}` });
-    } finally {
-      setBusy(false);
+    const next = memorySaveChain.current
+      .then(async () => {
+        const result = await api2.patchMemoryConfig(patch);
+        setMemoryConfig((prev) => ({
+          ...prev,
+          ...(patch.interestThreshold !== undefined ? { interestThreshold: result.config.interestThreshold } : {}),
+          ...(patch.embeddingProviderId !== undefined
+            ? { embeddingProviderId: result.config.embeddingProviderId }
+            : {}),
+        }));
+        setMessage({ ok: true, text: "记忆设置已保存" });
+      })
+      .catch((e: Error) => {
+        setMessage({ ok: false, text: `保存失败：${e.message}` });
+      })
+      .finally(() => {
+        if (memorySaveChain.current === next) setBusy(false);
+      });
+    memorySaveChain.current = next;
+    return next;
+  };
+
+  const commitThresholdDraft = () => {
+    const draft = thresholdDraft;
+    if (draft === null) return;
+    const n = Number(draft);
+    if (!Number.isInteger(n) || n < 1 || n > 20 || n === memoryConfig.interestThreshold) {
+      setThresholdDraft(null);
+      return;
     }
+    void saveMemoryConfig({ interestThreshold: n }).then(() => {
+      setThresholdDraft((current) => (current === String(n) ? null : current));
+    });
   };
 
   const remove = async (provider: ModelProvider) => {
@@ -795,11 +823,11 @@ export function Settings() {
               type="number"
               min={1}
               max={20}
-              value={memoryConfig.interestThreshold}
-              disabled={busy}
-              onChange={(e) => {
-                const n = Number(e.target.value);
-                if (Number.isInteger(n) && n >= 1 && n <= 20) void saveMemoryConfig({ interestThreshold: n });
+              value={thresholdDraft ?? String(memoryConfig.interestThreshold)}
+              onChange={(e) => setThresholdDraft(e.target.value)}
+              onBlur={commitThresholdDraft}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") commitThresholdDraft();
               }}
             />
             <span className="mt-1.5 block text-xs text-ink3">同一主题被谈起这么多次后，自动记为长期兴趣。</span>
