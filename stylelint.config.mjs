@@ -1,5 +1,5 @@
 // Stylelint：样式层唯一静态检查入口，其余样式文件一律引用 token 变量
-// theme.scss 是 token 的唯一出处，因此颜色字面量只在那里合法；其余样式文件一律引用变量。
+// theme.css 是 token 的唯一出处，因此颜色字面量只在那里合法；其余样式文件一律引用变量。
 export default {
   extends: ["stylelint-config-standard-scss"],
   rules: {
@@ -19,7 +19,7 @@ export default {
   },
   overrides: [
     {
-      files: ["web/src/theme.scss"],
+      files: ["web/src/theme.css"],
       rules: {
         "color-no-hex": null,
       },
