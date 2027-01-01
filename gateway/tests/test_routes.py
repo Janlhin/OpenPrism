@@ -117,6 +117,24 @@ class RouteDispatchTest(RoutesBaseTest):
         status, _ = self.call("POST", "/api/panels/unarchive", {"name": "餐饮"})
         self.assertEqual(status, 200)
 
+    def test_route_store_init_writes_only_once_per_db(self) -> None:
+        # #329：进程内首次初始化后，每次请求构造 RouteStore 不再进锁/开写事务
+        from gateway.routes.store import RouteStore
+
+        fresh = GatewayDB(self.data / "fresh.db")
+        RouteStore(fresh)
+        with fresh.transaction() as conn:
+            index = conn.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'uq_gw_job_runs_running'"
+            ).fetchone()
+        self.assertIsNotNone(index)
+
+        def fail_write() -> Any:
+            raise AssertionError("已初始化的库不应再次开启写事务")
+
+        fresh.write_transaction = fail_write
+        RouteStore(fresh)
+
     def test_notifications_ownership_and_read(self) -> None:
         from gateway.routes.store import RouteStore
         store = RouteStore(self.db)
