@@ -569,6 +569,36 @@ def delete_widget(ctx: Context) -> tuple[int, dict[str, Any]]:
 
 
 # ── memory/items ────────────────────────────────────────────
+_REDACT_PLACEHOLDER = "【已隐藏】"
+# 与退役 Node 端 redactSensitive 同口径：API Key / GitHub token / 手机号 / 身份证号 / 银行卡号
+_SENSITIVE_PATTERNS = (
+    re.compile(r"\bsk-[A-Za-z0-9_-]{16,}\b"),
+    re.compile(r"\bgh[pousr]_[A-Za-z0-9]{16,}\b"),
+    re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"),
+    re.compile(r"(?<!\d)1[3-9]\d{9}(?!\d)"),
+    re.compile(r"(?<!\d)\d{17}[\dXx](?!\d)"),
+    re.compile(r"(?<!\d)\d{16,19}(?!\d)"),
+)
+
+
+def _redact_memory_content(content: str) -> str:
+    """净化并脱敏记忆正文；几乎全为敏感信息时按 isMostlyRedacted 口径拒收。"""
+    text = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", "", content)
+    text = re.sub(r"\r?\n+", " ", text)
+    replaced = 0
+
+    def _mask(match: re.Match[str]) -> str:
+        nonlocal replaced
+        replaced += len(match.group(0))
+        return _REDACT_PLACEHOLDER
+
+    for pattern in _SENSITIVE_PATTERNS:
+        text = pattern.sub(_mask, text)
+    if replaced and len(re.sub(r"\s|【已隐藏】", "", text)) < 8:
+        raise RouteError(400, "内容几乎全为敏感信息，已拒绝保存", "INVALID_ARGUMENT")
+    return text
+
+
 def get_memory_items(ctx: Context) -> tuple[int, dict[str, Any]]:
     kind = ctx.q("kind") or None
     status = ctx.q("status") or None
@@ -580,7 +610,7 @@ def post_memory_items(ctx: Context) -> tuple[int, dict[str, Any]]:
     kind = _require_str(ctx.body, "kind", max_len=64)
     if kind not in MEMORY_KINDS:
         raise RouteError(400, "kind 非法", "INVALID_ARGUMENT")
-    content = _require_str(ctx.body, "content", max_len=16_384)
+    content = _redact_memory_content(_require_str(ctx.body, "content", max_len=16_384))
     status = "active"
     if "status" in ctx.body:
         status = _require_str(ctx.body, "status", max_len=64)
@@ -604,7 +634,7 @@ def put_memory_item(ctx: Context) -> tuple[int, dict[str, Any]]:
         raise RouteError(404, "记忆条目不存在", "NOT_FOUND")
     patch: dict[str, Any] = {}
     if "content" in ctx.body:
-        patch["content"] = _require_str(ctx.body, "content", max_len=16_384)
+        patch["content"] = _redact_memory_content(_require_str(ctx.body, "content", max_len=16_384))
     if "importance" in ctx.body:
         patch["importance"] = _require_int(ctx.body["importance"], "importance", lo=0, hi=100)
     if "topic" in ctx.body:
