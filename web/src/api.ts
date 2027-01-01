@@ -161,24 +161,64 @@ export interface LiveEventLoose {
   ok?: boolean;
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(path, {
-    ...init,
-    headers: { "Content-Type": "application/json", ...(init?.headers ?? {}) },
-  });
-  if (!res.ok) {
-    let error = `HTTP ${res.status}`;
-    let code: string | undefined;
-    try {
-      const body = (await res.json()) as { error?: string; code?: string };
-      error = body.error ?? error;
-      code = body.code;
-    } catch {
-      /* 保持状态码文案 */
-    }
-    throw Object.assign(new Error(error), { status: res.status, code });
+/** 全站请求默认超时 20s：网关卡死/连接半开时在阈值内给可重试错误，不永久停在加载中 */
+export const DEFAULT_TIMEOUT_MS = 20_000;
+/** 导出/模型测试/压缩等长请求单独放宽 */
+export const LONG_TIMEOUT_MS = 120_000;
+
+export interface RequestOptions extends RequestInit {
+  timeoutMs?: number;
+}
+
+/** 主动取消（useEffect 清理 / 搜索同 key 只留最后一个）产生的错误：调用方据此忽略 */
+export function isRequestAborted(e: unknown): boolean {
+  return e instanceof Error && e.name === "AbortError";
+}
+
+export async function request<T>(path: string, init?: RequestOptions): Promise<T> {
+  const { timeoutMs = DEFAULT_TIMEOUT_MS, ...fetchInit } = init ?? {};
+  const controller = new AbortController();
+  const onExternalAbort = () => controller.abort(fetchInit.signal?.reason);
+  if (fetchInit.signal) {
+    if (fetchInit.signal.aborted) onExternalAbort();
+    else fetchInit.signal.addEventListener("abort", onExternalAbort, { once: true });
   }
-  return (await res.json()) as T;
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort(new Error("请求超时"));
+  }, timeoutMs);
+  try {
+    const res = await fetch(path, {
+      ...fetchInit,
+      signal: controller.signal,
+      // multipart 的 Content-Type 由浏览器按 FormData 生成
+      headers: {
+        ...(fetchInit.body instanceof FormData ? {} : { "Content-Type": "application/json" }),
+        ...(fetchInit.headers ?? {}),
+      },
+    });
+    if (!res.ok) {
+      let error = `HTTP ${res.status}`;
+      let code: string | undefined;
+      try {
+        const body = (await res.json()) as { error?: string; code?: string };
+        error = body.error ?? error;
+        code = body.code;
+      } catch {
+        /* 保持状态码文案 */
+      }
+      throw Object.assign(new Error(error), { status: res.status, code });
+    }
+    return (await res.json()) as T;
+  } catch (e) {
+    if (timedOut) throw Object.assign(new Error("请求超时，请重试"), { name: "TimeoutError" });
+    if (controller.signal.aborted) throw Object.assign(new Error("请求已取消"), { name: "AbortError" });
+    throw e;
+  } finally {
+    clearTimeout(timer);
+    fetchInit.signal?.removeEventListener("abort", onExternalAbort);
+  }
 }
 
 export interface MeLoose {
@@ -411,24 +451,29 @@ export const api = {
   ) => request<{ ok: boolean }>(`/api/models/${id}`, { method: "PUT", body: JSON.stringify(input) }),
   deleteModel: (id: string) => request<{ ok: boolean }>(`/api/models/${id}`, { method: "DELETE" }),
   activateModel: (id: string) => request<{ ok: boolean }>(`/api/models/${id}/active`, { method: "PUT" }),
-  // 连接测试客户端也设兜底超时（服务端 45s 中断之外，网络层挂起时浏览器侧 60s 必出结果，页面不再干等）
-  testModel: (id: string) =>
+  // 连接测试服务端 45s 中断之外，网络层挂起时浏览器侧 60s 必出结果，页面不再干等
+  testModel: (id: string, init?: RequestOptions) =>
     request<{ ok: boolean; error?: string }>(`/api/models/${id}/test`, {
       method: "POST",
-      signal: AbortSignal.timeout(60_000),
+      timeoutMs: 60_000,
+      ...init,
     }),
   /** 表单草稿测试（未保存也能测）：Key 留空且 editingId 有值时，服务端沿用该行已存 Key */
-  testModelDraft: (draft: {
-    baseURL: string;
-    model: string;
-    apiKey?: string;
-    kind?: string;
-    editingId?: string | null;
-  }) =>
+  testModelDraft: (
+    draft: {
+      baseURL: string;
+      model: string;
+      apiKey?: string;
+      kind?: string;
+      editingId?: string | null;
+    },
+    init?: RequestOptions,
+  ) =>
     request<{ ok: boolean; error?: string }>("/api/models/test", {
       method: "POST",
       body: JSON.stringify(draft),
-      signal: AbortSignal.timeout(60_000),
+      timeoutMs: 60_000,
+      ...init,
     }),
 
   listConversations: () => request<ConversationEntry[]>("/api/conversations"),
@@ -438,8 +483,12 @@ export const api = {
   autoTitle: (cid: string) =>
     request<{ ok: boolean; title?: string }>(`/api/conversations/${cid}/title`, { method: "POST" }),
   /** 手动压缩（2026-10-19）：要求会话空闲；错误带可读文案（太短 / AI 回复中） */
-  compactConversation: (cid: string) =>
-    request<{ ok: boolean }>(`/api/conversations/${cid}/compact`, { method: "POST" }),
+  compactConversation: (cid: string, init?: RequestOptions) =>
+    request<{ ok: boolean }>(`/api/conversations/${cid}/compact`, {
+      method: "POST",
+      timeoutMs: LONG_TIMEOUT_MS,
+      ...init,
+    }),
   /** 分段加载（2026-09-23）：limit = 最近 N 条；before = seq 游标（取更早一段）；都不传 = 全量 */
   conversationEvents: (cid: string, options?: { before?: number; limit?: number }): Promise<SessionEventLoose[]> => {
     const params = new URLSearchParams();
@@ -460,7 +509,7 @@ export const api = {
   /** 手动中止当前回合（2026-09-27 打断）：部分输出保留为 interrupted 消息 */
   stopConversation: (cid: string) => request<{ ok: boolean }>(`/api/conversations/${cid}/stop`, { method: "POST" }),
 
-  today: () => request<TodayView>(`/api/today?tz=${browserTzOffsetMinutes()}`),
+  today: (init?: RequestOptions) => request<TodayView>(`/api/today?tz=${browserTzOffsetMinutes()}`, init),
   quickFlow: (input: { category: string; note?: string; value?: number; unit?: string }) =>
     request<{ seq: number }>("/api/flows", { method: "POST", body: JSON.stringify(input) }),
   voidRecord: (seq: number) => request<{ ok: boolean }>("/api/void", { method: "POST", body: JSON.stringify({ seq }) }),
@@ -491,8 +540,8 @@ export const api = {
       body: JSON.stringify(patch),
     }),
   /** 甘特图读口（2026-12-27） */
-  planGantt: (offset: number, weeks: number) =>
-    request<GanttView>(`/api/plans/gantt?tz=${browserTzOffsetMinutes()}&offset=${offset}&weeks=${weeks}`),
+  planGantt: (offset: number, weeks: number, init?: RequestOptions) =>
+    request<GanttView>(`/api/plans/gantt?tz=${browserTzOffsetMinutes()}&offset=${offset}&weeks=${weeks}`, init),
   setPlanStatus: (planId: string, patch: { status?: PlanStatusLoose; dropped?: boolean; dropReason?: string }) =>
     request<{ ok: boolean }>(`/api/plans/${encodeURIComponent(planId)}/status`, {
       method: "PUT",
@@ -505,7 +554,8 @@ export const api = {
     }),
 
   // ── 清单（issue #11）：任务的分组层 ──
-  listContainers: () => request<{ containerId: string; name: string; planCount: number }[]>("/api/plan-containers"),
+  listContainers: (init?: RequestOptions) =>
+    request<{ containerId: string; name: string; planCount: number }[]>("/api/plan-containers", init),
   createContainer: (name: string) =>
     request<{ containerId: string }>("/api/plan-containers", { method: "POST", body: JSON.stringify({ name }) }),
   renameContainer: (id: string, name: string) =>
@@ -616,21 +666,16 @@ export const api2 = {
     request<SkillLoose>("/api/skills", { method: "POST", body: JSON.stringify({ content }) }),
   installSkillFromUrl: (source: string) =>
     request<{ id: string }>("/api/skills/install", { method: "POST", body: JSON.stringify({ source }) }),
-  /** multipart 上传（不能走 JSON request：Content-Type 由浏览器按 FormData 生成） */
-  installSkillZip: async (file: File): Promise<{ id: string }> => {
+  /** multipart 上传：与 JSON 请求共用 request（FormData 时由浏览器生成 Content-Type） */
+  installSkillZip: (file: File, init?: RequestOptions): Promise<{ id: string }> => {
     const form = new FormData();
     form.append("file", file, file.name);
-    const res = await fetch("/api/skills/install-zip", { method: "POST", body: form });
-    if (!res.ok) {
-      let error = `HTTP ${res.status}`;
-      try {
-        error = ((await res.json()) as { error?: string }).error ?? error;
-      } catch {
-        /* 保持状态码文案 */
-      }
-      throw new Error(error);
-    }
-    return (await res.json()) as { id: string };
+    return request<{ id: string }>("/api/skills/install-zip", {
+      method: "POST",
+      body: form,
+      timeoutMs: LONG_TIMEOUT_MS,
+      ...init,
+    });
   },
   retrySkillInstall: (id: string) => request<{ id: string }>(`/api/skills/${id}/retry`, { method: "POST" }),
   setSkillEnabled: (id: string, enabled: boolean) =>
@@ -668,12 +713,12 @@ export const api2 = {
   mcpTools: (id: string) => request<{ tools: string[] }>(`/api/mcps/${id}/tools`, { method: "POST" }),
 
   getMemory: () => request<MemoryOverviewLoose>("/api/memory"),
-  listMemoryItems: (query: { kind?: string; status?: string; limit?: number }) => {
+  listMemoryItems: (query: { kind?: string; status?: string; limit?: number }, init?: RequestOptions) => {
     const params = new URLSearchParams();
     if (query.kind) params.set("kind", query.kind);
     if (query.status) params.set("status", query.status);
     params.set("limit", String(query.limit ?? 200));
-    return request<{ items: MemoryItemLoose[] }>(`/api/memory/items?${params.toString()}`);
+    return request<{ items: MemoryItemLoose[] }>(`/api/memory/items?${params.toString()}`, init);
   },
   addMemoryItem: (payload: { kind: string; content: string; importance?: number; topic?: string }) =>
     request<{ item: MemoryItemLoose }>("/api/memory/items", { method: "POST", body: JSON.stringify(payload) }),
@@ -756,7 +801,7 @@ export interface WidgetLoose {
 }
 
 export const apiW = {
-  listWidgets: () => request<WidgetLoose[]>(`/api/widgets?tz=${browserTzOffsetMinutes()}`),
+  listWidgets: (init?: RequestOptions) => request<WidgetLoose[]>(`/api/widgets?tz=${browserTzOffsetMinutes()}`, init),
   createWidget: (input: { kind: string; title: string; payload: unknown }) =>
     request<WidgetLoose>("/api/widgets", { method: "POST", body: JSON.stringify(input) }),
   updateWidget: (id: string, patch: { title?: string; payload?: unknown }) =>
@@ -880,14 +925,19 @@ export interface JobRunLoose {
 }
 
 export const apiJ = {
-  listJobs: () => request<JobLoose[]>("/api/jobs"),
+  listJobs: (init?: RequestOptions) => request<JobLoose[]>("/api/jobs", init),
   setEnabled: (id: string, enabled: boolean) =>
     request<JobLoose>(`/api/jobs/${encodeURIComponent(id)}/enable`, {
       method: "POST",
       body: JSON.stringify({ enabled }),
     }),
   /** 手动跑一次（后端串行执行，返回收尾后的 run 记录；同日已在跑时 409 RUN_CONFLICT） */
-  runJob: (id: string) => request<JobRunLoose>(`/api/jobs/${encodeURIComponent(id)}/run`, { method: "POST" }),
+  runJob: (id: string, init?: RequestOptions) =>
+    request<JobRunLoose>(`/api/jobs/${encodeURIComponent(id)}/run`, {
+      method: "POST",
+      timeoutMs: LONG_TIMEOUT_MS,
+      ...init,
+    }),
   /** 运行记录（job_runs 视图，按时间升序） */
   jobRuns: (id: string) => request<JobRunLoose[]>(`/api/jobs/${encodeURIComponent(id)}/runs`),
 };
@@ -934,8 +984,8 @@ export const api3 = {
   runTask: (id: string) => request<{ ok: boolean }>(`/api/tasks/${id}/run`, { method: "POST" }),
   taskRuns: (id: string) => request<TaskRunLoose[]>(`/api/tasks/${id}/runs`),
 
-  listNotifications: (unreadOnly = false) =>
-    request<NotificationLoose[]>(`/api/notifications${unreadOnly ? "?unread=1" : ""}`),
+  listNotifications: (unreadOnly = false, init?: RequestOptions) =>
+    request<NotificationLoose[]>(`/api/notifications${unreadOnly ? "?unread=1" : ""}`, init),
   markAllRead: () =>
     request<{ ok: boolean }>("/api/notifications/read", { method: "POST", body: JSON.stringify({ all: true }) }),
   markRead: (seq: number) =>
@@ -1225,12 +1275,15 @@ export interface AnalyticsViewLoose {
 }
 
 export const apiCockpit = {
-  get: () => request<CockpitExtrasLoose>(`/api/cockpit?tz=${browserTzOffsetMinutes()}`),
+  get: (init?: RequestOptions) => request<CockpitExtrasLoose>(`/api/cockpit?tz=${browserTzOffsetMinutes()}`, init),
 };
 
 export const apiAnalytics = {
-  get: (range: AnalyticsRangeLoose) =>
-    request<AnalyticsViewLoose>(`/api/analytics?range=${encodeURIComponent(range)}&tz=${browserTzOffsetMinutes()}`),
+  get: (range: AnalyticsRangeLoose, init?: RequestOptions) =>
+    request<AnalyticsViewLoose>(
+      `/api/analytics?range=${encodeURIComponent(range)}&tz=${browserTzOffsetMinutes()}`,
+      init,
+    ),
 };
 
 // ── P2: 活卡片扩展 & 生活志 ──────────────────────────────────
@@ -1346,21 +1399,23 @@ export interface JournalEntriesPageLoose {
 }
 
 export const apiJournal = {
-  index: () => request<JournalIndexLoose>(`/api/journal/index?tz=${browserTzOffsetMinutes()}`),
-  day: (date: string) =>
-    request<DayCapsuleLoose>(`/api/journal/day?date=${encodeURIComponent(date)}&tz=${browserTzOffsetMinutes()}`),
-  edition: (kind: "week" | "month", key: string) =>
+  index: (init?: RequestOptions) =>
+    request<JournalIndexLoose>(`/api/journal/index?tz=${browserTzOffsetMinutes()}`, init),
+  day: (date: string, init?: RequestOptions) =>
+    request<DayCapsuleLoose>(`/api/journal/day?date=${encodeURIComponent(date)}&tz=${browserTzOffsetMinutes()}`, init),
+  edition: (kind: "week" | "month", key: string, init?: RequestOptions) =>
     request<PeriodEditionLoose>(
       `/api/journal/edition?kind=${encodeURIComponent(kind)}&key=${encodeURIComponent(key)}&tz=${browserTzOffsetMinutes()}`,
+      init,
     ),
-  artifacts: () => request<ArtifactsViewLoose>("/api/artifacts"),
-  entries: (input: { date?: string; kind?: string; limit?: number; offset?: number }) => {
+  artifacts: (init?: RequestOptions) => request<ArtifactsViewLoose>("/api/artifacts", init),
+  entries: (input: { date?: string; kind?: string; limit?: number; offset?: number }, init?: RequestOptions) => {
     const params = new URLSearchParams({ tz: String(browserTzOffsetMinutes()) });
     if (input.date) params.set("date", input.date);
     if (input.kind) params.set("kind", input.kind);
     if (input.limit !== undefined) params.set("limit", String(input.limit));
     if (input.offset !== undefined) params.set("offset", String(input.offset));
-    return request<JournalEntriesPageLoose>(`/api/journal/entries?${params.toString()}`);
+    return request<JournalEntriesPageLoose>(`/api/journal/entries?${params.toString()}`, init);
   },
   createEntry: (input: { date: string; kind?: JournalEntryLoose["kind"]; title?: string; content: string }) =>
     request<{ entry: JournalEntryLoose }>("/api/journal/entries", {
@@ -1417,7 +1472,8 @@ export interface GlobalSearchResultLoose {
 }
 
 export const apiExperiments = {
-  list: () => request<ExperimentViewLoose[]>(`/api/experiments?tz=${browserTzOffsetMinutes()}`),
+  list: (init?: RequestOptions) =>
+    request<ExperimentViewLoose[]>(`/api/experiments?tz=${browserTzOffsetMinutes()}`, init),
   create: (input: {
     title: string;
     hypothesis?: string;
@@ -1438,8 +1494,8 @@ export const apiExperiments = {
 };
 
 export const apiSearch = {
-  query: (q: string) =>
-    request<GlobalSearchResultLoose>(`/api/search?q=${encodeURIComponent(q)}&tz=${browserTzOffsetMinutes()}`),
+  query: (q: string, init?: RequestOptions) =>
+    request<GlobalSearchResultLoose>(`/api/search?q=${encodeURIComponent(q)}&tz=${browserTzOffsetMinutes()}`, init),
 };
 
 // ── 微信桥（2026-09-27）：iLink 扫码绑定 ──────────────────
@@ -1569,7 +1625,7 @@ export interface SyncApplyResult {
 }
 
 export const apiSync = {
-  syncOverview: () => request<SyncOverview>("/api/sync/overview"),
+  syncOverview: (init?: RequestOptions) => request<SyncOverview>("/api/sync/overview", init),
   saveSyncSettings: (input: {
     repoDir: string;
     branch: string;

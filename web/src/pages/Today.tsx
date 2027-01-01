@@ -5,6 +5,8 @@ import {
   api3,
   apiExperiments,
   apiW,
+  isRequestAborted,
+  request,
   type ChecklistPayloadLoose,
   type CockpitExtrasLoose,
   type CockpitHabitStripLoose,
@@ -72,25 +74,6 @@ interface GwMemoryItem {
   content: string;
   importance: number;
   createdTs: number;
-}
-
-/** 本地 fetch：仅用于 api.ts 未封装的网关端点（不修改 api.ts） */
-async function gwFetch<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(path, {
-    ...init,
-    headers: { "Content-Type": "application/json", ...(init?.headers ?? {}) },
-  });
-  if (!res.ok) {
-    let message = `请求失败（HTTP ${res.status}）`;
-    try {
-      const body = (await res.json()) as { error?: string; code?: string };
-      message = body.error || (body.code ? `${body.code}（HTTP ${res.status}）` : message);
-    } catch {
-      /* 保持状态码文案 */
-    }
-    throw new Error(message);
-  }
-  return (await res.json()) as T;
 }
 
 function notificationText(n: GwNotification): string {
@@ -1072,19 +1055,20 @@ export function Today({ onOpenExperiments }: { onOpenExperiments?: () => void } 
   });
   const [inboxBusy, setInboxBusy] = useState<string | null>(null);
   const lastRefreshRef = useRef<number>(0);
+  const signalRef = useRef<AbortSignal | undefined>(undefined);
 
   // 返回 Promise（2026-10-01 打卡即显）：行内乐观翻转后要等新数据落地再解锁，避免解锁瞬间仍在旧 props 上吃到二击
   const reload = useCallback(async () => {
     const reqId = ++todayReqRef.current;
     lastRefreshRef.current = Date.now(); // eslint-disable-line no-restricted-syntax -- 非日期语义：刷新节流计时
     try {
-      const next = normalizeToday(await api.today());
+      const next = normalizeToday(await api.today({ signal: signalRef.current }));
       if (reqId === todayReqRef.current) {
         setView(next);
         setError(null);
       }
     } catch (e) {
-      if (reqId === todayReqRef.current) setError(gwError(e));
+      if (reqId === todayReqRef.current && !isRequestAborted(e)) setError(gwError(e));
     }
   }, []);
 
@@ -1093,8 +1077,10 @@ export function Today({ onOpenExperiments }: { onOpenExperiments?: () => void } 
     const reqId = ++cockpitReqRef.current;
     try {
       const [notifs, pending] = await Promise.all([
-        gwFetch<GwNotification[]>("/api/notifications"),
-        gwFetch<{ items: GwMemoryItem[] }>("/api/memory/items?status=pending&limit=20"),
+        request<GwNotification[]>("/api/notifications", { signal: signalRef.current }),
+        request<{ items: GwMemoryItem[] }>("/api/memory/items?status=pending&limit=20", {
+          signal: signalRef.current,
+        }),
       ]);
       if (reqId !== cockpitReqRef.current) return;
       const unread = (notifs ?? []).find((n) => !n.read) ?? null;
@@ -1125,13 +1111,13 @@ export function Today({ onOpenExperiments }: { onOpenExperiments?: () => void } 
       setCockpitError(false);
       setCockpitErrorMsg(null);
     } catch (e) {
-      if (reqId === cockpitReqRef.current) {
+      if (reqId === cockpitReqRef.current && !isRequestAborted(e)) {
         setCockpitError(true);
         setCockpitErrorMsg(gwError(e));
       }
     }
     void apiExperiments
-      .list()
+      .list({ signal: signalRef.current })
       .then((list) => {
         if (reqId === cockpitReqRef.current) setActiveExp(list.find((e) => e.status === "active") ?? null);
       })
@@ -1143,13 +1129,14 @@ export function Today({ onOpenExperiments }: { onOpenExperiments?: () => void } 
   const reloadWidgets = useCallback(() => {
     // 失败不覆盖已有卡片、也不伪装成空态引导（评审 P2）：单独的失败行，下次挂载/操作自然重试
     void apiW
-      .listWidgets()
+      .listWidgets({ signal: signalRef.current })
       .then((list) => {
         setWidgets(normalizeWidgets(list));
         setWidgetsError(false);
         setWidgetsErrorMsg(null);
       })
       .catch((e) => {
+        if (isRequestAborted(e)) return;
         setWidgetsError(true);
         setWidgetsErrorMsg(gwError(e));
       });
@@ -1160,9 +1147,17 @@ export function Today({ onOpenExperiments }: { onOpenExperiments?: () => void } 
     reloadWidgets();
   }, [reload, reloadCockpit, reloadWidgets]);
 
-  useEffect(() => void reload(), [reload]);
-  useEffect(() => void reloadCockpit(), [reloadCockpit]);
-  useEffect(reloadWidgets, [reloadWidgets]);
+  useEffect(() => {
+    const controller = new AbortController();
+    signalRef.current = controller.signal;
+    void reload();
+    void reloadCockpit();
+    reloadWidgets();
+    return () => {
+      signalRef.current = undefined;
+      controller.abort();
+    };
+  }, [reload, reloadCockpit, reloadWidgets]);
 
   // 切回标签页静默刷新（>15s 节流，保证微信端打卡后回到网页即刻同步）
   useEffect(() => {

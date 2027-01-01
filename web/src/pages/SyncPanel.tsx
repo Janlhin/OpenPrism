@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   apiSync,
+  isRequestAborted,
   type SyncCommitReason,
   type SyncOverview,
   type SyncPlatform,
@@ -10,7 +11,7 @@ import {
 } from "../api";
 import { CheckSolidIcon, CloseIcon, InfoIcon } from "../icons";
 import { useI18n } from "../i18n";
-import { seamErrorText, seamFetch } from "./PlanRow";
+import { seamErrorText } from "./PlanRow";
 
 const inputCls =
   "w-full rounded-lg border border-line bg-surface px-3 py-2.5 font-mono text-[15px] text-ink outline-none transition focus:border-accent focus:ring-2 focus:ring-accent3";
@@ -156,32 +157,38 @@ export function SyncPanel() {
   // 仓库设置表单只在首次概览回来时播种一次；之后以用户填的为准，避免刷新覆盖正在编辑的内容
   const settingsSeeded = useRef(false);
 
-  const reload = useCallback(async () => {
-    try {
-      const o = await seamFetch<SyncOverview>("/api/sync/overview");
-      setOverview(o);
-      setUnready(null);
-      // 仓库设置表单只在首次概览回来时播种一次；之后以用户填的为准，避免刷新覆盖正在编辑的内容
-      if (!settingsSeeded.current) {
-        settingsSeeded.current = true;
-        setSettings({
-          repoDir: cleanStr(o.repoDir),
-          branch: cleanStr(o.branch),
-          authorName: cleanStr(o.authorName),
-          authorEmail: cleanStr(o.authorEmail),
-          enabled: o.enabled,
-        });
+  const reload = useCallback(
+    async (signal?: AbortSignal) => {
+      try {
+        const o = await apiSync.syncOverview({ signal });
+        setOverview(o);
+        setUnready(null);
+        // 仓库设置表单只在首次概览回来时播种一次；之后以用户填的为准，避免刷新覆盖正在编辑的内容
+        if (!settingsSeeded.current) {
+          settingsSeeded.current = true;
+          setSettings({
+            repoDir: cleanStr(o.repoDir),
+            branch: cleanStr(o.branch),
+            authorName: cleanStr(o.authorName),
+            authorEmail: cleanStr(o.authorEmail),
+            enabled: o.enabled,
+          });
+        }
+      } catch (e) {
+        if (isRequestAborted(e)) return;
+        // 网关不可达时禁用并展示 {error, code}，绝不留在「加载中…」
+        const text = seamErrorText(e);
+        setUnready(text);
+        setSettingsMsg({ ok: false, text: `${t("im.qq.gatewayDown")} · 网关暂不可达或服务异常：${text}` });
       }
-    } catch (e) {
-      // 网关不可达时禁用并展示 {error, code}，绝不留在「加载中…」
-      const text = seamErrorText(e);
-      setUnready(text);
-      setSettingsMsg({ ok: false, text: `${t("im.qq.gatewayDown")} · 网关暂不可达或服务异常：${text}` });
-    }
-  }, [t]);
+    },
+    [t],
+  );
 
   useEffect(() => {
-    void reload();
+    const controller = new AbortController();
+    void reload(controller.signal);
+    return () => controller.abort();
   }, [reload]);
 
   const enabledRemotes = overview?.remotes.filter((r) => r.enabled) ?? [];

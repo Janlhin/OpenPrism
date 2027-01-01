@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { isRequestAborted, request } from "../api";
 import { catColor } from "../catcolor";
 import { browserTzOffsetMinutes } from "../days";
-import { seamErrorText, seamFetch } from "./PlanRow";
+import { seamErrorText } from "./PlanRow";
 
 const WEEKS_OPTIONS = [2, 4] as const;
 
@@ -105,18 +106,25 @@ export function Gantt() {
   const [hideDone, setHideDone] = useState(false);
   const [pickedId, setPickedId] = useState<string | null>(null);
 
-  const load = useCallback(async () => {
-    try {
-      const tz = browserTzOffsetMinutes();
-      setView(await seamFetch<GanttGatewayView>(`/api/plans/gantt?tz=${tz}&offset=${offset}&weeks=${weeks}`));
-      setError(null);
-    } catch (e) {
-      setError(seamErrorText(e));
-    }
-  }, [offset, weeks]);
+  const load = useCallback(
+    async (signal?: AbortSignal) => {
+      try {
+        const tz = browserTzOffsetMinutes();
+        setView(
+          await request<GanttGatewayView>(`/api/plans/gantt?tz=${tz}&offset=${offset}&weeks=${weeks}`, { signal }),
+        );
+        setError(null);
+      } catch (e) {
+        if (!isRequestAborted(e)) setError(seamErrorText(e));
+      }
+    },
+    [offset, weeks],
+  );
 
   useEffect(() => {
-    void load();
+    const controller = new AbortController();
+    void load(controller.signal);
+    return () => controller.abort();
   }, [load]);
 
   // 切窗口 / 切周数后旧选中的条目可能已不在本段，直接收掉

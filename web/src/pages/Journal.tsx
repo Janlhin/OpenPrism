@@ -2,15 +2,15 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  api,
   apiJournal,
+  isRequestAborted,
   type ArtifactsViewLoose,
   type DayCapsuleLoose,
   type JournalIndexLoose,
   type PeriodEditionLoose,
-  type TodayView,
 } from "../api";
 import { fmtValue } from "../charts/utils";
-import { browserTzOffsetMinutes } from "../days";
 import { useLightbox } from "../lightbox";
 import { Markdown } from "../markdown";
 
@@ -29,22 +29,6 @@ function fmtSize(bytes: number): string {
 
 function gwMessage(e: unknown): string {
   return String((e as Error).message ?? e);
-}
-
-/** 本地 fetch：用于 api.ts 未封装的网关端点（不改 api.ts），错误体 {error, code} 归一为可读文案 */
-async function gwFetch<T>(path: string): Promise<T> {
-  const res = await fetch(path, { headers: { "Content-Type": "application/json" } });
-  if (!res.ok) {
-    let message = `请求失败（HTTP ${res.status}）`;
-    try {
-      const body = (await res.json()) as { error?: string; code?: string };
-      message = body.error || (body.code ? `${body.code}（HTTP ${res.status}）` : message);
-    } catch {
-      /* 保持状态码文案 */
-    }
-    throw new Error(message);
-  }
-  return (await res.json()) as T;
 }
 
 export function Journal({ initialTab = "day", initialDate }: { initialTab?: JournalTab; initialDate?: string }) {
@@ -66,6 +50,8 @@ export function Journal({ initialTab = "day", initialDate }: { initialTab?: Jour
   const [loading, setLoading] = useState(false);
   const dayReqRef = useRef(0);
   const artReqRef = useRef(0);
+  const editionReqRef = useRef(0);
+  const signalRef = useRef<AbortSignal | undefined>(undefined);
 
   useEffect(() => {
     setTab(initialTab);
@@ -77,10 +63,16 @@ export function Journal({ initialTab = "day", initialDate }: { initialTab?: Jour
 
   // 缝 A 回填（#246/#247）：生活志索引服务端聚合 + 分页（limit 教训 #73 内置）
   useEffect(() => {
+    const controller = new AbortController();
+    signalRef.current = controller.signal;
     apiJournal
-      .index()
+      .index({ signal: controller.signal })
       .then(setIndex)
       .catch(() => setIndex(null)); // 索引失败不打断主视图
+    return () => {
+      signalRef.current = undefined;
+      controller.abort();
+    };
   }, []);
 
   const loadDay = useCallback(async (d: string) => {
@@ -90,18 +82,19 @@ export function Journal({ initialTab = "day", initialDate }: { initialTab?: Jour
     setNotice(null);
     try {
       // date 为空时网关以 RTC 权威「今天」作答（S4/S5 零换算）
-      const data = await apiJournal.day(d);
+      const data = await apiJournal.day(d, { signal: signalRef.current });
       if (reqId !== dayReqRef.current) return;
       if (d === "" && data.date) setDate(data.date);
       setCapsule(data);
     } catch (e) {
-      if (reqId === dayReqRef.current) setError(gwMessage(e));
+      if (reqId === dayReqRef.current && !isRequestAborted(e)) setError(gwMessage(e));
     } finally {
-      if (reqId === dayReqRef.current) setLoading(false);
+      if (reqId === dayReqRef.current && !signalRef.current?.aborted) setLoading(false);
     }
   }, []);
 
   const loadEdition = useCallback(async (kind: "week" | "month", key: string) => {
+    const reqId = ++editionReqRef.current;
     if (!key) {
       setEdition(null);
       return;
@@ -110,13 +103,15 @@ export function Journal({ initialTab = "day", initialDate }: { initialTab?: Jour
     setError(null);
     setNotice(null);
     try {
-      const data = await apiJournal.edition(kind, key);
+      const data = await apiJournal.edition(kind, key, { signal: signalRef.current });
+      if (reqId !== editionReqRef.current) return;
       setEdition(data);
     } catch (e) {
+      if (reqId !== editionReqRef.current || isRequestAborted(e)) return;
       setEdition(null);
       setError(gwMessage(e));
     } finally {
-      setLoading(false);
+      if (reqId === editionReqRef.current && !signalRef.current?.aborted) setLoading(false);
     }
   }, []);
 
@@ -134,7 +129,7 @@ export function Journal({ initialTab = "day", initialDate }: { initialTab?: Jour
     setError(null);
     setNotice(null);
     try {
-      const today = await gwFetch<TodayView>(`/api/today?tz=${browserTzOffsetMinutes()}`);
+      const today = await api.today({ signal: signalRef.current });
       if (reqId !== artReqRef.current) return;
       const guides = (today.plans ?? [])
         .filter((p) => typeof p.details === "string" && p.details.trim() !== "")
@@ -148,9 +143,9 @@ export function Journal({ initialTab = "day", initialDate }: { initialTab?: Jour
       setArtifacts({ artifacts: [], planGuides: guides });
       setNotice("网关暂未提供 /api/artifacts，仅展示计划执行指南");
     } catch (e) {
-      if (reqId === artReqRef.current) setError(gwMessage(e));
+      if (reqId === artReqRef.current && !isRequestAborted(e)) setError(gwMessage(e));
     } finally {
-      if (reqId === artReqRef.current) setLoading(false);
+      if (reqId === artReqRef.current && !signalRef.current?.aborted) setLoading(false);
     }
   }, []);
 

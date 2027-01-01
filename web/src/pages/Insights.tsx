@@ -5,6 +5,7 @@ import {
   api2,
   apiAnalytics,
   apiExperiments,
+  isRequestAborted,
   type AnalyticsCategoryLoose,
   type AnalyticsRangeLoose,
   type AnalyticsViewLoose,
@@ -230,11 +231,12 @@ export function Insights({
   const mountedRef = useRef(true);
 
   // 网关无 /api/memory/topics 与 /api/experiments：主题从 /api/memory/items 派生，实验优雅降级
-  const loadRhythmExtras = useCallback(async () => {
+  const loadRhythmExtras = useCallback(async (signal?: AbortSignal) => {
     try {
       const [mRes, eRes] = await Promise.all([
-        api2.listMemoryItems({ status: "active", limit: 200 }),
-        apiExperiments.list().catch((e) => {
+        api2.listMemoryItems({ status: "active", limit: 200 }, { signal }),
+        apiExperiments.list({ signal }).catch((e) => {
+          if (isRequestAborted(e)) throw e;
           const status = (e as { status?: number }).status;
           if (mountedRef.current) setExpUnavailable(status === 404);
           return [] as ExperimentViewLoose[];
@@ -264,12 +266,15 @@ export function Insights({
       setExperiments(eRes);
       setRhythmErr(null);
     } catch (e) {
-      if (mountedRef.current) setRhythmErr(gwMessage(e));
+      if (mountedRef.current && !isRequestAborted(e)) setRhythmErr(gwMessage(e));
     }
   }, []);
 
   useEffect(() => {
-    if (tab === "rhythm") void loadRhythmExtras();
+    if (tab !== "rhythm") return;
+    const controller = new AbortController();
+    void loadRhythmExtras(controller.signal);
+    return () => controller.abort();
   }, [tab, loadRhythmExtras]);
 
   useEffect(() => {
@@ -283,13 +288,13 @@ export function Insights({
     setTab(initialTab);
   }, [initialTab]);
 
-  const load = useCallback(async (r: AnalyticsRangeLoose) => {
+  const load = useCallback(async (r: AnalyticsRangeLoose, signal?: AbortSignal) => {
     const reqId = ++reqIdRef.current;
     setLoading(true);
     setError(null);
     try {
       // 缝 A 回填（#246）：成长面板改走服务端聚合（/api/analytics），前端零换算
-      const res = await apiAnalytics.get(r);
+      const res = await apiAnalytics.get(r, { signal });
       if (!mountedRef.current || reqId !== reqIdRef.current) return;
       setData(res);
       setSelectedCat((prev) =>
@@ -298,15 +303,17 @@ export function Insights({
           : (res.metrics.categories[0]?.category ?? null),
       );
     } catch (e) {
-      if (!mountedRef.current || reqId !== reqIdRef.current) return;
+      if (!mountedRef.current || reqId !== reqIdRef.current || isRequestAborted(e)) return;
       setError(gwMessage(e));
     } finally {
-      if (mountedRef.current && reqId === reqIdRef.current) setLoading(false);
+      if (mountedRef.current && reqId === reqIdRef.current && !signal?.aborted) setLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    void load(range);
+    const controller = new AbortController();
+    void load(range, controller.signal);
+    return () => controller.abort();
   }, [load, range]);
 
   const activeCategory =

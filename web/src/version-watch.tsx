@@ -17,7 +17,7 @@ export function VersionWatch() {
     let stopped = false;
     const check = async () => {
       try {
-        const html = await fetch("/", { cache: "no-store" }).then((r) => r.text());
+        const html = await fetch("/", { cache: "no-store", signal: AbortSignal.timeout(10_000) }).then((r) => r.text());
         const latest = BUNDLE_RE.exec(html)?.[1] ?? "";
         const mine = currentBundle();
         if (!stopped && latest !== "" && mine !== "" && latest !== mine) setStale(true);

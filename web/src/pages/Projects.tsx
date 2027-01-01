@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { api, type PlanViewV2 } from "../api";
+import { api, isRequestAborted, request, type PlanViewV2 } from "../api";
 import { catColor } from "../catcolor";
 import { daysUntil } from "../days";
-import { normalizeGatewayPlan, seamErrorText, seamFetch } from "./PlanRow";
+import { normalizeGatewayPlan, seamErrorText } from "./PlanRow";
 
 /**
  * 项目总览（工作台化二期）：把「清单」当成项目看。
@@ -106,31 +106,34 @@ export function Projects() {
   const [busy, setBusy] = useState(false);
   const [openId, setOpenId] = useState<string | null>(null);
 
-  const reload = useCallback(async () => {
+  const reload = useCallback(async (signal?: AbortSignal) => {
     try {
       // 服务端 today 是日差/逾期判断的锚点；顺带在 /api/plans 不可用时复用其计划投影
-      const todayView = await api.today();
+      const todayView = await api.today({ signal });
       setToday(todayView.date);
       const [plansRaw, lists] = await Promise.all([
         // 优先读计划清单端点；网关尚未实现 GET /api/plans 时退回 /api/today 的计划投影
-        seamFetch<unknown[]>("/api/plans").catch(async (e: unknown) => {
+        request<unknown[]>("/api/plans", { signal }).catch(async (e: unknown) => {
+          if (isRequestAborted(e)) throw e;
           const err = e as Error & { code?: string };
           if (err.code !== "NOT_FOUND") throw e;
           setDegraded(`网关尚未开放 GET /api/plans，已用 /api/today 的计划投影只读展示（${seamErrorText(e)}）`);
           return todayView.plans ?? [];
         }),
-        api.listContainers(),
+        api.listContainers({ signal }),
       ]);
       setPlans(plansRaw.map((p) => normalizeGatewayPlan(p, todayView.date)));
       setContainers(lists.map((c) => ({ containerId: c.containerId, name: c.name })));
       setError(null);
     } catch (e) {
-      setError(seamErrorText(e));
+      if (!isRequestAborted(e)) setError(seamErrorText(e));
     }
   }, []);
 
   useEffect(() => {
-    void reload();
+    const controller = new AbortController();
+    void reload(controller.signal);
+    return () => controller.abort();
   }, [reload]);
 
   const { cards, ungrouped, stats } = useMemo(() => {
