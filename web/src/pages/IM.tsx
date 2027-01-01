@@ -277,9 +277,11 @@ export function IM() {
   const [qqBusy, setQqBusy] = useState(false);
   const [imStatuses, setImStatuses] = useState<ImChannelStatus[]>([]);
   const [overseas, setOverseas] = useState<Record<string, { configured: boolean; public: Record<string, string> }>>({});
-  // 扫码状态轮询代数与在途请求中止器：关闭弹层/过期/卸载时旧循环退场
+  // 扫码状态轮询代数、在途请求中止器与挂载标记：关闭弹层/过期/卸载时旧循环退场
   const pollGenRef = useRef(0);
   const pollAbortRef = useRef<AbortController | null>(null);
+  const bindAbortRef = useRef<AbortController | null>(null);
+  const mountedRef = useRef(true);
 
   const refresh = useCallback(async () => {
     try {
@@ -350,14 +352,17 @@ export function IM() {
     }
   };
 
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
       pollGenRef.current += 1;
       pollAbortRef.current?.abort();
       pollAbortRef.current = null;
-    },
-    [],
-  );
+      bindAbortRef.current?.abort();
+      bindAbortRef.current = null;
+    };
+  }, []);
 
   useEffect(() => {
     void refresh();
@@ -397,16 +402,16 @@ export function IM() {
           try {
             round = await apiIm.bindStatus(qrcode, abort.signal);
           } catch (e) {
-            if (pollGenRef.current !== gen) return;
+            if (!mountedRef.current || pollGenRef.current !== gen) return;
             setError(`查询扫码状态失败：${(e as Error).message}`);
             return;
           }
-          if (pollGenRef.current !== gen) return;
+          if (!mountedRef.current || pollGenRef.current !== gen) return;
           if (round.status === "confirmed") {
             pollGenRef.current += 1; // 停轮询
             setQr(null);
             setPhase("idle");
-            await refresh();
+            if (mountedRef.current) await refresh();
             return;
           }
           if (round.status === "expired") {
@@ -423,10 +428,14 @@ export function IM() {
   );
 
   const startBind = useCallback(async () => {
+    const bindAbort = new AbortController();
+    bindAbortRef.current = bindAbort;
     setBusy(true);
     setError(null);
     try {
-      const next = await apiIm.bindQRCode();
+      const next = await apiIm.bindQRCode(bindAbort.signal);
+      // 组件可能已在 await 期间卸载：此时 pollGenRef 自增已被卸载 cleanup 执行，再自增会碰撞旧代数
+      if (!mountedRef.current) return;
       pollAbortRef.current?.abort();
       pollGenRef.current += 1;
       const gen = pollGenRef.current;
@@ -434,9 +443,11 @@ export function IM() {
       setPhase("waiting");
       void pollStatus(next.qrcode, gen);
     } catch (e) {
+      if (!mountedRef.current) return;
       setError(`获取登录二维码失败：${(e as Error).message}`);
     } finally {
-      setBusy(false);
+      if (bindAbortRef.current === bindAbort) bindAbortRef.current = null;
+      if (mountedRef.current) setBusy(false);
     }
   }, [pollStatus]);
 
