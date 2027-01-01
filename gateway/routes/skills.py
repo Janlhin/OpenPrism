@@ -8,7 +8,8 @@
 - #70：产物扫描有数量/单文件/总字节上限；
 - #77 / #32：所有 docker CLI 调用带超时，失败容器用独立短超时 `rm -f` 清理；原始错误只写服务端日志，
   对用户仅给可读中文摘要 + 稳定错误码，不泄漏路径/子进程输出；
-- #205：SSE 客户端断连（BrokenPipe/ConnectionReset）立即终止推送并注销订阅者，另带心跳。
+- #205：SSE 客户端断连（BrokenPipe/ConnectionReset）立即终止推送并注销订阅者，另带心跳；
+- #362：安装有界并发池 + 按用户限额（满则 429），失败/被拒安装目录按 TTL 与数量上限回收。
 """
 
 from __future__ import annotations
@@ -178,7 +179,14 @@ class ProgressHub:
 HUB = ProgressHub()
 
 
-# ── 安装队列（单工作线程串行链） ──────────────────────────────
+# ── 安装队列（有界并发池 + 按用户限额，#362） ─────────────────
+MAX_INSTALL_WORKERS = 4            # 全局并发安装上限
+MAX_INSTALL_QUEUE = 32             # 待装队列硬上限（满则 429）
+MAX_PER_USER_INSTALLING = 2        # 单用户运行中 + 待装上限（防单用户占满池）
+FAILED_INSTALL_DIR_TTL_MS = 24 * 3600 * 1000  # 失败目录保留重试窗口
+MAX_FAILED_INSTALL_DIRS = 64       # 失败目录数量硬上限
+
+
 class _Job:
     def __init__(self, uid: str, sid: str, *, db: GatewayDB, data_dir: Path) -> None:
         self.uid = uid
@@ -188,24 +196,39 @@ class _Job:
 
 
 class InstallQueue:
-    """全局单工作线程：安装串行执行，绝不并发跑 docker。"""
+    """有界并发池：队列与单用户在飞数均设上限，慢安装不再队头阻塞其他用户（#362）。"""
 
     def __init__(self) -> None:
         self._jobs: queue.Queue[_Job] = queue.Queue()
-        self._started = False
+        self._workers: list[threading.Thread] = []
+        self._active: dict[str, int] = {}
+        self._pending: dict[str, int] = {}
         self._lock = threading.Lock()
 
+    def _start_workers(self) -> None:
+        self._workers = [t for t in self._workers if t.is_alive()]
+        while len(self._workers) < MAX_INSTALL_WORKERS:
+            idx = len(self._workers) + 1
+            thread = threading.Thread(target=self._worker, name=f"gw-skill-install-{idx}", daemon=True)
+            thread.start()
+            self._workers.append(thread)
+
     def enqueue(self, job: _Job) -> None:
+        reap_failed_dirs(job.db, job.data_dir)
         with self._lock:
-            if not self._started:
-                thread = threading.Thread(target=self._worker, name="gw-skill-install", daemon=True)
-                thread.start()
-                self._started = True
-        self._jobs.put(job)
+            in_flight = self._active.get(job.uid, 0) + self._pending.get(job.uid, 0)
+            if in_flight >= MAX_PER_USER_INSTALLING or self._jobs.qsize() >= MAX_INSTALL_QUEUE:
+                raise RouteError(429, "安装队列已满，请稍后重试", "SKILL_INSTALL_QUEUE_FULL")
+            self._pending[job.uid] = self._pending.get(job.uid, 0) + 1
+            self._start_workers()
+            self._jobs.put_nowait(job)
 
     def _worker(self) -> None:
         while True:
             job = self._jobs.get()
+            with self._lock:
+                self._pending[job.uid] -= 1
+                self._active[job.uid] = self._active.get(job.uid, 0) + 1
             try:
                 run_install_pipeline(job)
             except Exception as exc:  # noqa: BLE001 - 管线兜底：转 failed 事件
@@ -217,6 +240,11 @@ class InstallQueue:
                     "code": "SKILL_INSTALL_FAILED",
                 })
                 _mark_failed(job.db, job.uid, job.sid, message)
+            finally:
+                with self._lock:
+                    self._active[job.uid] -= 1
+                    if self._active[job.uid] == 0:
+                        del self._active[job.uid]
 
 
 QUEUE = InstallQueue()
@@ -225,6 +253,22 @@ QUEUE = InstallQueue()
 # ── 小工具 ───────────────────────────────────────────────────
 def skill_dir(data_dir: Path, uid: str, sid: str) -> Path:
     return data_dir / "skills" / uid / sid
+
+
+def reap_failed_dirs(db: GatewayDB, data_dir: Path, *, now: int | None = None) -> int:
+    """按 TTL 与数量上限回收失败技能的本地目录（#362）；DB 记录保留供用户查看错误。"""
+    ts = now_ms() if now is None else now
+    with db.transaction() as conn:
+        rows = conn.execute(
+            "SELECT id, uid, updated_ts FROM gw_skills WHERE status = 'failed' ORDER BY updated_ts"
+        ).fetchall()
+    expired = [r for r in rows if ts - r["updated_ts"] > FAILED_INSTALL_DIR_TTL_MS]
+    recent = [r for r in rows if ts - r["updated_ts"] <= FAILED_INSTALL_DIR_TTL_MS]
+    excess = max(0, len(recent) - MAX_FAILED_INSTALL_DIRS)
+    doomed = expired + recent[:excess]
+    for row in doomed:
+        shutil.rmtree(skill_dir(data_dir, row["uid"], row["id"]), ignore_errors=True)
+    return len(doomed)
 
 
 def _skill_row(db: GatewayDB, uid: str, sid: str) -> dict[str, Any] | None:
@@ -240,7 +284,7 @@ def _update_skill(db: GatewayDB, uid: str, sid: str, patch: dict[str, Any]) -> N
     if not fields:
         return
     assignments = ", ".join(f"{k} = ?" for k in fields)
-    with db.transaction() as conn:
+    with db.write_transaction() as conn:  # 并发安装 worker 可能同时写库
         conn.execute(
             f"UPDATE gw_skills SET {assignments}, updated_ts = ? WHERE id = ? AND uid = ?",
             (*(fields[k] for k in fields), now_ms(), sid, uid),
@@ -662,7 +706,13 @@ def _queue_after_extract(ctx: Context, *, data: bytes, source_note: str) -> tupl
         shutil.move(str(root), str(skill_root))
         HUB.reset(f"{ctx.uid}/{sid}")
         _emit(ctx.uid, sid, "container", 5, source_note)
-        QUEUE.enqueue(_Job(ctx.uid, sid, db=ctx.deps.db, data_dir=ctx.deps.config.data_dir))
+        try:
+            QUEUE.enqueue(_Job(ctx.uid, sid, db=ctx.deps.db, data_dir=ctx.deps.config.data_dir))
+        except RouteError:  # #362：队列满拒绝时不得留下孤立行与安装目录
+            with ctx.deps.db.write_transaction() as conn:
+                conn.execute("DELETE FROM gw_skills WHERE id = ? AND uid = ?", (sid, ctx.uid))
+            shutil.rmtree(skill_root, ignore_errors=True)
+            raise
         return 200, {"id": sid}
     finally:
         if dest_root.exists():
@@ -728,7 +778,13 @@ def post_skill_retry(ctx: Context) -> tuple[int, dict[str, Any]]:
     _update_skill(ctx.deps.db, ctx.uid, row["id"], {"status": "installing", "install_error": None})
     HUB.reset(f"{ctx.uid}/{row['id']}")
     _emit(ctx.uid, row["id"], "container", 5, "重试安装")
-    QUEUE.enqueue(_Job(ctx.uid, row["id"], db=ctx.deps.db, data_dir=ctx.deps.config.data_dir))
+    try:
+        QUEUE.enqueue(_Job(ctx.uid, row["id"], db=ctx.deps.db, data_dir=ctx.deps.config.data_dir))
+    except RouteError:  # #362：拒绝重试时恢复原状态，目录仍受失败目录 TTL 回收
+        _update_skill(ctx.deps.db, ctx.uid, row["id"], {
+            "status": row["status"], "install_error": row["install_error"],
+        })
+        raise
     return 200, {"id": row["id"]}
 
 
@@ -832,8 +888,9 @@ def progress_stream(
     return gen()
 
 
-def cleanup_stale_installs(db: GatewayDB, *, stale_ms: int = 6 * 3600 * 1000) -> int:
-    """启动/巡检兜底：把长期卡在 installing 的技能标记失败（进程重启后的自愈）。"""
+def cleanup_stale_installs(db: GatewayDB, *, stale_ms: int = 6 * 3600 * 1000,
+                           data_dir: Path | None = None) -> int:
+    """启动/巡检兜底：把长期卡在 installing 的技能标记失败（进程重启后的自愈），并回收失败目录。"""
     cutoff = now_ms() - stale_ms
     with db.transaction() as conn:
         rows = conn.execute(
@@ -844,4 +901,6 @@ def cleanup_stale_installs(db: GatewayDB, *, stale_ms: int = 6 * 3600 * 1000) ->
                 "UPDATE gw_skills SET status = 'failed', install_error = ?, updated_ts = ? WHERE id = ? AND uid = ?",
                 ("安装超时（网关重启或管线停滞）", now_ms(), row["id"], row["uid"]),
             )
+    if data_dir is not None:
+        reap_failed_dirs(db, data_dir)
     return len(rows)

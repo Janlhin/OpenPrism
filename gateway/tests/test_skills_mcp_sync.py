@@ -1133,6 +1133,132 @@ class ProgressHubBoundsTest(SyncRoutesBaseTest):
         self.assertNotIn("RuntimeError", json.dumps(events, ensure_ascii=False))
 
 
+class InstallQueueBoundsTest(SyncRoutesBaseTest):
+    """#362：有界并发、按用户隔离、队列满拒绝与失败目录回收（事件同步，零真实计时断言）。"""
+
+    def make_job(self, uid: str, sid: str) -> SK._Job:
+        return SK._Job(uid, sid, db=self.db, data_dir=self.data)
+
+    def wait_event(self, ev: threading.Event) -> None:
+        self.assertTrue(ev.wait(5), "同步事件未在时限内触发")
+
+    def test_queue_bounded_rejects_429(self) -> None:
+        started, release, finished = threading.Event(), threading.Event(), threading.Event()
+
+        def pipeline(job: SK._Job) -> None:
+            started.set()
+            release.wait(5)
+            if job.sid == "waiting":
+                finished.set()
+
+        q = SK.InstallQueue()
+        with mock.patch.object(SK, "run_install_pipeline", pipeline), \
+                mock.patch.object(SK, "MAX_INSTALL_WORKERS", 1), \
+                mock.patch.object(SK, "MAX_INSTALL_QUEUE", 1), \
+                mock.patch.object(SK, "MAX_PER_USER_INSTALLING", 3):
+            q.enqueue(self.make_job(UID1, "slow"))
+            self.wait_event(started)
+            q.enqueue(self.make_job(UID1, "waiting"))
+            self.assertEqual(q._jobs.qsize(), 1)
+            with self.assertRaises(H.RouteError) as caught:
+                q.enqueue(self.make_job(UID1, "overflow"))
+            self.assertEqual((caught.exception.status, caught.exception.code),
+                             (429, "SKILL_INSTALL_QUEUE_FULL"))
+            self.assertEqual(q._jobs.qsize(), 1)
+            release.set()
+            self.wait_event(finished)
+
+    def test_slow_user_does_not_block_other_user(self) -> None:
+        slow_started, slow_release, slow_done, fast_done = (
+            threading.Event(), threading.Event(), threading.Event(), threading.Event()
+        )
+
+        def pipeline(job: SK._Job) -> None:
+            if job.uid == UID1:
+                slow_started.set()
+                slow_release.wait(5)
+                slow_done.set()
+            else:
+                fast_done.set()
+
+        q = SK.InstallQueue()
+        with mock.patch.object(SK, "run_install_pipeline", pipeline), \
+                mock.patch.object(SK, "MAX_INSTALL_WORKERS", 2), \
+                mock.patch.object(SK, "MAX_INSTALL_QUEUE", 4), \
+                mock.patch.object(SK, "MAX_PER_USER_INSTALLING", 1):
+            q.enqueue(self.make_job(UID1, "slow"))
+            self.wait_event(slow_started)
+            q.enqueue(self.make_job(UID2, "fast"))
+            self.wait_event(fast_done)  # UID1 仍阻塞时 UID2 已完成
+            self.assertFalse(slow_release.is_set())
+            with self.assertRaises(H.RouteError) as caught:
+                q.enqueue(self.make_job(UID1, "second"))
+            self.assertEqual(caught.exception.status, 429)  # 单用户限额生效
+            slow_release.set()
+            self.wait_event(slow_done)
+
+    def test_queue_full_rejection_removes_skill_dir(self) -> None:
+        started, release, finished = threading.Event(), threading.Event(), threading.Event()
+
+        def pipeline(job: SK._Job) -> None:
+            started.set()
+            release.wait(5)
+            if job.sid == "queued-filler":
+                finished.set()
+
+        q = SK.InstallQueue()
+        with mock.patch.object(SK, "run_install_pipeline", pipeline), \
+                mock.patch.object(SK, "MAX_INSTALL_WORKERS", 1), \
+                mock.patch.object(SK, "MAX_INSTALL_QUEUE", 1), \
+                mock.patch.object(SK, "MAX_PER_USER_INSTALLING", 3), \
+                mock.patch.object(SK, "QUEUE", q):
+            q.enqueue(self.make_job(UID1, "blocker"))
+            self.wait_event(started)
+            q.enqueue(self.make_job(UID1, "queued-filler"))
+            user_root = self.data / "skills" / UID1
+            before = sorted(p.name for p in user_root.iterdir()) if user_root.exists() else []
+            data = make_zip({"SKILL.md": SKILL_MD})
+            with self.assertRaises(H.RouteError) as caught:
+                SK.install_zip_upload(UID1, make_multipart(data), "multipart/form-data; boundary=x", self.ctx())
+            self.assertEqual((caught.exception.status, caught.exception.code),
+                             (429, "SKILL_INSTALL_QUEUE_FULL"))
+            after = sorted(p.name for p in user_root.iterdir()) if user_root.exists() else []
+            self.assertEqual(after, before)
+            with self.db.transaction() as conn:
+                self.assertEqual(conn.execute("SELECT COUNT(*) FROM gw_skills WHERE uid = ?", (UID1,)).fetchone()[0], 0)
+            release.set()
+            self.wait_event(finished)
+
+    def test_failed_dirs_reclaimed_by_ttl_and_count_cap(self) -> None:
+        base = 1_700_000_000_000
+        ttl = SK.FAILED_INSTALL_DIR_TTL_MS
+        rows = [
+            ("expired", "failed", base - ttl - 1),
+            ("old-kept", "failed", base - 10),
+            ("new-kept", "failed", base),
+            ("ready-old", "ready", base - ttl - 1),
+        ]
+        with self.db.transaction() as conn:
+            for sid, status, ts in rows:
+                conn.execute(
+                    "INSERT INTO gw_skills (id, uid, name, status, created_ts, updated_ts)"
+                    " VALUES (?, ?, ?, ?, ?, ?)", (sid, UID1, sid, status, ts, ts),
+                )
+        for sid, _, _ in rows:
+            root = SK.skill_dir(self.data, UID1, sid)
+            root.mkdir(parents=True)
+            (root / "SKILL.md").write_bytes(SKILL_MD)
+        with mock.patch.object(SK, "MAX_FAILED_INSTALL_DIRS", 1):
+            reclaimed = SK.reap_failed_dirs(self.db, self.data, now=base)
+        self.assertEqual(reclaimed, 2)  # 过期目录 + 超出数量上限的最旧失败目录
+        self.assertFalse(SK.skill_dir(self.data, UID1, "expired").exists())
+        self.assertFalse(SK.skill_dir(self.data, UID1, "old-kept").exists())
+        self.assertTrue(SK.skill_dir(self.data, UID1, "new-kept").exists())
+        self.assertTrue(SK.skill_dir(self.data, UID1, "ready-old").exists())
+        with self.db.transaction() as conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM gw_skills").fetchone()[0], 4)
+
+
 class TarArchiveTest(SyncRoutesBaseTest):
     """P0-1：tar/tar.gz 分支的路径穿越、非常规成员、坏包 400 与 tar bomb。"""
 
