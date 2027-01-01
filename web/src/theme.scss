@@ -16,8 +16,9 @@
   --accent: #2f6b4f;
   --accent-2: #24523c;
   --accent-3: #e4efe9;
-  --warm: #b98a3e;
+  --warm: #876022;
   --warm-2: #f3ead8;
+  --warm-3: #876022; /* 白字徽标/按钮背景：对 #fff 5.64:1，对浅底文字亦满足 AA */
 }
 
 [data-theme="dark"] {
@@ -35,6 +36,7 @@
   --accent-3: #1c2a20;
   --warm: #c99a5b;
   --warm-2: #2b231a;
+  --warm-3: #7a5526; /* 白字徽标/按钮背景：对 #fff 6.66:1；--warm 保留作深底暖色文字 */
 }
 
 * {

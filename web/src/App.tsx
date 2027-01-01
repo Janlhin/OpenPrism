@@ -287,7 +287,7 @@ function SidebarContent({
         <Icon className="h-5 w-5 shrink-0" />
         <span className="flex-1 text-left">{label}</span>
         {badge !== undefined && badge > 0 && (
-          <span className="num rounded-full bg-warm px-2 py-0.5 text-[11px] font-semibold text-white">{badge}</span>
+          <span className="num rounded-full bg-warm3 px-2 py-0.5 text-[11px] font-semibold text-white">{badge}</span>
         )}
       </button>
     );
@@ -718,7 +718,7 @@ function Shell({
           </button>
           <span className="flex-1 truncate text-[15px] font-semibold text-ink">{t(viewTitleKey(view))}</span>
           {unread > 0 && view !== "task" && (
-            <span className="num rounded-full bg-warm px-2 py-0.5 text-[11px] font-semibold text-white">{unread}</span>
+            <span className="num rounded-full bg-warm3 px-2 py-0.5 text-[11px] font-semibold text-white">{unread}</span>
           )}
         </header>
 

@@ -245,7 +245,7 @@ export function AttachmentTray({
             <button
               type="button"
               title="移除"
-              className="absolute -right-1.5 -top-1.5 flex h-5 w-5 items-center justify-center rounded-full bg-warm text-[11px] font-bold text-white"
+              className="absolute -right-1.5 -top-1.5 flex h-5 w-5 items-center justify-center rounded-full bg-warm3 text-[11px] font-bold text-white"
               onClick={() => onChange(items.filter((each) => each.id !== item.id))}
             >
               ×

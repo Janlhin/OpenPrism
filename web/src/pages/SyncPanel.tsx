@@ -957,7 +957,7 @@ export function SyncPanel() {
                   <button
                     type="button"
                     disabled={dangerBusy !== null}
-                    className="shrink-0 rounded-lg bg-warm px-3 py-1.5 text-xs font-semibold text-white transition hover:opacity-90 disabled:opacity-60"
+                    className="shrink-0 rounded-lg bg-warm3 px-3 py-1.5 text-xs font-semibold text-white transition hover:opacity-90 disabled:opacity-60"
                     onClick={() => void runForcePush()}
                   >
                     {dangerBusy === "force" ? "执行中…" : "确认覆盖远端历史"}
@@ -1004,7 +1004,7 @@ export function SyncPanel() {
                   <button
                     type="button"
                     disabled={dangerBusy !== null}
-                    className="shrink-0 rounded-lg bg-warm px-3 py-1.5 text-xs font-semibold text-white transition hover:opacity-90 disabled:opacity-60"
+                    className="shrink-0 rounded-lg bg-warm3 px-3 py-1.5 text-xs font-semibold text-white transition hover:opacity-90 disabled:opacity-60"
                     onClick={() => void runPull()}
                   >
                     {dangerBusy === "pull" ? "执行中…" : "确认覆盖本地未提交改动"}
@@ -1050,7 +1050,7 @@ export function SyncPanel() {
                   <button
                     type="button"
                     disabled={dangerBusy !== null}
-                    className="shrink-0 rounded-lg bg-warm px-3 py-1.5 text-xs font-semibold text-white transition hover:opacity-90 disabled:opacity-60"
+                    className="shrink-0 rounded-lg bg-warm3 px-3 py-1.5 text-xs font-semibold text-white transition hover:opacity-90 disabled:opacity-60"
                     onClick={() => void runApply()}
                   >
                     {dangerBusy === "apply" ? "执行中…" : "确认覆盖本机数据"}
