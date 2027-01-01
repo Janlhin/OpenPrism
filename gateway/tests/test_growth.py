@@ -30,6 +30,8 @@ from gateway.im.persist import (
     PersistentBindingStore,
 )
 from gateway.im.registry import ImRegistry
+from gateway.routes import growth as G
+from gateway.routes import handlers as H
 from gateway.routes import store as route_store
 from gateway.routes.growth import _safe_log_name
 from gateway.rtc_client import RtcClient
@@ -195,6 +197,111 @@ class GrowthEndpointsTest(unittest.TestCase):
         self.assertEqual(week["endDate"], "2027-01-03")
         status, body = self.req("GET", "/api/journal/edition?kind=decade&key=2020&tz=0")
         self.assertEqual(status, 400)
+
+    # ── #366：SQL 按日聚合与全量加载口径逐字段一致（确定性固定时间戳） ──
+    def test_journal_index_sql_aggregation_matches_full_load(self) -> None:
+        uid = self.uid()
+        day = 86_400_000
+        with self.app.db.transaction() as conn:
+            conn.executemany(
+                "INSERT INTO ledger (uid, kind, ts, payload_json, voided) VALUES (?,?,?,?,?)",
+                [(uid, "event", FIXED_TS - (i % 9) * day + (i % 4) * 3_600_000,
+                  json.dumps({"category": ("咖啡", "", None, "运动")[i % 4], "value": i}, ensure_ascii=False),
+                  1 if i % 7 == 0 else 0) for i in range(36)]
+                + [("other", "event", FIXED_TS, json.dumps({"category": "他人"}), 0)],
+            )
+            conn.executemany(
+                "INSERT INTO ledger (uid, kind, ts, payload_json, voided) VALUES (?,?,?,?,?)",
+                [(uid, "checkin", FIXED_TS - (i % 6) * day,
+                  json.dumps({"planId": "p1", "done": i % 5 != 0}),
+                  1 if i % 11 == 0 else 0) for i in range(18)],
+            )
+            conn.executemany(
+                "INSERT INTO memory_items (id, uid, kind, status, content, created_ts, updated_ts) "
+                "VALUES (?,?,?,?,?,?,?)",
+                [(f"m{i}", uid, "fact", "active", f"记忆{i}",
+                  FIXED_TS - (i % 7) * day, FIXED_TS - (i % 3) * day) for i in range(21)],
+            )
+        store = self.app.route_store
+        for i in range(15):
+            n = store.add_notification(uid, "code", {"text": f"通知{i}"})
+            with self.app.db.transaction() as conn:
+                conn.execute(
+                    "UPDATE gw_notifications SET created_ts = ? WHERE seq = ?",
+                    (FIXED_TS - (i % 5) * day, n["seq"]),
+                )
+        self.req("POST", "/api/journal/entries", {"date": "2026-12-29", "content": "条目"})
+        conv = self.req("POST", "/api/conversations", {"title": "会话"})[1]
+        self.seed_conversation_log(conv["id"], "用户问题", "助手回答")
+
+        deps = H.Deps(db=self.app.db, rtc=self.app.rtc, config=self.app.config)
+        for tz in (0, 480, -300):
+            ctx = H.Context(
+                uid=uid, method="GET", path="/api/journal/index", params={},
+                query={"tz": [str(tz)]}, body={}, deps=deps, store=store,
+            )
+            counts: dict[str, dict[str, int]] = {}
+
+            def bucket(d: str) -> dict[str, int]:
+                return counts.setdefault(
+                    d, {"date": d, "flows": 0, "checkins": 0, "messages": 0, "photos": 0, "entries": 0}
+                )
+
+            # 与改造前 get_journal_index 相同口径逐行归桶，作为对照基准
+            for f in G._load_flows(ctx, tz):
+                bucket(f["date"])["flows"] += 1
+            for c in G._load_checkins(ctx, tz):
+                bucket(c["date"])["checkins"] += 1
+            for m in G._load_memories(ctx, tz=tz):
+                bucket(G._bucket_date(m["createdTs"], tz))
+            for n in G._load_notifications(ctx, tz=tz):
+                bucket(G._bucket_date(n["createdTs"], tz))
+            for e in G._conversation_events(ctx, tz):
+                if e["role"] == "user":
+                    bucket(e["date"])["messages"] += 1
+            for entry_date, count in store.count_journal_by_date(uid):
+                bucket(entry_date)["entries"] += count
+
+            ordered = sorted(counts.values(), key=lambda b: b["date"], reverse=True)
+            status, index = self.req("GET", f"/api/journal/index?tz={tz}&limit=366")
+            self.assertEqual(status, 200)
+            self.assertEqual(index["activeDates"], ordered)
+            self.assertEqual(index["weeks"], sorted({G._week_key(b["date"]) for b in ordered[:60]}, reverse=True))
+            self.assertEqual(index["months"], sorted({b["date"][:7] for b in ordered[:60]}, reverse=True))
+
+    # ── #366：执行计划无排序临时 B-TREE，5 万行 ledger 只回传活跃日期行 ──
+    def test_journal_index_date_aggregation_plan_and_scan_bound(self) -> None:
+        uid = self.uid()
+        cap = route_store.MAX_SCAN_ROWS
+        plans = [
+            (sql, (0, uid, cap)) for sql in route_store._JOURNAL_DATE_COUNT_SQL.values()
+        ] + [
+            ("SELECT * FROM memory_items WHERE uid = ? ORDER BY updated_ts DESC LIMIT ?", (uid, cap)),
+            ("SELECT * FROM gw_notifications WHERE uid = ? ORDER BY seq DESC LIMIT ?", (uid, cap)),
+        ]
+        with self.app.db.transaction() as conn:
+            for sql, args in plans:
+                details = [r[3] for r in conn.execute("EXPLAIN QUERY PLAN " + sql, args).fetchall()]
+                self.assertNotIn("USE TEMP B-TREE FOR ORDER BY", details, sql)
+                # GROUP BY 的临时排序仅作用于不超过活跃日期数的分组键，不排序明细行
+                for detail in details:
+                    if "TEMP B-TREE" in detail:
+                        self.assertIn("FOR GROUP BY", detail)
+
+        day = 86_400_000
+        with self.app.db.transaction() as conn:
+            conn.executemany(
+                "INSERT INTO ledger (uid, kind, ts, payload_json) VALUES (?, 'event', ?, ?)",
+                [(uid, FIXED_TS - (i // 500) * day, json.dumps({"category": "聚合测试", "value": i}))
+                 for i in range(50_000)],
+            )
+        by_date = self.app.route_store.count_journal_sources_by_date(uid, 0)
+        self.assertEqual(len(by_date["flows"]), cap // 500)
+        self.assertLessEqual(sum(len(v) for v in by_date.values()), 366)
+        status, index = self.req("GET", "/api/journal/index?tz=0&limit=366")
+        self.assertEqual(status, 200)
+        self.assertEqual(len(index["activeDates"]), cap // 500)
+        self.assertTrue(all(b["flows"] == 500 for b in index["activeDates"]))
 
     # ── 跨 uid 会话正文隔离（journal 高亮/索引只聚合本人会话） ────
     def test_journal_conversation_events_isolated_by_uid(self) -> None:
