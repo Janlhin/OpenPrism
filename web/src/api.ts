@@ -522,16 +522,81 @@ export const api = {
     }),
 };
 
-export function openConversationStream(cid: string, onEvent: (event: LiveEventLoose) => void): () => void {
-  const source = new EventSource(`/api/conversations/${cid}/stream`);
-  source.onmessage = (message) => {
-    try {
-      onEvent(JSON.parse(message.data) as LiveEventLoose);
-    } catch {
-      /* 坏帧忽略 */
-    }
+/** 对话 SSE 重连退避（#326）：最多 5 次，1/2/4/8/16 秒，超限后关闭交用户手动重连 */
+const STREAM_MAX_RETRIES = 5;
+const STREAM_BASE_DELAY_MS = 1000;
+const STREAM_MAX_DELAY_MS = 16000;
+
+export type ConversationStreamState =
+  { kind: "connected" } | { kind: "reconnecting"; attempt: number; delayMs: number } | { kind: "disconnected" };
+
+type ConversationEventSource = Pick<EventSource, "readyState" | "onopen" | "onmessage" | "onerror" | "close">;
+
+export interface ConversationStreamOptions {
+  /** 连接状态：重连中 / 恢复 / 不可重连或超限已关闭 */
+  onState?: (state: ConversationStreamState) => void;
+  /** 确定性测试注入替身（生产用浏览器 EventSource 与 setTimeout） */
+  createSource?: (url: string) => ConversationEventSource;
+  wait?: (ms: number) => Promise<void>;
+}
+
+export function conversationStreamDelay(attempt: number): number {
+  return Math.min(STREAM_BASE_DELAY_MS * 2 ** (attempt - 1), STREAM_MAX_DELAY_MS);
+}
+
+export function openConversationStream(
+  cid: string,
+  onEvent: (event: LiveEventLoose) => void,
+  options: ConversationStreamOptions = {},
+): () => void {
+  const url = `/api/conversations/${cid}/stream`;
+  const createSource = options.createSource ?? ((u: string) => new EventSource(u));
+  const wait = options.wait ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  let closed = false;
+  let retries = 0;
+  let active: ConversationEventSource | null = null;
+  const close = () => {
+    closed = true;
+    active?.close();
+    active = null;
   };
-  return () => source.close();
+  const connect = () => {
+    if (closed) return;
+    const source = createSource(url);
+    active = source;
+    source.onmessage = (message: MessageEvent<string>) => {
+      try {
+        onEvent(JSON.parse(message.data) as LiveEventLoose);
+      } catch {
+        /* 坏帧忽略 */
+      }
+    };
+    source.onopen = () => {
+      if (closed || active !== source) return;
+      retries = 0;
+      options.onState?.({ kind: "connected" });
+    };
+    source.onerror = () => {
+      if (closed || active !== source) return;
+      // readyState 为 CLOSED(2) 表示服务端/浏览器拒绝重试（401/403/404/204 等），不自动重连
+      const retryable = source.readyState !== 2 && retries < STREAM_MAX_RETRIES;
+      source.close();
+      active = null;
+      if (!retryable) {
+        closed = true;
+        options.onState?.({ kind: "disconnected" });
+        return;
+      }
+      retries += 1;
+      const delayMs = conversationStreamDelay(retries);
+      options.onState?.({ kind: "reconnecting", attempt: retries, delayMs });
+      void wait(delayMs).then(() => {
+        if (!closed && active === null) connect();
+      });
+    };
+  };
+  connect();
+  return close;
 }
 
 // ── 批次 2：伙伴 / 技能 / MCP / 记忆 ────────────────────
