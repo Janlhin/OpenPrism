@@ -102,7 +102,7 @@ class GatewayApp:
         return ApiError(502, i18n.render_error(exc.code, exc.message), exc.code)
 
     # ── 路由实现 ─────────────────────────────────────────────
-    def health(self, query: Mapping[str, list[str]]) -> dict[str, Any]:
+    def health(self, query: Mapping[str, list[str]], headers: Mapping[str, str]) -> dict[str, Any]:
         result: dict[str, Any] = {
             "ok": True,
             "service": "op-gateway",
@@ -110,6 +110,9 @@ class GatewayApp:
             "dataDir": str(self.config.data_dir),
             "rtc": {"url": self.config.rtc_http_url, "reachable": False},
         }
+        # 桌面外壳启动握手：仅当一次性 token 匹配时回显，供外壳确认连到本次拉起的网关
+        if self.config.startup_token and headers.get("X-OpenPrism-Startup-Token") == self.config.startup_token:
+            result["startupToken"] = self.config.startup_token
         if query.get("checkRtc", [""])[0] in ("1", "true", "yes"):
             try:
                 resp = self.rtc.call(self.config.rtc_root, RtcCommand.STATUS, {}, idempotency_key=None)
@@ -447,7 +450,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
 
         # ── 免鉴权 ───────────────────────────────────────────
         if method == "GET" and path == "/api/health":
-            return app.health(query)
+            return app.health(query, self.headers)
         if method == "POST" and path == "/api/auth/register":
             body = self._read_json()
             uid, username = auth.register_user(app.db, str(body.get("username") or ""), str(body.get("password") or ""))

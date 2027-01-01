@@ -26,6 +26,7 @@ class GatewayConfig:
     session_ttl_seconds: int = DEFAULT_SESSION_TTL_SECONDS
     static_dir: Path | None = None
     rtc_timeout_seconds: float = DEFAULT_RTC_TIMEOUT_SECONDS
+    startup_token: str = ""
 
     @classmethod
     def from_env(cls, environ: Mapping[str, str] | None = None) -> "GatewayConfig":
@@ -57,6 +58,7 @@ class GatewayConfig:
             session_ttl_seconds=ttl,
             static_dir=static_dir,
             rtc_timeout_seconds=timeout,
+            startup_token=env.get("OP_STARTUP_TOKEN", ""),
         )
 
     @property

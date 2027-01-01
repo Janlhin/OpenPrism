@@ -174,6 +174,35 @@ class SeamAApiTest(unittest.TestCase):
         self.assertEqual(status, 403)
         self.assertEqual(body["code"], "CROSS_ORIGIN")
 
+    def test_health_startup_token(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            config = GatewayConfig(
+                host="127.0.0.1",
+                port=0,
+                data_dir=Path(tmp) / "data",
+                rtc_http_url=self.mock.url,
+                startup_token="handshake-token",
+            )
+            server = GatewayApp(config).make_server()
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            base = f"http://127.0.0.1:{server.server_address[1]}"
+            try:
+                for headers in ({}, {"X-OpenPrism-Startup-Token": "wrong"}):
+                    req = urllib.request.Request(base + "/api/health", headers=headers)
+                    with urllib.request.urlopen(req, timeout=5) as resp:
+                        self.assertNotIn("startupToken", json.loads(resp.read().decode("utf-8")))
+                req = urllib.request.Request(
+                    base + "/api/health", headers={"X-OpenPrism-Startup-Token": "handshake-token"}
+                )
+                with urllib.request.urlopen(req, timeout=5) as resp:
+                    body = json.loads(resp.read().decode("utf-8"))
+                self.assertEqual(body["startupToken"], "handshake-token")
+            finally:
+                server.shutdown()
+                server.server_close()
+                thread.join(timeout=3)
+
     def test_rtc_error_translated_to_502(self) -> None:
         self.mock._handler = lambda _b: (400, {"isError": True, "code": "TIME_AMBIGUOUS", "message": "raw"})
         self.req("POST", "/api/auth/register", {"username": "dave", "password": "password123"})
