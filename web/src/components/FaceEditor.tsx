@@ -81,7 +81,13 @@ async function fileToFace(f: File): Promise<string> {
   return canvas.toDataURL("image/webp", 0.9);
 }
 
-export function FaceEditor({ value, onChange }: { value: FaceValue; onChange: (next: FaceValue) => void }) {
+export function FaceEditor({
+  value,
+  onChange,
+}: {
+  value: FaceValue;
+  onChange: (next: FaceValue | ((prev: FaceValue) => FaceValue)) => void;
+}) {
   const fileRef = useRef<HTMLInputElement>(null);
 
   return (
@@ -149,7 +155,8 @@ export function FaceEditor({ value, onChange }: { value: FaceValue; onChange: (n
             e.target.value = "";
             if (!f) return;
             try {
-              onChange({ ...value, avatar: await fileToFace(f) });
+              const avatar = await fileToFace(f);
+              onChange((prev) => ({ ...prev, avatar }));
             } catch (err) {
               window.alert((err as Error).message);
             }

@@ -247,7 +247,10 @@ export function AgentEdit({ agentId, onBack }: { agentId: string; onBack: () => 
           onChange={(e) => setIdentityDraft({ ...identityDraft, description: e.target.value })}
         />
         <div className="mt-3">
-          <FaceEditor value={face} onChange={setFace} />
+          <FaceEditor
+            value={face}
+            onChange={(next) => setFace((prev) => (typeof next === "function" ? next(prev ?? face) : next))}
+          />
         </div>
         <div className="mt-3">
           <label className="mb-1.5 block text-sm font-medium text-ink">默认模型</label>
