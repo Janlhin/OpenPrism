@@ -268,6 +268,33 @@ class EventLogTest(unittest.TestCase):
         self.assertEqual(len(fresh.project_surface()["messages"]), 2)
         self.assertTrue(all(json.loads(line) for line in self.path.read_text(encoding="utf-8").splitlines()))
 
+    def test_concurrent_instances_share_lock_and_keep_seq_contiguous(self) -> None:
+        # #338：同会话 20 个并发请求各自构造 EventLog，seq 严格连续且消息不丢不重
+        count = 20
+        barrier = threading.Barrier(count)
+        errors: list[BaseException] = []
+
+        def writer(i: int) -> None:
+            try:
+                log = EventLog(self.path)
+                barrier.wait(timeout=5)
+                log.append_message("user", f"msg-{i}")
+            except BaseException as exc:  # noqa: BLE001 - 并发测试需汇总线程异常
+                errors.append(exc)
+
+        threads = [threading.Thread(target=writer, args=(i,)) for i in range(count)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=15)
+        self.assertEqual(errors, [])
+        self.assertTrue(all(not thread.is_alive() for thread in threads))
+        events = list(EventLog(self.path).iter_events())
+        self.assertEqual([e["seq"] for e in events], list(range(1, count + 1)))
+        contents = [e["payload"]["message"]["content"] for e in events]
+        self.assertEqual(set(contents), {f"msg-{i}" for i in range(count)})
+        self.assertEqual(len(contents), count)
+
     def test_projection_reconstructs_model_surface(self) -> None:
         self.log.append("turn.start", {"turnId": "t1", "userText": "hi"})
         self.log.append_message("system", "rules", source="system+memory", turn_id="t1")

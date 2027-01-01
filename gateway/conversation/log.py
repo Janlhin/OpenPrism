@@ -183,6 +183,18 @@ def project_surface(
     }
 
 
+# #338：同一会话日志在不同请求中会构造多个 EventLog 实例，按路径共享锁，
+# 避免各自扫描到相同基线 seq 造成重复 seq 与整条事件被 _valid_event 丢弃。
+_LOG_LOCKS: dict[str, threading.Lock] = {}
+_LOG_LOCKS_GUARD = threading.Lock()
+
+
+def _lock_for(path: Path) -> threading.Lock:
+    key = str(path.resolve())
+    with _LOG_LOCKS_GUARD:
+        return _LOG_LOCKS.setdefault(key, threading.Lock())
+
+
 class EventLog:
     """单个会话的只追加 JSONL 事件日志。"""
 
@@ -190,7 +202,7 @@ class EventLog:
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._clock = clock
-        self._lock = threading.Lock()
+        self._lock = _lock_for(self.path)
         self._events, self._dropped, self._tail_offset = _scan(self.path)
 
     @property
