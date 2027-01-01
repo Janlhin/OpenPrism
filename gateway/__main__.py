@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import sys
 
 from .app import GatewayApp
@@ -12,7 +13,20 @@ def main() -> int:
     try:
         config = GatewayConfig.from_env()
         app = GatewayApp(config)
+    except Exception as exc:  # noqa: BLE001
+        sys.stderr.write(f"[gateway] startup failed: {exc!r}\n")
+        return 1
+    try:
         server = app.make_server()
+    except OSError as exc:
+        if exc.errno == errno.EADDRINUSE:
+            sys.stderr.write(
+                f"[gateway] startup failed: {config.host}:{config.port} already in use; "
+                "stop the other gateway instance or set OP_PORT\n"
+            )
+        else:
+            sys.stderr.write(f"[gateway] startup failed: {exc!r}\n")
+        return 1
     except Exception as exc:  # noqa: BLE001
         sys.stderr.write(f"[gateway] startup failed: {exc!r}\n")
         return 1
