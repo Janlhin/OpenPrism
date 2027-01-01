@@ -295,7 +295,10 @@ function SidebarContent({
 
   const menuItem = (key: View, label: string, Icon: (p: { className?: string }) => JSX.Element) => (
     <button
-      onClick={() => onGo(key)}
+      onClick={() => {
+        setMenuOpen(false);
+        onGo(key);
+      }}
       className="flex w-full items-center gap-2.5 px-3 py-2.5 text-[14px] text-ink transition hover:bg-surface2"
     >
       <Icon className="h-4 w-4 shrink-0" />
