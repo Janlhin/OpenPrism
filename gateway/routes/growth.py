@@ -12,9 +12,12 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import json
 import re
+import threading
 import uuid
+from collections import OrderedDict
 from datetime import date as date_cls, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -33,6 +36,11 @@ MONTH_KEY_RE = re.compile(r"^\d{4}-\d{2}$")
 WEEKDAY_LABELS = ("一", "二", "三", "四", "五", "六", "日")  # 0=周一 … 6=周日
 MAX_CONVERSATION_BYTES = 4 * 1024 * 1024  # 单次请求的会话日志总读取预算
 MAX_CONVERSATION_LINES = 20_000           # 单会话最多读取行数
+# #333：会话 JSONL 解析结果按 (路径, mtime_ns, size) 缓存，有界 LRU 防止长期驻留
+PARSE_CACHE_MAX_ENTRIES = 64
+PARSE_CACHE_MAX_LINES = 20_000
+_PARSED_CACHE: OrderedDict[tuple[str, int, int], list[tuple[str, int, str]]] = OrderedDict()
+_PARSE_LOCK = threading.Lock()
 
 
 # ── 只读聚合工具 ─────────────────────────────────────────────
@@ -209,6 +217,43 @@ def _safe_log_name(cid: str) -> str:
     return safe
 
 
+def _parse_conversation_file(path: Path, stat: os.stat_result) -> list[tuple[str, int, str]]:
+    """返回 [(event_type, ts, text[:200])]；按 (路径, mtime, size) 命中缓存，文件未变时不重读。"""
+    key = (str(path.resolve()), int(stat.st_mtime_ns), int(stat.st_size))
+    with _PARSE_LOCK:
+        cached = _PARSED_CACHE.get(key)
+        if cached is not None:
+            _PARSED_CACHE.move_to_end(key)
+            return cached
+    parsed: list[tuple[str, int, str]] = []
+    try:
+        with path.open("r", encoding="utf-8", errors="replace") as fh:
+            for idx, line in enumerate(fh):
+                if idx >= MAX_CONVERSATION_LINES:
+                    break
+                try:
+                    obj = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(obj, dict) or obj.get("type") not in ("turn.start", "turn.end"):
+                    continue
+                ts = int(obj.get("ts") or 0)
+                if ts <= 0:
+                    continue
+                payload = obj.get("payload") or {}
+                text = str(payload.get("userText" if obj["type"] == "turn.start" else "text") or "")[:200]
+                if text:
+                    parsed.append((obj["type"], ts, text))
+    except OSError:
+        return []
+    with _PARSE_LOCK:
+        _PARSED_CACHE[key] = parsed
+        _PARSED_CACHE.move_to_end(key)
+        while len(_PARSED_CACHE) > PARSE_CACHE_MAX_ENTRIES or sum(len(v) for v in _PARSED_CACHE.values()) > PARSE_CACHE_MAX_LINES:
+            _PARSED_CACHE.popitem(last=False)
+    return parsed
+
+
 def _conversation_events(
     ctx: Context, tz: int, *, date: str | None = None
 ) -> list[dict[str, Any]]:
@@ -229,47 +274,25 @@ def _conversation_events(
         if path.name not in title_by_file:
             continue
         try:
-            size = path.stat().st_size
+            stat = path.stat()
         except OSError:
             continue
-        if size > budget:
+        if stat.st_size > budget:
             break
-        budget -= size
+        budget -= stat.st_size
         cid_base = path.name[: -len(".jsonl")] if path.name.endswith(".jsonl") else path.name
-        try:
-            with path.open("r", encoding="utf-8", errors="replace") as fh:
-                for idx, line in enumerate(fh):
-                    if idx >= MAX_CONVERSATION_LINES:
-                        break
-                    try:
-                        obj = json.loads(line)
-                    except ValueError:
-                        continue
-                    if not isinstance(obj, dict) or obj.get("type") not in ("turn.start", "turn.end"):
-                        continue
-                    payload = obj.get("payload") or {}
-                    ts = int(obj.get("ts") or 0)
-                    if ts <= 0:
-                        continue
-                    bucket = _bucket_date(ts, tz)
-                    if date is not None and bucket != date:
-                        continue
-                    if obj["type"] == "turn.start":
-                        role, text = "user", str(payload.get("userText") or "")
-                    else:
-                        role, text = "assistant", str(payload.get("text") or "")
-                    if not text:
-                        continue
-                    events.append({
-                        "cid": cid_base,
-                        "convTitle": title_by_file.get(path.name, "对话"),
-                        "ts": ts,
-                        "date": bucket,
-                        "role": role,
-                        "text": text[:200],
-                    })
-        except OSError:
-            continue
+        for event_type, ts, text in _parse_conversation_file(path, stat):
+            bucket = _bucket_date(ts, tz)
+            if date is not None and bucket != date:
+                continue
+            events.append({
+                "cid": cid_base,
+                "convTitle": title_by_file.get(path.name, "对话"),
+                "ts": ts,
+                "date": bucket,
+                "role": "user" if event_type == "turn.start" else "assistant",
+                "text": text,
+            })
     events.sort(key=lambda e: -e["ts"])
     return events
 

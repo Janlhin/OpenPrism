@@ -196,6 +196,37 @@ class GrowthEndpointsTest(unittest.TestCase):
         status, body = self.req("GET", "/api/journal/edition?kind=decade&key=2020&tz=0")
         self.assertEqual(status, 400)
 
+    def test_journal_reuses_parsed_conversation_files(self) -> None:
+        # #333：文件未变时第二次请求 0 次打开；文件追加后仅重读该文件
+        from unittest import mock
+
+        status, conv = self.req("POST", "/api/conversations", {"title": "缓存会话"})
+        self.assertEqual(status, 200)
+        self.seed_conversation_log(conv["id"], "缓存问题", "缓存回答")
+        log_path = self.data / "conversations" / f"{_safe_log_name(conv['id'])}.jsonl"
+        opened: list[Path] = []
+        orig_open = Path.open
+
+        def counted(self: Path, *args: Any, **kwargs: Any) -> Any:
+            if self == log_path:
+                opened.append(self)
+            return orig_open(self, *args, **kwargs)
+
+        with mock.patch.object(Path, "open", counted):
+            status, day1 = self.req("GET", "/api/journal/day?date=2026-12-31&tz=0")
+            status, day2 = self.req("GET", "/api/journal/day?date=2026-12-31&tz=0")
+            self.assertEqual((status, len(opened)), (200, 1))
+            self.assertEqual(day1["highlights"], day2["highlights"])
+        with log_path.open("a", encoding="utf-8") as fh:
+            fh.write("\n" + json.dumps(
+                {"seq": 3, "ts": FIXED_TS + 1000, "type": "turn.start", "payload": {"turnId": "t2", "userText": "新问题"}},
+                ensure_ascii=False,
+            ))
+        with mock.patch.object(Path, "open", counted):
+            status, day3 = self.req("GET", "/api/journal/day?date=2026-12-31&tz=0")
+            self.assertEqual((status, len(opened)), (200, 2))
+            self.assertEqual(len(day3["highlights"]), 3)
+
     # ── 跨 uid 会话正文隔离（journal 高亮/索引只聚合本人会话） ────
     def test_journal_conversation_events_isolated_by_uid(self) -> None:
         # A 用户（alice）创建会话并落 JSONL
