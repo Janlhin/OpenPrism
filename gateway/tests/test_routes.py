@@ -134,6 +134,29 @@ class RouteDispatchTest(RoutesBaseTest):
         status, items = self.call("GET", "/api/notifications", query={"unread": ["1"]})
         self.assertEqual(items, [])
 
+    def test_notifications_limit_cursor_and_unread_count(self) -> None:
+        from gateway.routes.store import RouteStore
+        store = RouteStore(self.db)
+        seqs = [store.add_notification(UID1, "REMINDER", {"i": i})["seq"] for i in range(5)]
+        status, page = self.call("GET", "/api/notifications", query={"limit": ["2"]})
+        self.assertEqual(status, 200)
+        self.assertEqual([i["seq"] for i in page], [seqs[4], seqs[3]])
+        status, page = self.call("GET", "/api/notifications", query={"limit": ["2"], "cursor": [str(seqs[3])]})
+        self.assertEqual(status, 200)
+        self.assertEqual([i["seq"] for i in page], [seqs[2], seqs[1]])
+        status, count = self.call("GET", "/api/notifications", query={"unread": ["1"], "count": ["1"]})
+        self.assertEqual(status, 200)
+        self.assertEqual(count, {"unread": 5})
+        status, _ = self.call("POST", "/api/notifications/read", {"all": True})
+        self.assertEqual(status, 200)
+        status, count = self.call("GET", "/api/notifications", query={"unread": ["1"], "count": ["1"]})
+        self.assertEqual(count, {"unread": 0})
+        for i in range(200):
+            store.add_notification(UID1, "REMINDER", {"i": i})
+        status, default_page = self.call("GET", "/api/notifications")
+        self.assertEqual(status, 200)
+        self.assertEqual(len(default_page), 200)
+
     def test_models_byok_encryption_and_no_plaintext(self) -> None:
         status, created = self.call("POST", "/api/models", {
             "baseURL": "https://api.example.com/v1", "apiKey": "sk-super-secret-123",

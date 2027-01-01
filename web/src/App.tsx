@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useRef, useState } from "react";
 import { api, api2, api3, type ConversationEntry, type MeLoose } from "./api";
 import { browserTzOffsetMinutes, formatTs } from "./days";
 import { Profile } from "./pages/Profile";
@@ -29,6 +29,7 @@ import { TzOnboarding } from "./components/TzOnboarding";
 import { Insights, type InsightsTab } from "./pages/Insights";
 import { Journal, type JournalTab } from "./pages/Journal";
 import { useI18n, type MsgKey } from "./i18n";
+import { startUnreadPoll } from "./notificationPoll";
 import {
   AgentsIcon,
   CategoryIcon,
@@ -51,6 +52,9 @@ import {
   GanttIcon,
   ListIcon,
 } from "./icons";
+
+// 未读数变化只更新导航徽标，不连带重渲染对话页消息列表（#324）
+const ChatView = memo(Chat);
 
 export type View =
   | "chat"
@@ -614,16 +618,14 @@ function Shell({
     })().catch(() => undefined);
   }, []);
 
-  // 未读数轮询：徽标挂在「提醒」导航项、窄屏顶栏与「更多」标签上
+  // 未读数轮询：徽标挂在「提醒」导航项、窄屏顶栏与「更多」标签上；隐藏时暂停（#324）
   useEffect(() => {
     const poll = () =>
       void api3
-        .listNotifications(true)
-        .then((n) => setUnread(n.length))
+        .unreadNotificationCount()
+        .then((res) => setUnread(res.unread))
         .catch(() => undefined);
-    poll();
-    const timer = setInterval(poll, 15000);
-    return () => clearInterval(timer);
+    return startUnreadPoll(poll, 15000);
   }, []);
 
   // 场景过滤兜底（2026-10-12）：过滤中的场景被清到最后一个会话后目录自然消失——过滤名失效时回落"全部"，
@@ -725,7 +727,7 @@ function Shell({
         {/* 内容区：聊天页固定视口高内部滚动，其余页可滚动 */}
         <main className="flex min-h-0 min-w-0 flex-1 flex-col">
           {view === "chat" && (
-            <Chat
+            <ChatView
               conversations={conversations}
               reloadConversations={reloadConversations}
               activeConvId={activeConvId}

@@ -15,6 +15,7 @@ import { browserTzOffsetMinutes } from "../days";
 import { Toggle } from "../ui";
 
 const WEEKDAY = ["", "一", "二", "三", "四", "五", "六", "日"];
+const NOTIFICATION_LIMIT = 30;
 
 /** 通知渠道选项（2026-12-06）：与后端 notifyChannel 枚举一一对应；站内始终先落，外推只是加推 */
 const NOTIFY_OPTIONS: Array<{ value: NotifyChannel; label: string }> = [
@@ -665,6 +666,7 @@ export function Tasks({ unread, onUnreadChange }: { unread: number; onUnreadChan
   );
   const [createOpen, setCreateOpen] = useState(false);
   const [notifications, setNotifications] = useState<NotificationLoose[]>([]);
+  const [hasMoreNotifications, setHasMoreNotifications] = useState(false);
   // 内置三件套模板（评审 2026-09-29 #13 单源）：服务端 BUILTIN_TASK_DEFS 投影，模板按钮唯一文案来源
   const [templates, setTemplates] = useState<
     { builtin: string; title: string; instruction: string; trigger: TaskTriggerLoose; label: string }[] | null
@@ -715,13 +717,25 @@ export function Tasks({ unread, onUnreadChange }: { unread: number; onUnreadChan
   }, [reload]);
 
   const reloadNotifications = useCallback(async () => {
-    const all = await api3.listNotifications().catch(() => []);
-    setNotifications(all);
-    onUnreadChange(all.filter((n) => !n.readTs).length);
+    const [page, count] = await Promise.all([
+      api3.listNotifications({ limit: NOTIFICATION_LIMIT }).catch(() => []),
+      api3.unreadNotificationCount().catch(() => ({ unread: 0 })),
+    ]);
+    setNotifications(page);
+    setHasMoreNotifications(page.length === NOTIFICATION_LIMIT);
+    onUnreadChange(count.unread);
   }, [onUnreadChange]);
   useEffect(() => {
     void reloadNotifications();
   }, [reloadNotifications]);
+
+  const loadMoreNotifications = async () => {
+    const cursor = notifications[notifications.length - 1]?.seq;
+    if (cursor === undefined) return;
+    const older = await api3.listNotifications({ limit: NOTIFICATION_LIMIT, cursor }).catch(() => []);
+    setNotifications((cur) => [...cur, ...older]);
+    setHasMoreNotifications(older.length === NOTIFICATION_LIMIT);
+  };
 
   const create = async () => {
     if (draftTrigger === null) {
@@ -1069,7 +1083,6 @@ export function Tasks({ unread, onUnreadChange }: { unread: number; onUnreadChan
           {notifications
             .slice()
             .reverse()
-            .slice(0, 30)
             .map((n) => (
               <div key={n.seq} className="px-4 py-3 text-sm" style={{ opacity: n.readTs ? 0.6 : 1 }}>
                 <div className="whitespace-pre-wrap leading-relaxed text-ink">{n.text}</div>
@@ -1080,6 +1093,11 @@ export function Tasks({ unread, onUnreadChange }: { unread: number; onUnreadChan
               </div>
             ))}
         </div>
+        {hasMoreNotifications && (
+          <button className="mt-2 text-xs text-accent hover:underline" onClick={() => void loadMoreNotifications()}>
+            加载更早通知
+          </button>
+        )}
       </section>
 
       <p className="mt-5 text-xs leading-relaxed text-ink3">

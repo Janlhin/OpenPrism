@@ -389,12 +389,21 @@ class RouteStore:
             "createdTs": ts,
         }
 
+    def count_notifications(self, uid: str, *, unread_only: bool = False) -> int:
+        sql = "SELECT COUNT(*) FROM gw_notifications WHERE uid = ?"
+        args: list[Any] = [uid]
+        if unread_only:
+            sql += " AND read = 0"
+        with self.transaction() as conn:
+            return int(conn.execute(sql, args).fetchone()[0])
+
     def list_notifications(
         self,
         uid: str,
         *,
         unread_only: bool = False,
         limit: int | None = None,
+        before_seq: int | None = None,
         ts_from: int | None = None,
         ts_to: int | None = None,
     ) -> list[dict[str, Any]]:
@@ -402,6 +411,9 @@ class RouteStore:
         args: list[Any] = [uid]
         if unread_only:
             sql += " AND read = 0"
+        if before_seq is not None:
+            sql += " AND seq < ?"
+            args.append(before_seq)
         if ts_from is not None:
             sql += " AND created_ts >= ?"
             args.append(ts_from)
