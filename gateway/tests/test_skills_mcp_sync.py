@@ -157,6 +157,24 @@ class SkillsEndpointsTest(SyncRoutesBaseTest):
         status, view = self.call("GET", f"/api/skills/{sid}/body")
         self.assertEqual(status, 200)
 
+    def test_zip_upload_reads_skill_md_once(self) -> None:
+        # #361：上传入队阶段 SKILL.md 只读一次
+        from unittest import mock
+
+        data = make_zip({"pkg/SKILL.md": SKILL_MD, "pkg/run.py": GOOD_PY})
+        reads: list[Path] = []
+        orig = Path.read_text
+
+        def counted(self: Path, *args: Any, **kwargs: Any) -> str:
+            if self.name == "SKILL.md":
+                reads.append(self)
+            return orig(self, *args, **kwargs)
+
+        with mock.patch.object(Path, "read_text", counted):
+            status, _ = SK.install_zip_upload(UID1, make_multipart(data), "multipart/form-data; boundary=x", self.ctx())
+        self.assertEqual(status, 200)
+        self.assertEqual(len(reads), 1)
+
     def test_zip_path_traversal_rejected(self) -> None:
         # zipfile 不允许绝对路径成员，用 tar 的场景由 unpack 的 tar 分支覆盖；这里构造 zip 内 ../ 由 writestr 可写
         data = make_zip({"SKILL.md": SKILL_MD, "../evil.txt": b"x"})
