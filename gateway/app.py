@@ -332,6 +332,14 @@ class GatewayHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
     def log_message(self, fmt: str, *args: Any) -> None:
+        # #348：默认不记逐请求访问日志，仅保留 4xx/5xx；设 OP_ACCESS_LOG=1 可全量输出
+        if os.environ.get("OP_ACCESS_LOG") != "1" and len(args) >= 2:
+            try:
+                status = int(args[1])
+            except (TypeError, ValueError):
+                status = 0
+            if status < 400:
+                return
         sys.stderr.write("[gateway] " + (fmt % args) + "\n")
 
     def do_GET(self) -> None:
