@@ -242,6 +242,9 @@ function buildSchedTrigger(s: SchedState): TaskTriggerLoose | null {
   }
 }
 
+/** 新建表单默认触发器：与 ScheduleFields 挂载初值（reverseMapTrigger(undefined)）同源，保证界面摘要可直接创建 */
+const defaultDraftTrigger = (): TaskTriggerLoose | null => buildSchedTrigger(reverseMapTrigger(undefined));
+
 /** 选择器当前选择的人话摘要（实时显示在控件行右侧） */
 function schedSummary(s: SchedState): string {
   const createTime = `${pad(s.hour)}:${pad(s.minuteOfHour)}`;
@@ -685,7 +688,7 @@ export function Tasks({ unread, onUnreadChange }: { unread: number; onUnreadChan
   // 新建表单（2026-09-30 任务编辑：调度选择器抽成 ScheduleFields，创建/编辑共用）
   const [title, setTitle] = useState("");
   const [instruction, setInstruction] = useState("");
-  const [draftTrigger, setDraftTrigger] = useState<TaskTriggerLoose | null>(null);
+  const [draftTrigger, setDraftTrigger] = useState<TaskTriggerLoose | null>(defaultDraftTrigger);
   const [schedKey, setSchedKey] = useState(0);
   const [editingId, setEditingId] = useState<string | null>(null);
   // 指令行展开（2026-09-30 用户验收）：长指令截断后点不动看不到全文——点击这行在截断/完整间切换
@@ -739,7 +742,7 @@ export function Tasks({ unread, onUnreadChange }: { unread: number; onUnreadChan
       });
       setTitle("");
       setInstruction("");
-      setDraftTrigger(null);
+      setDraftTrigger(defaultDraftTrigger());
       setSchedKey((k) => k + 1);
       setCreateOpen(false);
       setMessage("已创建（到点以该伙伴身份跑一次离线回合，提醒落进它的定时提醒会话）");
