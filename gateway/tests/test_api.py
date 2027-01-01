@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import contextlib
+import http.client
 import http.cookiejar
+import io
 import json
 import tempfile
 import threading
@@ -12,7 +15,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-from gateway.app import GatewayApp
+from gateway.app import BODY_LIMIT, GatewayApp
 from gateway.config import GatewayConfig
 from gateway.tests.helpers import MockRtcServer
 
@@ -173,6 +176,47 @@ class SeamAApiTest(unittest.TestCase):
         )
         self.assertEqual(status, 403)
         self.assertEqual(body["code"], "CROSS_ORIGIN")
+
+    def test_keep_alive_error_closes_connection_when_body_unread(self) -> None:
+        """#364：未读完请求体就返回 413/401/403 时关闭连接，避免残留 body 污染下一条请求。"""
+        self.req("POST", "/api/auth/register", {"username": "eve", "password": "password123"})
+        cookie = "; ".join(f"{c.name}={c.value}" for c in self.jar)
+
+        def send(method: str, path: str, body: bytes | None, headers: dict[str, str]):
+            conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+            conn.request(method, path, body=body, headers={"Connection": "keep-alive", **headers})
+            resp = conn.getresponse()
+            payload = resp.read()
+            return resp, conn, payload
+
+        with contextlib.redirect_stderr(io.StringIO()) as logs:
+            # 正常请求保持 keep-alive
+            resp, conn, _ = send("GET", "/api/health", None, {})
+            self.assertEqual(resp.status, 200)
+            self.assertIsNone(resp.getheader("Connection"))
+            conn.request("GET", "/api/health", headers={"Connection": "keep-alive"})
+            self.assertEqual(conn.getresponse().status, 200)
+            conn.close()
+
+            cases = [
+                ("POST", "/api/plans", b"x" * (BODY_LIMIT + 64 * 1024),
+                 {"Content-Type": "application/json", "Cookie": cookie}, 413),
+                ("POST", "/api/plans", b'{"title":"x"}',
+                 {"Content-Type": "application/json"}, 401),
+                ("POST", "/api/plans", b'{"title":"x"}',
+                 {"Content-Type": "application/json", "Cookie": cookie,
+                  "Origin": "http://evil.example", "Host": f"127.0.0.1:{self.port}"}, 403),
+            ]
+            for method, path, body, headers, expected in cases:
+                resp, conn, raw = send(method, path, body, headers)
+                self.assertEqual(resp.status, expected, raw)
+                self.assertEqual(resp.getheader("Connection", "").lower(), "close")
+                conn.close()
+                resp, conn, raw = send("GET", "/api/health", None, {})
+                self.assertEqual(resp.status, 200, raw)
+                conn.close()
+
+        self.assertNotIn("code 400", logs.getvalue())
 
     def test_rtc_error_translated_to_502(self) -> None:
         self.mock._handler = lambda _b: (400, {"isError": True, "code": "TIME_AMBIGUOUS", "message": "raw"})

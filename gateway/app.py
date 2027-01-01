@@ -334,6 +334,11 @@ class GatewayHandler(BaseHTTPRequestHandler):
     def log_message(self, fmt: str, *args: Any) -> None:
         sys.stderr.write("[gateway] " + (fmt % args) + "\n")
 
+    def send_error(self, code: int, message: str | None = None, explain: str | None = None) -> None:
+        # #364：stdlib 的 send_error 只发 Connection: close，不置 close_connection
+        self.close_connection = True
+        super().send_error(code, message, explain)
+
     def do_GET(self) -> None:
         self._dispatch("GET")
 
@@ -358,6 +363,10 @@ class GatewayHandler(BaseHTTPRequestHandler):
         }
         if set_cookie:
             headers["Set-Cookie"] = set_cookie
+        # #364：请求体未读完就回包时关闭连接，避免残留 body 被当作下一条请求解析
+        if self._body_unread:
+            self.close_connection = True
+            headers["Connection"] = "close"
         self.send_response(status)
         for k, v in headers.items():
             self.send_header(k, v)
@@ -368,7 +377,9 @@ class GatewayHandler(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length") or 0)
         if length > limit:
             raise ApiError(413, "请求体过大", "BODY_TOO_LARGE")
-        return self.rfile.read(length) if length > 0 else b""
+        raw = self.rfile.read(length) if length > 0 else b""
+        self._body_unread = False
+        return raw
 
     def _read_raw(self) -> bytes:
         return self._read_raw_bounded(BODY_LIMIT)
@@ -387,6 +398,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
         if length > BODY_LIMIT:
             raise ApiError(413, "请求体过大", "BODY_TOO_LARGE")
         raw = self.rfile.read(length) if length > 0 else b""
+        self._body_unread = False
         if not raw:
             return {}
         try:
@@ -405,6 +417,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
         return "en" if accept.lower().startswith("en") else i18n.DEFAULT_LOCALE
 
     def _dispatch(self, method: str) -> None:
+        self._body_unread = int(self.headers.get("Content-Length") or 0) > 0
         split = urlsplit(self.path)
         path = unquote(split.path).rstrip("/") or "/"
         query = parse_qs(split.query, keep_blank_values=True)
