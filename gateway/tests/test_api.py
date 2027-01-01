@@ -198,6 +198,8 @@ class SeamAApiTest(unittest.TestCase):
                 with urllib.request.urlopen(req, timeout=5) as resp:
                     body = json.loads(resp.read().decode("utf-8"))
                 self.assertEqual(body["startupToken"], "handshake-token")
+                with urllib.request.urlopen(req, timeout=5) as resp:
+                    self.assertNotIn("startupToken", json.loads(resp.read().decode("utf-8")))
             finally:
                 server.shutdown()
                 server.server_close()

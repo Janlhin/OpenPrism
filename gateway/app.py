@@ -113,6 +113,7 @@ class GatewayApp:
         # 桌面外壳启动握手：仅当一次性 token 匹配时回显，供外壳确认连到本次拉起的网关
         if self.config.startup_token and headers.get("X-OpenPrism-Startup-Token") == self.config.startup_token:
             result["startupToken"] = self.config.startup_token
+            object.__setattr__(self.config, "startup_token", "")  # 首次成功回显即作废，避免 token 被重复使用
         if query.get("checkRtc", [""])[0] in ("1", "true", "yes"):
             try:
                 resp = self.rtc.call(self.config.rtc_root, RtcCommand.STATUS, {}, idempotency_key=None)

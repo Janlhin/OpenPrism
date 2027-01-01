@@ -103,7 +103,7 @@ fn find_app_root() -> Option<PathBuf> {
   None
 }
 
-/// 选定并预占端口：显式端口先检查占用，自动端口在子进程拉起前保持监听，缩小抢占窗口。
+/// 选定并预占端口：显式端口先检查占用，自动端口用临时监听取得可用端口。
 fn choose_port(override_port: Option<String>) -> Result<(u16, TcpListener), String> {
   let listener = match override_port {
     Some(value) => {
@@ -120,18 +120,22 @@ fn choose_port(override_port: Option<String>) -> Result<(u16, TcpListener), Stri
   Ok((port, listener))
 }
 
-/// 生成一次性启动握手 token（RandomState 由系统熵播种，无需新增依赖）。
+/// 生成一次性启动握手 token（直接取操作系统 CSPRNG，不依赖 RandomState 的哈希实现）。
 fn startup_token() -> String {
-  use std::collections::hash_map::RandomState;
-  use std::hash::{BuildHasher, Hasher};
-  let random = RandomState::new();
-  let mut token = String::with_capacity(32);
-  for seed in 0..2u8 {
-    let mut hasher = random.build_hasher();
-    hasher.write_u8(seed);
-    token.push_str(&format!("{:016x}", hasher.finish()));
+  let mut bytes = [0u8; 16];
+  #[cfg(windows)]
+  {
+    #[link(name = "advapi32")]
+    unsafe extern "system" {
+      fn SystemFunction036(buf: *mut u8, len: u32) -> u8;
+    }
+    assert_eq!(unsafe { SystemFunction036(bytes.as_mut_ptr(), bytes.len() as u32) }, 1);
   }
-  token
+  #[cfg(not(windows))]
+  {
+    File::open("/dev/urandom").expect("urandom").read_exact(&mut bytes).expect("urandom");
+  }
+  bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 /// 应用层健康检查：只有回显本次启动 token 的本地网关才算就绪，拒绝第三方服务。
@@ -268,8 +272,10 @@ fn start_local_server(log: &Option<File>) -> Result<(Url, Child), String> {
 
   let (port, port_guard) = choose_port(std::env::var("OPENPRISM_PORT").ok())?;
   let token = startup_token();
-  let mut child = spawn_local_server(&root, &data_dir, port, &token, log)?;
+  // Windows 下 Rust TcpListener 不设 SO_REUSEADDR，须在拉起 Python 网关前释放，避免子进程 bind 报 WinError 10013；
+  // 残余抢占窗口由 OP_STARTUP_TOKEN 握手兜底。
   drop(port_guard);
+  let mut child = spawn_local_server(&root, &data_dir, port, &token, log)?;
   log_line(&log, &format!("[shell] server port: {port}"));
 
   if !wait_until_ready(port, &token, &mut child, &log, Instant::now() + STARTUP_TIMEOUT) {
@@ -359,6 +365,7 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
   use super::*;
+  use std::ffi::{OsStr, OsString};
 
   fn fake_server(response: String) -> (u16, thread::JoinHandle<()>) {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind");
@@ -402,5 +409,41 @@ mod tests {
     let (auto, guard) = choose_port(None).expect("auto port");
     assert_ne!(auto, 0);
     assert_eq!(guard.local_addr().expect("addr").port(), auto);
+  }
+
+  /// 真实拉起 Python 网关：覆盖自动端口预占释放与 OP_STARTUP_TOKEN 握手，防止只在 fake_server 上通过。
+  #[test]
+  fn start_local_server_boots_real_gateway_on_auto_port() {
+    let root = find_app_root().expect("app root");
+    let data_dir = std::env::temp_dir().join(format!("openprism-shell-{}", startup_token()));
+    let overrides: [(&str, Option<&OsStr>); 4] = [
+      ("OPENPRISM_DIR", Some(root.as_os_str())),
+      ("OPENPRISM_DATA_DIR", Some(data_dir.as_os_str())),
+      ("OPENPRISM_PYTHON", Some(OsStr::new("python"))),
+      ("OPENPRISM_PORT", None),
+    ];
+    let prev: Vec<(&str, Option<OsString>)> = overrides
+      .iter()
+      .map(|(key, _)| (*key, std::env::var_os(key)))
+      .collect();
+    for (key, value) in overrides {
+      unsafe { set_test_env(key, value) };
+    }
+    let result = start_local_server(&None);
+    for (key, value) in prev {
+      unsafe { set_test_env(key, value.as_deref()) };
+    }
+    let (url, mut child) = result.expect("real python gateway should start");
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = fs::remove_dir_all(&data_dir);
+    assert!(url.as_str().starts_with("http://127.0.0.1:"));
+  }
+
+  unsafe fn set_test_env(key: &str, value: Option<&OsStr>) {
+    match value {
+      Some(v) => unsafe { std::env::set_var(key, v) },
+      None => unsafe { std::env::remove_var(key) },
+    }
   }
 }
