@@ -370,7 +370,7 @@ class ConversationEngine:
                 "usage": usage,
             },
         )
-        events = [e for e in log.iter_events() if int(e["seq"]) >= first_seq]
+        events = list(log.iter_events(min_seq=first_seq))
         return TurnResult(
             uid=uid,
             conversation_id=conversation_id,

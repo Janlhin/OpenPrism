@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import tempfile
 import threading
@@ -9,9 +10,11 @@ import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable
+from unittest.mock import patch
 
 from gateway import i18n
-from gateway.conversation.engine import ConversationEngine, EngineConfig, normalize_tool_result
+from gateway.conversation import log as log_mod
+from gateway.conversation.engine import ConversationEngine, EngineConfig, _system_prompt, normalize_tool_result
 from gateway.conversation.llm import LLMClient, LLMConfig, LLMError, iter_sse_events, to_openai_tools
 from gateway.conversation.log import EventLog, project_surface
 from gateway.conversation.memory import MemoryStore, keywords
@@ -286,6 +289,28 @@ class EventLogTest(unittest.TestCase):
         self.assertEqual(surf["turns"][0]["startSeq"], 1)
         self.assertIsNotNone(surf["turns"][0]["endSeq"])
 
+    def test_iter_events_min_seq_and_incremental_projection(self) -> None:
+        for i in range(4):
+            self.log.append_message("user", f"消息{i}")
+        self.assertEqual(
+            list(self.log.iter_events(min_seq=3)),
+            [e for e in self.log.iter_events() if e["seq"] >= 3],
+        )
+        first = next(self.log.iter_events(min_seq=3))
+        first["payload"]["message"]["content"] = "已篡改"
+        self.assertEqual(self.log.project_surface()["messages"][2]["content"], "消息2")
+        # 模拟外部追加后，增量投影仍与完整重放一致
+        line = json.dumps(
+            {"seq": 5, "ts": 1000, "type": "message.add", "payload": {"message": {"role": "user", "content": "外部"}}},
+            ensure_ascii=False,
+        )
+        with self.path.open("ab") as f:
+            f.write((line + "\n").encode("utf-8"))
+        with patch.object(log_mod, "_apply_event", wraps=log_mod._apply_event) as apply_spy:
+            self.log.append("turn.end", {"status": "completed"})
+        self.assertEqual(apply_spy.call_count, 2)
+        self.assertEqual(self.log.project_surface(), project_surface(self.log.iter_events()))
+
 
 class MemoryTest(unittest.TestCase):
     def setUp(self) -> None:
@@ -502,6 +527,56 @@ class ConversationEngineTest(unittest.TestCase):
         self.assertEqual(len(surf["turns"]), 2)
         self.assertEqual(llm.requests[0]["messages"], surf["messages"][:2])
         self.assertEqual(llm.requests[1]["messages"], surf["messages"][:4])
+
+    def test_incremental_projection_with_200_turn_history(self) -> None:
+        """200 轮历史后跑一轮：投影与深拷贝次数只与新增事件相关，响应逐字段一致。"""
+        def seed_history(rounds: int, path: Path) -> EventLog:
+            clock = iter(range(1000, 10000))
+            log = EventLog(path, clock=lambda: next(clock))
+            log.append_message("system", _system_prompt("zh", ""), source="system+memory")
+            for i in range(rounds):
+                tid = f"t{i}"
+                log.append("turn.start", {"turnId": tid, "userText": f"问题{i}"})
+                log.append_message("user", f"问题{i}", source="user", turn_id=tid)
+                log.append("assistant.delta", {"turnId": tid, "text": f"回答{i}"})
+                log.append_message(
+                    "tool", "历史结果" * 100, tool_call_id=f"c{i}", name="rtc_status", source="tool", turn_id=tid
+                )
+                log.append_message("assistant", f"回答{i}", source="model", turn_id=tid)
+                log.append("turn.end", {"turnId": tid, "status": "completed", "text": f"回答{i}"})
+            return log
+
+        short = seed_history(2, self.data / "short.jsonl")
+        long = seed_history(200, self.data / "long.jsonl")
+        with MockRtcServer() as rtc, MockLLMServer(lambda _b: ("sse", [delta_chunk("新增回答")])) as llm:
+            tools = ToolRegistry(RtcClient(rtc.url, data_dir=self.data))
+
+            def run_on(log: EventLog) -> tuple[Any, dict[str, Any], int, int]:
+                engine = ConversationEngine(tools=tools, llm=make_llm(llm.url), log=log)
+                with patch.object(log_mod, "_apply_event", wraps=log_mod._apply_event) as apply_spy, \
+                     patch("copy.deepcopy", wraps=copy.deepcopy) as copy_spy:
+                    result = engine.run_turn("u1", "c-long", "新消息")
+                return result, llm.requests[-1], apply_spy.call_count, copy_spy.call_count
+
+            r_short, req_short, apply_short, copy_short = run_on(short)
+            r_long, req_long, apply_long, copy_long = run_on(long)
+
+        self.assertEqual(apply_long, apply_short)
+        self.assertEqual(copy_long, copy_short)
+        self.assertLessEqual(apply_long, 8)
+        self.assertLessEqual(copy_long, 15)
+        for field in ("status", "text", "steps", "retry_failures", "usage", "memory_injected"):
+            self.assertEqual(getattr(r_long, field), getattr(r_short, field))
+        self.assertEqual([e["type"] for e in r_long.events], [e["type"] for e in r_short.events])
+        self.assertEqual(
+            [e["payload"].get("message") for e in r_long.events if e["type"] == "message.add"],
+            [e["payload"].get("message") for e in r_short.events if e["type"] == "message.add"],
+        )
+        # 模型实际所见与完整日志重放的前缀逐字段一致（model-visible means logged）
+        long_replay = project_surface(long.iter_events())["messages"]
+        short_replay = project_surface(short.iter_events())["messages"]
+        self.assertEqual(req_long["messages"], long_replay[:len(req_long["messages"])])
+        self.assertEqual(req_short["messages"], short_replay[:len(req_short["messages"])])
 
     def test_normalize_tool_result_unexpected_exception_shape(self) -> None:
         out = normalize_tool_result("rtc_ack", {"ok": True, "tool": "rtc_ack", "code": "ACKED", "raw": "secret"})
