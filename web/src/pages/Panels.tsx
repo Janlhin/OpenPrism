@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useState } from "react";
 import {
   api4,
   type CategoryPeriodLoose,
@@ -71,6 +71,84 @@ function normalizeFlows(raw: unknown): TodayFlowView[] {
     .sort((a, b) => b.time - a.time);
 }
 
+/** 明细按选中日期过滤（纯函数，日期格式化只随 flows/pickedDate 重算） */
+export function filterFlowsByPickedDate(
+  flows: TodayFlowView[],
+  pickedDate: string | null,
+): { visibleFlows: TodayFlowView[]; pickedDateEmpty: boolean } {
+  const visibleFlows = pickedDate === null ? flows : flows.filter((f) => formatDate(f.time) === pickedDate);
+  return {
+    visibleFlows,
+    pickedDateEmpty: flows.length > 0 && pickedDate !== null && visibleFlows.length === 0,
+  };
+}
+
+/** 明细行：memo 化，避免合并输入或页面其他状态变化时重渲染 500 行 */
+const FlowRow = memo(function FlowRow({ flow, isAll }: { flow: TodayFlowView; isAll: boolean }) {
+  return (
+    <div className="flex items-center gap-3 px-4 py-3">
+      <span
+        className="h-2.5 w-2.5 shrink-0 rounded-full"
+        style={{ background: isAll ? catColor(flow.category) : "var(--cat)" }}
+      />
+      <div className="min-w-0 flex-1">
+        <div className="whitespace-pre-wrap break-words text-[15px] text-ink">{flow.note ?? flow.category}</div>
+        <div className="text-xs text-ink3">{isAll ? `${flow.category} · ${hhmm(flow.time)}` : hhmm(flow.time)}</div>
+      </div>
+      {flow.value !== undefined && (
+        <span className="num text-[15px] font-medium text-ink">
+          {flow.value}
+          {flow.unit ?? ""}
+        </span>
+      )}
+    </div>
+  );
+});
+
+/** 合并输入与归档：合并目标草稿留在表单内，逐键输入不触发明细列表重渲染 */
+function MergeCategoryForm({
+  selected,
+  busy,
+  onMerge,
+  onArchive,
+}: {
+  selected: string;
+  busy: boolean;
+  onMerge: (dest: string) => Promise<boolean>;
+  onArchive: () => Promise<void>;
+}) {
+  const [mergeTo, setMergeTo] = useState("");
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <span className="text-[13px] text-ink3">把「{selected}」合并进</span>
+      <input
+        className="w-40 rounded-lg border border-line bg-surface px-3 py-2 text-sm text-ink outline-none transition placeholder:text-ink3 focus:border-accent focus:ring-2 focus:ring-accent3"
+        placeholder="目标分类名"
+        value={mergeTo}
+        onChange={(e) => setMergeTo(e.target.value)}
+      />
+      <button
+        disabled={busy}
+        className="rounded-lg bg-accent2 px-3.5 py-2 text-sm font-semibold text-white transition hover:opacity-90 disabled:opacity-50"
+        onClick={async () => {
+          const dest = mergeTo.trim();
+          if (busy || dest === "" || dest === selected) return;
+          if (await onMerge(dest)) setMergeTo("");
+        }}
+      >
+        合并
+      </button>
+      <button
+        disabled={busy}
+        className="rounded-lg border border-line bg-surface px-3.5 py-2 text-sm text-ink2 transition hover:text-ink disabled:opacity-50"
+        onClick={() => void onArchive()}
+      >
+        归档此分类
+      </button>
+    </div>
+  );
+}
+
 function periodStart(period: PeriodKey, today: string): number {
   const d = new Date(`${today}T00:00:00`);
   if (period === "today") return d.getTime();
@@ -138,7 +216,6 @@ export function Panels() {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [catActionBusy, setCatActionBusy] = useState(false);
-  const [mergeTo, setMergeTo] = useState("");
   const [message, setMessage] = useState<string | null>(null);
   const [pickedDate, setPickedDate] = useState<string | null>(null);
 
@@ -148,6 +225,39 @@ export function Panels() {
     setArchived(asArray<string>(panels.archived));
     return panels;
   }, []);
+
+  const mergeCategory = useCallback(
+    async (dest: string) => {
+      setCatActionBusy(true);
+      try {
+        const result = await api4.mergeCategory(selected, dest);
+        setMessage(`已合并 ${result.moved} 笔（历史留痕，可审计）`);
+        setSelected(dest);
+        await reload();
+        return true;
+      } catch (e) {
+        setMessage(`合并失败：${gatewayMessage(e)}`);
+        return false;
+      } finally {
+        setCatActionBusy(false);
+      }
+    },
+    [selected, reload],
+  );
+
+  const archiveCategory = useCallback(async () => {
+    setCatActionBusy(true);
+    try {
+      await api4.archiveCategory(selected);
+      setMessage(`已归档「${selected}」（数据保留，目录不再显示）`);
+      setSelected("全部");
+      await reload();
+    } catch (e) {
+      setMessage(`归档失败：${gatewayMessage(e)}`);
+    } finally {
+      setCatActionBusy(false);
+    }
+  }, [selected, reload]);
 
   const loadView = useCallback(async (target: string, targetPeriod: PeriodKey) => {
     setLoading(true);
@@ -234,6 +344,11 @@ export function Panels() {
     ? (overview?.daily ?? []).map((d) => ({ date: d.date, count: d.count, total: 0, avg: null }))
     : (catView?.daily ?? []).map((d) => ({ date: d.date, count: d.count, total: d.total, avg: d.avg ?? null }));
   const flows = isAll ? (overview?.flows ?? []) : (catView?.flows ?? []);
+  // 选中日期的明细过滤与日期格式化只随 flows/pickedDate 重算，避免按日下钻或表单变动时重跑全表
+  const { visibleFlows, pickedDateEmpty } = useMemo(
+    () => filterFlowsByPickedDate(flows, pickedDate),
+    [flows, pickedDate],
+  );
 
   const metricMode = isAll ? "count" : (catView?.metricMode ?? "count");
   const unit = isAll ? "" : (catView?.unit ?? "");
@@ -695,27 +810,10 @@ export function Panels() {
         </div>
         <div className="divide-y divide-line rounded-xl border border-line bg-surface">
           {flows.length === 0 && <div className="px-4 py-3 text-sm text-ink3">该周期没有记录</div>}
-          {flows
-            .filter((f) => pickedDate === null || formatDate(f.time) === pickedDate)
-            .map((f) => (
-              <div key={f.seq} className="flex items-center gap-3 px-4 py-3">
-                <span
-                  className="h-2.5 w-2.5 shrink-0 rounded-full"
-                  style={{ background: isAll ? catColor(f.category) : "var(--cat)" }}
-                />
-                <div className="min-w-0 flex-1">
-                  <div className="whitespace-pre-wrap break-words text-[15px] text-ink">{f.note ?? f.category}</div>
-                  <div className="text-xs text-ink3">{isAll ? `${f.category} · ${hhmm(f.time)}` : hhmm(f.time)}</div>
-                </div>
-                {f.value !== undefined && (
-                  <span className="num text-[15px] font-medium text-ink">
-                    {f.value}
-                    {f.unit ?? ""}
-                  </span>
-                )}
-              </div>
-            ))}
-          {flows.length > 0 && pickedDate !== null && flows.every((f) => formatDate(f.time) !== pickedDate) && (
+          {visibleFlows.map((f) => (
+            <FlowRow key={f.seq} flow={f} isAll={isAll} />
+          ))}
+          {pickedDateEmpty && (
             <div className="px-4 py-3 text-sm text-ink3">
               {pickedPoint && pickedPoint.count === 0
                 ? `${pickedDate} 没有记录`
@@ -731,57 +829,12 @@ export function Panels() {
           <h2 className="mb-2 text-sm font-semibold text-ink">{isAll ? "已归档分类" : "分类管理"}</h2>
           <div className="rounded-xl border border-line bg-surface p-4">
             {!isAll && (
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="text-[13px] text-ink3">把「{selected}」合并进</span>
-                <input
-                  className="w-40 rounded-lg border border-line bg-surface px-3 py-2 text-sm text-ink outline-none transition placeholder:text-ink3 focus:border-accent focus:ring-2 focus:ring-accent3"
-                  placeholder="目标分类名"
-                  value={mergeTo}
-                  onChange={(e) => setMergeTo(e.target.value)}
-                />
-                <button
-                  disabled={catActionBusy}
-                  className="rounded-lg bg-accent2 px-3.5 py-2 text-sm font-semibold text-white transition hover:opacity-90 disabled:opacity-50"
-                  onClick={async () => {
-                    const dest = mergeTo.trim();
-                    if (catActionBusy || dest === "" || dest === selected) return;
-                    setCatActionBusy(true);
-                    try {
-                      const result = await api4.mergeCategory(selected, dest);
-                      setMessage(`已合并 ${result.moved} 笔（历史留痕，可审计）`);
-                      setMergeTo("");
-                      setSelected(dest);
-                      await reload();
-                    } catch (e) {
-                      setMessage(`合并失败：${gatewayMessage(e)}`);
-                    } finally {
-                      setCatActionBusy(false);
-                    }
-                  }}
-                >
-                  合并
-                </button>
-                <button
-                  disabled={catActionBusy}
-                  className="rounded-lg border border-line bg-surface px-3.5 py-2 text-sm text-ink2 transition hover:text-ink disabled:opacity-50"
-                  onClick={async () => {
-                    if (catActionBusy) return;
-                    setCatActionBusy(true);
-                    try {
-                      await api4.archiveCategory(selected);
-                      setMessage(`已归档「${selected}」（数据保留，目录不再显示）`);
-                      setSelected("全部");
-                      await reload();
-                    } catch (e) {
-                      setMessage(`归档失败：${gatewayMessage(e)}`);
-                    } finally {
-                      setCatActionBusy(false);
-                    }
-                  }}
-                >
-                  归档此分类
-                </button>
-              </div>
+              <MergeCategoryForm
+                selected={selected}
+                busy={catActionBusy}
+                onMerge={mergeCategory}
+                onArchive={archiveCategory}
+              />
             )}
             {archived.length > 0 && (
               <div className={`${!isAll ? "mt-3" : ""} flex flex-wrap items-center gap-2`}>

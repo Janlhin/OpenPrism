@@ -1,6 +1,6 @@
 // 个人洞察（2026-12-26 P1：统一总览/执行/指标/节律与我四域，零第三方图表依赖，严格量纲隔离）
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
 import {
   api2,
   apiAnalytics,
@@ -198,6 +198,145 @@ function CategoryDetailPanel({ cat, range }: { cat: AnalyticsCategoryLoose; rang
   );
 }
 
+/** 发起实验表单：输入草稿留在表单内，逐键输入不触发节律与我整页重渲染 */
+function ExperimentForm({
+  planStats,
+  mountedRef,
+  onCreated,
+}: {
+  planStats: AnalyticsViewLoose["execution"]["planStats"];
+  mountedRef: RefObject<boolean>;
+  onCreated: () => Promise<void>;
+}) {
+  const [expOpen, setExpOpen] = useState(false);
+  const [expTitle, setExpTitle] = useState("");
+  const [expHyp, setExpHyp] = useState("");
+  const [expType, setExpType] = useState<"checkins" | "habit" | "category">("checkins");
+  const [expRef, setExpRef] = useState("");
+  const [expDays, setExpDays] = useState("7");
+  const [expBusy, setExpBusy] = useState(false);
+  const [expErr, setExpErr] = useState<string | null>(null);
+
+  return (
+    <>
+      <div className="mb-3 flex items-center justify-between gap-2">
+        <div>
+          <h2 className="text-sm font-semibold text-ink">个人实验（Before / After）</h2>
+          <p className="text-[11px] text-ink3">冻结实验开始前 7 天基线，实时对比实验期变化</p>
+        </div>
+        <button
+          type="button"
+          onClick={() => setExpOpen((v) => !v)}
+          className="rounded-lg bg-accent2 px-3 py-1.5 text-xs font-medium text-white transition hover:opacity-90"
+        >
+          {expOpen ? "收起" : "＋ 发起实验"}
+        </button>
+      </div>
+      {expOpen && (
+        <div className="mb-4 rounded-xl border border-line bg-surface2/40 p-3.5 text-xs">
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            <input
+              value={expTitle}
+              onChange={(e) => setExpTitle(e.target.value)}
+              placeholder="实验名（如：早起后先运动 15 分钟）"
+              className="rounded-lg border border-line bg-surface px-2.5 py-1.5 text-sm text-ink outline-none focus:border-accent"
+            />
+            <input
+              value={expHyp}
+              onChange={(e) => setExpHyp(e.target.value)}
+              placeholder="假设（可选：预期会带来什么改变）"
+              className="rounded-lg border border-line bg-surface px-2.5 py-1.5 text-sm text-ink outline-none focus:border-accent"
+            />
+            <select
+              value={expType}
+              onChange={(e) => {
+                setExpType(e.target.value as "checkins" | "habit" | "category");
+                setExpRef("");
+              }}
+              className="rounded-lg border border-line bg-surface px-2.5 py-1.5 text-sm text-ink"
+            >
+              <option value="checkins">观察：每日总打卡次数</option>
+              <option value="habit">观察：某习惯达成率</option>
+              <option value="category">观察：某分类均值/日均</option>
+            </select>
+            <div className="flex gap-2">
+              {expType === "habit" && (
+                <select
+                  value={expRef}
+                  onChange={(e) => setExpRef(e.target.value)}
+                  className="min-w-0 flex-1 rounded-lg border border-line bg-surface px-2.5 py-1.5 text-sm text-ink"
+                >
+                  <option value="">选择习惯…</option>
+                  {planStats.map((p) => (
+                    <option key={p.planId} value={p.planId}>
+                      {p.title}
+                    </option>
+                  ))}
+                </select>
+              )}
+              {expType === "category" && (
+                <input
+                  value={expRef}
+                  onChange={(e) => setExpRef(e.target.value)}
+                  placeholder="分类名（如：咖啡）"
+                  className="min-w-0 flex-1 rounded-lg border border-line bg-surface px-2.5 py-1.5 text-sm text-ink outline-none focus:border-accent"
+                />
+              )}
+              <input
+                type="number"
+                min={3}
+                max={30}
+                value={expDays}
+                onChange={(e) => setExpDays(e.target.value)}
+                className="num w-20 rounded-lg border border-line bg-surface px-2.5 py-1.5 text-sm text-ink"
+                title="实验天数（3-30）"
+              />
+            </div>
+          </div>
+          <div className="mt-2.5 flex items-center gap-3">
+            <button
+              type="button"
+              disabled={expBusy}
+              onClick={async () => {
+                const daysNum = Number(expDays);
+                if (!Number.isInteger(daysNum) || daysNum < 3 || daysNum > 30) {
+                  setExpErr("实验天数需为 3–30 的整数");
+                  return;
+                }
+                setExpBusy(true);
+                setExpErr(null);
+                try {
+                  await apiExperiments.create({
+                    title: expTitle.trim(),
+                    ...(expHyp.trim() ? { hypothesis: expHyp.trim() } : {}),
+                    metricType: expType,
+                    ...(expType !== "checkins" ? { metricRef: expRef.trim() } : {}),
+                    durationDays: daysNum,
+                  });
+                  if (!mountedRef.current) return;
+                  setExpTitle("");
+                  setExpHyp("");
+                  setExpRef("");
+                  setExpOpen(false);
+                  await onCreated();
+                } catch (e) {
+                  if (mountedRef.current) setExpErr(gwMessage(e));
+                } finally {
+                  if (mountedRef.current) setExpBusy(false);
+                }
+              }}
+              className="rounded-lg bg-accent2 px-3 py-1.5 font-medium text-white disabled:opacity-50"
+            >
+              {expBusy ? "创建中…" : "冻结基线并开始"}
+            </button>
+            {expErr && <span className="text-warm">{expErr}</span>}
+          </div>
+        </div>
+      )}
+    </>
+  );
+}
+
 export function Insights({
   initialTab = "overview",
   onOpenMemory,
@@ -215,15 +354,7 @@ export function Insights({
   const [meItems, setMeItems] = useState<MemoryItemLoose[]>([]);
   const [meTopics, setMeTopics] = useState<MemoryTopicLoose[]>([]);
   const [experiments, setExperiments] = useState<ExperimentViewLoose[]>([]);
-  const [expOpen, setExpOpen] = useState(false);
-  const [expTitle, setExpTitle] = useState("");
-  const [expHyp, setExpHyp] = useState("");
-  const [expType, setExpType] = useState<"checkins" | "habit" | "category">("checkins");
-  const [expRef, setExpRef] = useState("");
-  const [expDays, setExpDays] = useState("7");
-  const [expBusy, setExpBusy] = useState(false);
   const [expActionBusy, setExpActionBusy] = useState<string | null>(null);
-  const [expErr, setExpErr] = useState<string | null>(null);
   const [rhythmErr, setRhythmErr] = useState<string | null>(null);
   const [expUnavailable, setExpUnavailable] = useState(false);
   const reqIdRef = useRef(0);
@@ -630,120 +761,7 @@ export function Insights({
             </div>
           )}
           <section className="rounded-xl border border-line bg-surface p-4">
-            <div className="mb-3 flex items-center justify-between gap-2">
-              <div>
-                <h2 className="text-sm font-semibold text-ink">个人实验（Before / After）</h2>
-                <p className="text-[11px] text-ink3">冻结实验开始前 7 天基线，实时对比实验期变化</p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setExpOpen((v) => !v)}
-                className="rounded-lg bg-accent2 px-3 py-1.5 text-xs font-medium text-white transition hover:opacity-90"
-              >
-                {expOpen ? "收起" : "＋ 发起实验"}
-              </button>
-            </div>
-            {expOpen && (
-              <div className="mb-4 rounded-xl border border-line bg-surface2/40 p-3.5 text-xs">
-                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                  <input
-                    value={expTitle}
-                    onChange={(e) => setExpTitle(e.target.value)}
-                    placeholder="实验名（如：早起后先运动 15 分钟）"
-                    className="rounded-lg border border-line bg-surface px-2.5 py-1.5 text-sm text-ink outline-none focus:border-accent"
-                  />
-                  <input
-                    value={expHyp}
-                    onChange={(e) => setExpHyp(e.target.value)}
-                    placeholder="假设（可选：预期会带来什么改变）"
-                    className="rounded-lg border border-line bg-surface px-2.5 py-1.5 text-sm text-ink outline-none focus:border-accent"
-                  />
-                  <select
-                    value={expType}
-                    onChange={(e) => {
-                      setExpType(e.target.value as "checkins" | "habit" | "category");
-                      setExpRef("");
-                    }}
-                    className="rounded-lg border border-line bg-surface px-2.5 py-1.5 text-sm text-ink"
-                  >
-                    <option value="checkins">观察：每日总打卡次数</option>
-                    <option value="habit">观察：某习惯达成率</option>
-                    <option value="category">观察：某分类均值/日均</option>
-                  </select>
-                  <div className="flex gap-2">
-                    {expType === "habit" && (
-                      <select
-                        value={expRef}
-                        onChange={(e) => setExpRef(e.target.value)}
-                        className="min-w-0 flex-1 rounded-lg border border-line bg-surface px-2.5 py-1.5 text-sm text-ink"
-                      >
-                        <option value="">选择习惯…</option>
-                        {data.execution.planStats.map((p) => (
-                          <option key={p.planId} value={p.planId}>
-                            {p.title}
-                          </option>
-                        ))}
-                      </select>
-                    )}
-                    {expType === "category" && (
-                      <input
-                        value={expRef}
-                        onChange={(e) => setExpRef(e.target.value)}
-                        placeholder="分类名（如：咖啡）"
-                        className="min-w-0 flex-1 rounded-lg border border-line bg-surface px-2.5 py-1.5 text-sm text-ink outline-none focus:border-accent"
-                      />
-                    )}
-                    <input
-                      type="number"
-                      min={3}
-                      max={30}
-                      value={expDays}
-                      onChange={(e) => setExpDays(e.target.value)}
-                      className="num w-20 rounded-lg border border-line bg-surface px-2.5 py-1.5 text-sm text-ink"
-                      title="实验天数（3-30）"
-                    />
-                  </div>
-                </div>
-                <div className="mt-2.5 flex items-center gap-3">
-                  <button
-                    type="button"
-                    disabled={expBusy}
-                    onClick={async () => {
-                      const daysNum = Number(expDays);
-                      if (!Number.isInteger(daysNum) || daysNum < 3 || daysNum > 30) {
-                        setExpErr("实验天数需为 3–30 的整数");
-                        return;
-                      }
-                      setExpBusy(true);
-                      setExpErr(null);
-                      try {
-                        await apiExperiments.create({
-                          title: expTitle.trim(),
-                          ...(expHyp.trim() ? { hypothesis: expHyp.trim() } : {}),
-                          metricType: expType,
-                          ...(expType !== "checkins" ? { metricRef: expRef.trim() } : {}),
-                          durationDays: daysNum,
-                        });
-                        if (!mountedRef.current) return;
-                        setExpTitle("");
-                        setExpHyp("");
-                        setExpRef("");
-                        setExpOpen(false);
-                        await loadRhythmExtras();
-                      } catch (e) {
-                        if (mountedRef.current) setExpErr(gwMessage(e));
-                      } finally {
-                        if (mountedRef.current) setExpBusy(false);
-                      }
-                    }}
-                    className="rounded-lg bg-accent2 px-3 py-1.5 font-medium text-white disabled:opacity-50"
-                  >
-                    {expBusy ? "创建中…" : "冻结基线并开始"}
-                  </button>
-                  {expErr && <span className="text-warm">{expErr}</span>}
-                </div>
-              </div>
-            )}
+            <ExperimentForm planStats={data.execution.planStats} mountedRef={mountedRef} onCreated={loadRhythmExtras} />
             {experiments.length === 0 ? (
               <p className="py-4 text-xs text-ink3">
                 {expUnavailable
