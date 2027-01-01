@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useState, type MouseEvent, type ReactNode } from "react";
 import { useDialogA11y } from "./dialogA11y";
 
 // 图片查看层（2026-09-19）：对话气泡、待发附件、回复里的 markdown 图片都可以点开看大图。
@@ -17,6 +17,16 @@ export function useLightbox(): (image: LightboxImage) => void {
   return useContext(LightboxContext);
 }
 
+/** 同源 / data: / blob: 可直接用 download 属性；跨源 URL 的 download 会被浏览器忽略并导航离开当前页 */
+function canDownloadDirectly(src: string): boolean {
+  if (src.startsWith("data:") || src.startsWith("blob:")) return true;
+  try {
+    return new URL(src, window.location.href).origin === window.location.origin;
+  } catch {
+    return false;
+  }
+}
+
 export function LightboxHost({ children }: { children: ReactNode }) {
   const [image, setImage] = useState<LightboxImage | null>(null);
   const [actualSize, setActualSize] = useState(false);
@@ -26,6 +36,26 @@ export function LightboxHost({ children }: { children: ReactNode }) {
     setImage(next);
   }, []);
   const close = useCallback(() => setImage(null), []);
+  // #76：跨源图片先 fetch 成 Blob 再触发下载；CORS 失败时只在新标签打开，不导航当前页
+  const download = useCallback(
+    async (event: MouseEvent<HTMLAnchorElement>) => {
+      if (!image || canDownloadDirectly(image.src)) return;
+      event.preventDefault();
+      try {
+        const response = await fetch(image.src, { mode: "cors" });
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const url = URL.createObjectURL(await response.blob());
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = image.name ?? "image";
+        link.click();
+        window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+      } catch {
+        window.open(image.src, "_blank", "noopener,noreferrer");
+      }
+    },
+    [image],
+  );
   // #74：补 dialog 语义与焦点管理；Esc 由 useDialogA11y 统一处理
   const a11y = useDialogA11y(image !== null, close);
 
@@ -65,6 +95,9 @@ export function LightboxHost({ children }: { children: ReactNode }) {
               className="rounded-lg border border-white/30 px-3 py-1.5 text-xs text-white transition hover:bg-white/10"
               href={image.src}
               download={image.name ?? "image"}
+              target="_blank"
+              rel="noreferrer"
+              onClick={(event) => void download(event)}
             >
               下载
             </a>
