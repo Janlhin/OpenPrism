@@ -18,7 +18,10 @@ from gateway.app import GatewayApp
 from gateway.config import GatewayConfig
 from gateway.db import GatewayDB
 from gateway.routes.store import RouteStore
-from gateway.schedule import TriggerError, next_due, parse_cron, validate_trigger, validate_tz_offset
+from gateway import schedule as schedule_mod
+from gateway.schedule import (
+    TriggerError, _cron_matches, _local, next_due, parse_cron, validate_trigger, validate_tz_offset,
+)
 from gateway.scheduler import Scheduler
 from gateway.tests.helpers import MockRtcServer
 
@@ -36,6 +39,46 @@ class ScheduleSemanticsTest(unittest.TestCase):
         due = next_due({"kind": "cron", "expr": "* * * * *"}, anchor, 0)
         self.assertEqual(due, ts("2026-07-01T10:02:00"))
         self.assertGreater(due, anchor)
+
+    def test_cron_day_step_matches_minute_scan(self) -> None:
+        # #330：按日期+时/分集合直接计算，与旧逐分钟算法逐例对拍
+        def naive(expr: str, from_ts: int, tz: int) -> int | None:
+            fields = parse_cron(expr)
+            cursor = (from_ts // 60_000) * 60_000 + 60_000
+            limit = cursor + 366 * 24 * 60 * 60_000
+            while cursor <= limit:
+                if _cron_matches(fields, _local(cursor, tz)):
+                    return cursor
+                cursor += 60_000
+            return None
+
+        cases = [
+            ("* * * * *", ts("2026-06-29T10:01:00.020000"), 0),
+            ("30 8 * * *", ts("2026-12-31T00:00:00"), 480),
+            ("0 9 * * 0-6", ts("2026-06-29T00:30:00"), 0),
+            ("0 0 29 2 *", ts("2026-01-01T00:00:00"), 0),
+            ("0 0 31 1,3,5 *", ts("2026-01-31T00:00:00"), -300),
+            ("15,45 2-4 * * 1", ts("2026-06-01T00:00:00"), 840),
+            ("0 12 1 * 1", ts("2026-06-01T00:00:00"), 0),
+        ]
+        for expr, anchor, tz in cases:
+            with self.subTest(expr=expr, tz=tz):
+                self.assertEqual(next_due({"kind": "cron", "expr": expr}, anchor, tz), naive(expr, anchor, tz))
+
+    def test_cron_rejects_unsatisfiable_expression(self) -> None:
+        for expr in ("0 0 31 2 *", "0 0 30 2 *", "0 0 31 4 *"):
+            with self.subTest(expr=expr), self.assertRaises(TriggerError):
+                validate_trigger({"kind": "cron", "expr": expr})
+        self.assertEqual(validate_trigger({"kind": "cron", "expr": "0 0 29 2 *"})["expr"], "0 0 29 2 *")
+
+    def test_cron_next_due_does_not_scan_minutes(self) -> None:
+        # 确定性证明不再逐分钟构造本地时间：长周期表达式只调用 _local 取端点日期
+        from unittest import mock
+
+        with mock.patch.object(schedule_mod, "_local", wraps=schedule_mod._local) as local:
+            due = next_due({"kind": "cron", "expr": "0 0 29 2 *"}, ts("2028-01-01T00:00:00"), 0)
+        self.assertEqual(due, ts("2028-02-29T00:00:00"))
+        self.assertLessEqual(local.call_count, 3)
 
     def test_cron_weekday_zero_seven_and_step(self) -> None:
         # #120：0-6 合法且覆盖周日；*/2 周日不漏
