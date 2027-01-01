@@ -68,18 +68,37 @@ export function Skills() {
   const boundCount = (id: string): number => agents.filter((a) => a.binding.skills.includes(id)).length;
   const boundMcpCount = (id: string): number => agents.filter((a) => a.binding.mcps.includes(id)).length;
 
-  /** 订阅安装进度：面板实时追加事件；终态后刷新列表 */
+  /** 安装锁在真实安装结束（SSE 终态或连接中断）时才释放，避免异步安装期间二次提交 */
+  const releaseInstallLock = (): void => {
+    installLockRef.current = false;
+    setInstallSubmitting(false);
+  };
+
+  /** 订阅安装进度：面板实时追加事件；终态后刷新列表并释放安装锁 */
   const watchInstall = (id: string): void => {
     closeEventsRef.current?.();
     setInstalling({ id, events: [] });
-    closeEventsRef.current = api2.openSkillInstallEvents(id, (event) => {
-      setInstalling((panel) => (panel === null || panel.id !== id ? panel : { id, events: [...panel.events, event] }));
-      if (event.phase === "done" || event.phase === "failed") {
-        closeEventsRef.current?.();
-        closeEventsRef.current = null;
-        void reload().catch(() => undefined);
-      }
-    });
+    let terminalSeen = false;
+    closeEventsRef.current = api2.openSkillInstallEvents(
+      id,
+      (event) => {
+        setInstalling((panel) => (panel === null || panel.id !== id ? panel : { id, events: [...panel.events, event] }));
+        if (event.phase === "done" || event.phase === "failed") {
+          terminalSeen = true;
+          closeEventsRef.current?.();
+          closeEventsRef.current = null;
+          releaseInstallLock();
+          void reload().catch(() => undefined);
+        }
+      },
+      () => {
+        if (!terminalSeen) {
+          closeEventsRef.current = null;
+          releaseInstallLock();
+          setMessage("安装进度连接中断，请刷新页面查看安装状态");
+        }
+      },
+    );
   };
 
   /** 异步操作统一加锁与错误提示，失败后刷新列表对齐真实状态 */
@@ -117,9 +136,7 @@ export function Skills() {
       }
     } catch (e) {
       setMessage(`安装发起失败：${(e as Error).message}`);
-    } finally {
-      installLockRef.current = false;
-      setInstallSubmitting(false);
+      releaseInstallLock();
     }
   };
 
@@ -300,8 +317,7 @@ export function Skills() {
             <button
               className="text-xs text-ink3 transition hover:text-ink"
               onClick={() => {
-                closeEventsRef.current?.();
-                closeEventsRef.current = null;
+                // 只隐藏面板，保留 SSE 订阅以便终态释放安装锁并刷新列表
                 setInstalling(null);
               }}
             >
