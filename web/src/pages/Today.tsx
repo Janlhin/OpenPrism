@@ -24,6 +24,7 @@ import { catColor } from "../catcolor";
 import { daysUntil, shiftDays, weekdayOf } from "../days";
 import { CheckSolidIcon } from "../icons";
 import { Markdown } from "../markdown";
+import { quickFlowInput, readableError } from "./today-actions";
 
 function hhmm(ts: number): string {
   const d = new Date(ts);
@@ -49,11 +50,6 @@ const TOP_KIND_LABEL: Record<TopItemLoose["kind"], string> = {
 function localYmd(ts: number): string {
   const d = new Date(ts);
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-}
-
-/** 网关错误体 {error, code} → 可读提示（不泄漏栈/原始 JSON） */
-function gwError(e: unknown): string {
-  return String((e as Error).message ?? e);
 }
 
 interface GwNotification {
@@ -1053,7 +1049,9 @@ export function Today({ onOpenExperiments }: { onOpenExperiments?: () => void } 
   const [wBusy, setWBusy] = useState(false);
   const [wErr, setWErr] = useState<string | null>(null);
   const [quickBusy, setQuickBusy] = useState(false);
+  const [quickError, setQuickError] = useState<string | null>(null);
   const [voidingSeq, setVoidingSeq] = useState<number | null>(null);
+  const [voidError, setVoidError] = useState<string | null>(null);
   const todayReqRef = useRef(0);
   const cockpitReqRef = useRef(0);
   const [cockpit, setCockpit] = useState<CockpitExtrasLoose | null>(null);
@@ -1084,7 +1082,7 @@ export function Today({ onOpenExperiments }: { onOpenExperiments?: () => void } 
         setError(null);
       }
     } catch (e) {
-      if (reqId === todayReqRef.current) setError(gwError(e));
+      if (reqId === todayReqRef.current) setError(readableError(e));
     }
   }, []);
 
@@ -1127,7 +1125,7 @@ export function Today({ onOpenExperiments }: { onOpenExperiments?: () => void } 
     } catch (e) {
       if (reqId === cockpitReqRef.current) {
         setCockpitError(true);
-        setCockpitErrorMsg(gwError(e));
+        setCockpitErrorMsg(readableError(e));
       }
     }
     void apiExperiments
@@ -1151,7 +1149,7 @@ export function Today({ onOpenExperiments }: { onOpenExperiments?: () => void } 
       })
       .catch((e) => {
         setWidgetsError(true);
-        setWidgetsErrorMsg(gwError(e));
+        setWidgetsErrorMsg(readableError(e));
       });
   }, []);
 
@@ -1178,25 +1176,15 @@ export function Today({ onOpenExperiments }: { onOpenExperiments?: () => void } 
 
   const quickRecord = async () => {
     if (quickBusy) return;
-    if (category.trim() === "") {
-      setError("分类必填（如：餐饮 / 运动 / 心情）");
-      return;
-    }
-    const rawVal = value.trim();
-    const numVal = rawVal === "" ? undefined : Number(rawVal);
-    if (numVal !== undefined && !Number.isFinite(numVal)) {
-      setError("数值需为有效数字");
+    const parsed = quickFlowInput({ category, note, value, unit });
+    if (parsed.error !== undefined) {
+      setQuickError(parsed.error);
       return;
     }
     setQuickBusy(true);
-    setError(null);
+    setQuickError(null);
     try {
-      await api.quickFlow({
-        category: category.trim(),
-        ...(note.trim() !== "" ? { note: note.trim() } : {}),
-        ...(numVal !== undefined ? { value: numVal } : {}),
-        ...(unit.trim() !== "" ? { unit: unit.trim() } : {}),
-      });
+      await api.quickFlow(parsed.payload);
       setCategory("");
       setNote("");
       setValue("");
@@ -1204,7 +1192,8 @@ export function Today({ onOpenExperiments }: { onOpenExperiments?: () => void } 
       setQuickOpen(false);
       await refreshAll();
     } catch (e) {
-      setError(String((e as Error).message));
+      // 失败只提示、不清表单：用户可直接改字段重试
+      setQuickError(readableError(e));
     } finally {
       setQuickBusy(false);
     }
@@ -1575,7 +1564,7 @@ export function Today({ onOpenExperiments }: { onOpenExperiments?: () => void } 
             <button className="text-sm text-ink3 transition hover:text-ink" onClick={() => setQuickOpen(false)}>
               收起
             </button>
-            {error && <span className="text-sm text-warm">{error}</span>}
+            {quickError && <span className="text-sm text-warm">{quickError}</span>}
           </div>
         </div>
       )}
@@ -2033,11 +2022,12 @@ export function Today({ onOpenExperiments }: { onOpenExperiments?: () => void } 
                 onClick={async () => {
                   if (voidingSeq !== null) return;
                   setVoidingSeq(flow.seq);
+                  setVoidError(null);
                   try {
                     await api.voidRecord(flow.seq);
                     await refreshAll();
                   } catch (e) {
-                    window.alert(String((e as Error).message));
+                    setVoidError(`作废失败：${readableError(e)}`);
                   } finally {
                     setVoidingSeq(null);
                   }
@@ -2048,6 +2038,7 @@ export function Today({ onOpenExperiments }: { onOpenExperiments?: () => void } 
             </div>
           ))}
         </div>
+        {voidError && <p className="mt-2 text-sm text-warm">{voidError}</p>}
         {view.totalByCategory.length > 0 && (
           <div className="mt-3 flex flex-wrap gap-2 text-xs text-ink3">
             {view.totalByCategory.map((c) => (
