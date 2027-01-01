@@ -516,6 +516,43 @@ class GitSyncTest(SyncRoutesBaseTest):
         self.assertNotIn("c2", ids)  # 回滚：坏行之前的写全部撤销
         self.assertIn("c-keep", ids)
 
+    def test_apply_redacts_memory_items_and_rejects_mostly_sensitive(self) -> None:  # #189
+        repo = self.make_repo()
+        self.call("PUT", "/api/sync/settings", {"repoDir": str(repo)})
+        secret_key = "sk-abcdefghijklmnop1234"
+        phone = "13812345678"
+        id_card = "11010119900307123X"
+        bundle = {"uid": UID1, "data": {
+            "memoryItems": [{
+                "id": "m-secret", "kind": "note",
+                "content": f"同步回灌备注：{secret_key} / {phone} / {id_card}",
+                "createdTs": 1, "updatedTs": 2,
+            }],
+        }}
+        (repo / "openprism-sync.json").write_text(json.dumps(bundle), encoding="utf-8")
+        status, body = self.call("POST", "/api/sync/apply")
+        self.assertEqual(status, 200)
+        self.assertEqual(body["imported"]["memoryItems"], 1)
+        with self.db.transaction() as conn:
+            content = conn.execute("SELECT content FROM memory_items WHERE id = 'm-secret'").fetchone()["content"]
+        for secret in (secret_key, phone, id_card):
+            self.assertNotIn(secret, content)
+        self.assertIn("【已隐藏】", content)
+        self.assertIn("同步回灌备注", content)
+
+        # 全敏感内容沿用记忆端点口径：400 拒收并整单回滚，不落库
+        bad_bundle = {"uid": UID1, "data": {
+            "conversations": [{"id": "c-rollback", "title": "会话", "createdTs": 1, "updatedTs": 2}],
+            "memoryItems": [{"id": "m-pure-secret", "kind": "note",
+                             "content": f"{secret_key} / {phone} / {id_card}", "createdTs": 1, "updatedTs": 2}],
+        }}
+        (repo / "openprism-sync.json").write_text(json.dumps(bad_bundle), encoding="utf-8")
+        status, body = self.call("POST", "/api/sync/apply")
+        self.assertEqual((status, body.get("code")), (400, "INVALID_ARGUMENT"))
+        with self.db.transaction() as conn:
+            self.assertIsNone(conn.execute("SELECT id FROM memory_items WHERE id = 'm-pure-secret'").fetchone())
+            self.assertIsNone(conn.execute("SELECT id FROM conversations WHERE id = 'c-rollback'").fetchone())
+
     def test_remote_rejects_leading_dash_name_and_url(self) -> None:  # git 参数注入
         self.call("PUT", "/api/sync/settings", {"repoDir": str(self.make_repo())})
         for payload in (

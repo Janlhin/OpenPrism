@@ -31,7 +31,7 @@ from typing import Any, Iterable
 
 from ..db import GatewayDB, now_ms
 from . import crypto, netguard
-from .handlers import Context, RouteError
+from .handlers import Context, RouteError, _redact_memory_content
 
 DEV_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 UID_DIR_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
@@ -836,10 +836,12 @@ def post_sync_apply(ctx: Context) -> tuple[int, dict[str, Any]]:
                         }
                         imported["tasks"] += 1
                     elif table == "memory_items":
+                        # #189：回灌写入与 HTTP 新增/编辑端点共用脱敏口径，全敏感内容按 400 整单回滚
                         values = {
                             "id": row_id, "uid": ctx.uid, "kind": str(row.get("kind", "note")),
                             "status": str(row.get("status", "active")), "topic": str(row.get("topic", "")),
-                            "content": str(row.get("content", "")), "importance": int(row.get("importance") or 0),
+                            "content": _redact_memory_content(str(row.get("content", ""))),
+                            "importance": int(row.get("importance") or 0),
                             "created_ts": _ts_or_now(row.get("createdTs")),
                             "updated_ts": _ts_or_now(row.get("updatedTs")),
                         }
