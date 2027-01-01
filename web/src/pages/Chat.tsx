@@ -181,6 +181,7 @@ export function Chat({
   const [pickerOpen, setPickerOpen] = useState(false);
   // /技能名 自动补全（2026-10-21 手动调用；同日绑定裁决收口）：只弹当前伙伴绑定的可用技能——绑定才可见可用
   const [slashSkills, setSlashSkills] = useState<SkillLoose[]>([]);
+  const slashLoadedRef = useRef(false); // 斜杠列表只拉一次，空结果或失败也不随每次按键重试
   const [slashActive, setSlashActive] = useState(0);
   const [slashDismissed, setSlashDismissed] = useState(false);
   const slashQuery = /^\/([^\s]*)$/.exec(input);
@@ -316,7 +317,8 @@ export function Chat({
   // 首次敲 / 时拉一次可用技能列表（ready 且启用；之后缓存），同时刷新伙伴列表——
   // 绑定集从最新伙伴数据现算（绑定可能在伙伴页改过），过滤在渲染处按当前会话伙伴算
   useEffect(() => {
-    if (input.startsWith("/") && slashSkills.length === 0) {
+    if (input.startsWith("/") && !slashLoadedRef.current) {
+      slashLoadedRef.current = true;
       void api2
         .listAgents()
         .then(setAgents)
@@ -326,7 +328,7 @@ export function Chat({
         .then((all) => setSlashSkills(all.filter((s) => (s.status ?? "ready") === "ready" && (s.enabled ?? true))))
         .catch(() => undefined);
     }
-  }, [input, slashSkills.length]);
+  }, [input]);
 
   /** 实际发送一条消息（2026-09-27 从 send 抽出，队列出队复用）：乐观插本地气泡；失败撤泡 + 提示，内容回退由调用方决定 */
   const deliver = async (text: string, outgoing: PendingAttachment[]): Promise<boolean> => {
