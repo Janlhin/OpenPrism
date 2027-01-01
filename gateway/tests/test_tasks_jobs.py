@@ -437,6 +437,7 @@ class SchedulerDispatchTest(unittest.TestCase):
         self.scheduler = Scheduler(self.db)
 
     def tearDown(self) -> None:
+        self.scheduler.stop()
         self.tmp.cleanup()
 
     def test_task_overdue_beyond_24h_is_skipped(self) -> None:
@@ -492,6 +493,7 @@ class SchedulerDispatchTest(unittest.TestCase):
             conn.execute("UPDATE gw_jobs SET updated_ts = ? WHERE job_id = 'job-sched'", (ts("2026-12-30T09:00:00"),))
         now = ts("2026-12-31T09:01:00")
         summary = self.scheduler.tick(now)
+        self.scheduler.drain()
         self.assertEqual(summary["jobsRan"], 1)
         produced = list((output_dir / "job-sched").glob("*.md"))
         self.assertEqual(len(produced), 1)
@@ -516,6 +518,7 @@ class SchedulerDispatchTest(unittest.TestCase):
             )
         now = ts("2027-01-01T09:01:00")  # 停机 3 天；当日 09:00 due 落在 24h 窗口内
         summary = self.scheduler.tick(now)
+        self.scheduler.drain()
         self.assertEqual(summary["jobsRan"], 1)
         runs = sorted(self.store.list_job_runs(uid, "job-catchup"), key=lambda r: r["runDate"])
         self.assertEqual([r["status"] for r in runs], ["skipped", "skipped", "ok"])
@@ -543,12 +546,95 @@ class SchedulerDispatchTest(unittest.TestCase):
             )
         now = ts("2027-01-01T09:01:00")
         summary = self.scheduler.tick(now)
+        self.scheduler.drain()
         self.assertEqual(summary["jobsRan"], 1)
         runs = self.store.list_job_runs(uid, "job-storm")
         self.assertEqual(len(runs), _MAX_JOB_CATCHUP_SKIPS + 1)
         self.assertEqual(sum(1 for r in runs if r["status"] == "skipped"), _MAX_JOB_CATCHUP_SKIPS)
         produced = list((output_dir / "job-storm").glob("*.md"))
         self.assertEqual([p.name for p in produced], ["2027-01-01.md"])
+
+    def test_slow_source_fetch_does_not_block_tick_or_other_jobs(self) -> None:
+        # #340：阻塞抓取挪到有界工作线程；tick 仍按 due 分发任务与后续 job，零真实计时断言
+        import threading
+
+        from gateway.routes.handlers import _job_output_root
+
+        uid = "u7"
+        output_dir = _job_output_root(self.db.path.parent, uid)
+        assert output_dir is not None
+        gate = threading.Event()
+        slow_started = threading.Event()
+
+        def fetcher(url: str) -> str:
+            if url.endswith("/slow"):
+                slow_started.set()
+                gate.wait()
+            return "内容"
+
+        scheduler = Scheduler(self.db, fetcher=fetcher)
+        task = self.db.insert_task(uid, "到点任务", "指令", {"kind": "daily", "time": "09:00"})
+        self.store.put_task_meta(uid, task["id"], tz_offset_minutes=0)
+        with self.db.transaction() as conn:
+            conn.execute("UPDATE tasks SET created_ts = ? WHERE id = ?", (ts("2026-12-30T09:00:00"), task["id"]))
+
+        now = ts("2026-12-31T09:01:00")
+        for job_id, cron, url in (
+            ("job-slow", "0 9 * * *", "http://public.example/slow"),
+            ("job-fast", "0 9 * * *", "http://public.example/fast"),
+            ("job-later", "* * * * *", "http://public.example/later"),
+        ):
+            self.store.insert_job(uid, job_id, {"title": job_id, "outputDir": str(output_dir), "cron": cron})
+            self.store.insert_job_source(uid, job_id, url)
+        with self.db.transaction() as conn:
+            conn.execute(
+                "UPDATE gw_jobs SET updated_ts = ? WHERE uid = ? AND job_id IN ('job-slow', 'job-fast')",
+                (ts("2026-12-30T09:00:00"), uid),
+            )
+            conn.execute(
+                "UPDATE gw_jobs SET updated_ts = ? WHERE uid = ? AND job_id = 'job-later'", (now, uid)
+            )
+
+        def guarded_tick(at: int) -> dict[str, int]:
+            done = threading.Event()
+            result: dict[str, int] = {}
+
+            def run() -> None:
+                result.update(scheduler.tick(at))
+                done.set()
+
+            t = threading.Thread(target=run, daemon=True)
+            t.start()
+            self.assertTrue(done.wait(timeout=5), "tick 被慢抓取阻塞")
+            return result
+
+        try:
+            summary = guarded_tick(now)
+            self.assertEqual(summary["tasksRan"], 1)
+            self.assertEqual(summary["jobsRan"], 2)
+            self.assertTrue(slow_started.wait(timeout=5))  # 确认慢抓取已在工作线程起跑
+            self.assertEqual(len(self.store.list_task_runs(uid, task["id"])), 1)
+            self.assertEqual(len(self.store.list_job_runs(uid, "job-fast")), 1)
+            self.assertFalse((output_dir / "job-slow" / "2026-12-31.md").exists())
+            # 慢 job 仍阻塞时，下一 tick 的到期 job 照常触发并留痕
+            later = guarded_tick(now + 60_000)
+            self.assertEqual(later["jobsRan"], 1)
+            self.assertEqual(len(self.store.list_job_runs(uid, "job-later")), 1)
+        finally:
+            gate.set()
+            scheduler.drain()
+            scheduler.stop()
+        self.assertTrue((output_dir / "job-fast" / "2026-12-31.md").is_file())
+        self.assertTrue((output_dir / "job-slow" / "2026-12-31.md").is_file())
+        self.assertTrue((output_dir / "job-later" / "2026-12-31.md").is_file())
+        self.assertEqual(
+            {r["jobId"]: r["status"] for r in self.store.list_job_runs(uid, "job-slow")},
+            {"job-slow": "ok"},
+        )
+        self.assertEqual(
+            {r["jobId"]: r["status"] for r in self.store.list_job_runs(uid, "job-later")},
+            {"job-later": "ok"},
+        )
 
 
 class JobGuardrailsTest(unittest.TestCase):
