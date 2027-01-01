@@ -217,6 +217,35 @@ class ImChannelTest(unittest.TestCase):
         self.assertEqual(adapter.offset, 102)
         self.assertEqual(seen, ["第一条", "第一条", "第二条"])
 
+    def test_telegram_long_poll_timeout_exceeds_poll_timeout(self) -> None:
+        # #344：getUpdates 会挂起 poll_timeout 秒，客户端读超时必须更大
+        seen: list[float] = []
+
+        def urlopen(req: Any, timeout: float = 10.0) -> _Resp:
+            seen.append(timeout)
+            return _Resp(200, _compact({"ok": True, "result": []}))
+
+        reg = self._fresh_registry()
+        reg.register_default("telegram", token="123456:ABC-def", poll_timeout=30, urlopen=urlopen)
+        self.assertEqual(reg.poll_once("telegram"), 0)
+        self.assertEqual(len(seen), 1)
+        self.assertGreater(seen[0], 30.0)
+
+    def test_http_timeout_classified_separately_from_network_error(self) -> None:
+        def raise_timeout(req: Any, timeout: float = 10.0) -> Any:
+            raise TimeoutError("read timed out")
+
+        def raise_network(req: Any, timeout: float = 10.0) -> Any:
+            raise urllib.error.URLError(ConnectionRefusedError("refused"))
+
+        for urlopen, expected in ((raise_timeout, "TIMEOUT"), (raise_network, "NETWORK_ERROR")):
+            with self.subTest(expected=expected):
+                reg = self._fresh_registry()
+                reg.register_default("telegram", token="123456:ABC-def", urlopen=urlopen)
+                with self.assertRaises(ImAdapterError) as ctx:
+                    reg.poll_once("telegram")
+                self.assertEqual((ctx.exception.code, ctx.exception.retryable), (expected, True))
+
     # ── 5. 微信 #121 ──────────────────────────────────────────
     def test_wechat_cursor_not_advanced_on_exception(self) -> None:
         reg = self._fresh_registry()

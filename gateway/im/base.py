@@ -511,6 +511,7 @@ class ImChannelAdapter(ABC):
         payload: Mapping[str, Any] | None = None,
         headers: Mapping[str, str] | None = None,
         raw_body: bytes | None = None,
+        timeout: float | None = None,
     ) -> tuple[int, dict[str, Any]]:
         data = raw_body
         if data is None and payload is not None:
@@ -522,14 +523,16 @@ class ImChannelAdapter(ABC):
             headers={"Accept": "application/json", **(headers or {})},
         )
         try:
-            with self._urlopen(req, timeout=self.http_timeout) as resp:
+            with self._urlopen(req, timeout=self.http_timeout if timeout is None else timeout) as resp:
                 status = int(getattr(resp, "status", 200))
                 text = resp.read().decode("utf-8", errors="replace")
         except urllib.error.HTTPError as exc:
             text = exc.read().decode("utf-8", errors="replace")
             status = exc.code
-        except (urllib.error.URLError, TimeoutError, OSError) as exc:
-            raise ImAdapterError("NETWORK_ERROR", str(exc), retryable=True) from exc
+        except (TimeoutError, urllib.error.URLError, OSError) as exc:
+            # 读超时与真实网络错误分开归码：长轮询客户端读超时不应混作连接故障（#344）
+            timed_out = isinstance(exc, TimeoutError) or isinstance(getattr(exc, "reason", None), TimeoutError)
+            raise ImAdapterError("TIMEOUT" if timed_out else "NETWORK_ERROR", str(exc), retryable=True) from exc
         try:
             parsed = json.loads(text) if text else {}
         except ValueError as exc:
