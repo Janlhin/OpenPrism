@@ -183,5 +183,30 @@ class SeamAApiTest(unittest.TestCase):
         self.assertNotIn("raw", body["error"])
 
 
+class RegisterRaceTest(SeamAApiTest):
+    def test_concurrent_same_username_one_wins_others_409(self) -> None:
+        # #59：并发同名注册恰一个成功，其余 409 USERNAME_TAKEN，无 500
+        import concurrent.futures
+
+        body = json.dumps({"username": "race-user", "password": "password123"}).encode("utf-8")
+        url = self.base + "/api/auth/register"
+
+        def register_once() -> int:
+            req = urllib.request.Request(
+                url, data=body, method="POST", headers={"Content-Type": "application/json"}
+            )
+            try:
+                with self.anon.open(req, timeout=10) as resp:
+                    return resp.status
+            except urllib.error.HTTPError as exc:
+                with exc:
+                    return exc.code
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
+            statuses = list(pool.map(lambda _: register_once(), range(6)))
+        self.assertEqual(statuses.count(200), 1, statuses)
+        self.assertEqual(statuses.count(409), 5, statuses)
+
+
 if __name__ == "__main__":
     unittest.main()

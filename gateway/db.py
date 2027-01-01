@@ -192,7 +192,8 @@ class GatewayDB:
     def insert_user(
         self, uid: str, username: str, salt: str, pwd_hash: str, created_ts: int
     ) -> None:
-        with self.transaction() as conn:
+        # #59：注册写入用 BEGIN IMMEDIATE + 有界退避，避免并发写锁下 SQLITE_READONLY 转 500
+        with self.write_transaction() as conn:
             conn.execute(
                 "INSERT INTO users (uid, username, salt, pwd_hash, created_ts) VALUES (?, ?, ?, ?, ?)",
                 (uid, username, salt, pwd_hash, created_ts),
