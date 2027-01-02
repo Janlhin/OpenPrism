@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { api, type PlanStatusLoose, type PlanViewV2, type TodayView } from "../api";
+import { api, notifyUnauthorized, type PlanStatusLoose, type PlanViewV2, type TodayView } from "../api";
 import { daysUntil } from "../days";
 import { CheckSolidIcon } from "../icons";
 
@@ -26,6 +26,7 @@ export async function seamFetch<T>(path: string, init?: RequestInit): Promise<T>
     /* 非 JSON 响应按状态码兜底 */
   }
   if (!res.ok) {
+    notifyUnauthorized(res, path);
     const obj = (body ?? {}) as { error?: string; code?: string };
     const error = obj.error ?? `HTTP ${res.status}`;
     const code = obj.code ?? (res.status === 404 ? "NOT_FOUND" : undefined);

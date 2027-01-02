@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, api2, api3, type ConversationEntry, type MeLoose } from "./api";
+import { api, api2, api3, setUnauthorizedHandler, type ConversationEntry, type MeLoose } from "./api";
 import { browserTzOffsetMinutes, formatTs } from "./days";
 import { Profile } from "./pages/Profile";
 import { FaceAvatar } from "./components/FaceEditor";
@@ -834,6 +834,7 @@ export function App() {
   const [me, setMe] = useState<MeLoose | null>(null);
 
   useEffect(() => {
+    setUnauthorizedHandler(() => setMe(null));
     api
       .me()
       .then((loaded) => {
@@ -845,6 +846,7 @@ export function App() {
         }
       })
       .catch(() => setMe(null));
+    return () => setUnauthorizedHandler(null);
   }, []);
 
   if (me === null) {

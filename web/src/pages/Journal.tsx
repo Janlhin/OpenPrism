@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   apiJournal,
+  notifyUnauthorized,
   type ArtifactsViewLoose,
   type DayCapsuleLoose,
   type JournalIndexLoose,
@@ -35,6 +36,7 @@ function gwMessage(e: unknown): string {
 async function gwFetch<T>(path: string): Promise<T> {
   const res = await fetch(path, { headers: { "Content-Type": "application/json" } });
   if (!res.ok) {
+    notifyUnauthorized(res, path);
     let message = `请求失败（HTTP ${res.status}）`;
     try {
       const body = (await res.json()) as { error?: string; code?: string };
