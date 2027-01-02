@@ -26,18 +26,14 @@ function MarkdownImage({ src, alt }: { src?: string; alt?: string }) {
 
 const components: Components = {
   p: ({ node: _node, ...props }) => <p className="my-2 first:mt-0 last:mb-0" {...props} />,
-  h1: ({ node: _node, ...props }) => <h1 className="mb-2 mt-4 text-[17px] font-semibold first:mt-0" {...props} />,
-  h2: ({ node: _node, ...props }) => <h2 className="mb-2 mt-4 text-[16px] font-semibold first:mt-0" {...props} />,
-  h3: ({ node: _node, ...props }) => <h3 className="mb-1.5 mt-3 text-[15px] font-semibold first:mt-0" {...props} />,
+  h1: ({ node: _node, ...props }) => <h1 className="mb-2 mt-4 text-lg font-semibold first:mt-0" {...props} />,
+  h2: ({ node: _node, ...props }) => <h2 className="mb-2 mt-4 text-base font-semibold first:mt-0" {...props} />,
+  h3: ({ node: _node, ...props }) => <h3 className="mb-1.5 mt-3 text-base font-semibold first:mt-0" {...props} />,
   h4: ({ node: _node, ...props }) => (
-    <h4 className="mb-1.5 mt-3 text-[15px] font-semibold text-ink2 first:mt-0" {...props} />
+    <h4 className="mb-1.5 mt-3 text-base font-semibold text-ink2 first:mt-0" {...props} />
   ),
-  h5: ({ node: _node, ...props }) => (
-    <h5 className="mb-1 mt-2 text-[14px] font-semibold text-ink2 first:mt-0" {...props} />
-  ),
-  h6: ({ node: _node, ...props }) => (
-    <h6 className="mb-1 mt-2 text-[14px] font-semibold text-ink3 first:mt-0" {...props} />
-  ),
+  h5: ({ node: _node, ...props }) => <h5 className="mb-1 mt-2 text-sm font-semibold text-ink2 first:mt-0" {...props} />,
+  h6: ({ node: _node, ...props }) => <h6 className="mb-1 mt-2 text-sm font-semibold text-ink3 first:mt-0" {...props} />,
   ul: ({ node: _node, ...props }) => <ul className="my-2 list-disc space-y-1 pl-5 first:mt-0 last:mb-0" {...props} />,
   ol: ({ node: _node, ...props }) => (
     <ol className="my-2 list-decimal space-y-1 pl-5 first:mt-0 last:mb-0" {...props} />
@@ -56,11 +52,11 @@ const components: Components = {
   ),
   hr: ({ node: _node, ...props }) => <hr className="my-3 border-line" {...props} />,
   pre: ({ node: _node, ...props }) => (
-    <pre className="my-2 overflow-x-auto rounded-lg bg-surface p-3 text-[13px] leading-relaxed" {...props} />
+    <pre className="my-2 overflow-x-auto rounded-lg bg-surface p-3 text-sm leading-relaxed" {...props} />
   ),
   code: ({ node: _node, className, ...props }) => (
     <code
-      className={`font-mono ${className?.includes("language-") ? "text-[13px]" : "rounded bg-surface px-1 py-0.5 text-[13px] text-accent2"}`}
+      className={`font-mono ${className?.includes("language-") ? "text-sm" : "rounded bg-surface px-1 py-0.5 text-sm text-accent2"}`}
       {...props}
     />
   ),
@@ -70,7 +66,7 @@ const components: Components = {
   img: ({ node: _node, src, alt }) => <MarkdownImage src={src} alt={alt} />,
   table: ({ node: _node, ...props }) => (
     <div className="my-2 overflow-x-auto">
-      <table className="w-full border-collapse text-[14px]" {...props} />
+      <table className="w-full border-collapse text-sm" {...props} />
     </div>
   ),
   th: ({ node: _node, ...props }) => (

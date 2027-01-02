@@ -10,6 +10,7 @@ import {
 } from "../api";
 import { formatTs } from "../days";
 import { ArrowLeftIcon } from "../icons";
+import { useFeedback } from "../components/ui";
 import { AgentWizard } from "../components/AgentWizard";
 import { FaceAvatar, FaceEditor } from "../components/FaceEditor";
 import { SOUL_TEMPLATES } from "../soulTemplates";
@@ -72,7 +73,7 @@ export function Agents({ onEdit, onCreated }: { onEdit: (id: string) => void; on
             <div className="flex items-center gap-3">
               <FaceAvatar name={agent.name} face={agent.identity} size={44} />
               <div className="min-w-0 flex-1">
-                <div className="text-[15px] font-semibold text-ink">{agent.name}</div>
+                <div className="text-base font-semibold text-ink">{agent.name}</div>
                 <div className="truncate text-xs text-ink3">
                   {agent.identity.description || `创建于 ${formatTs(agent.createdTs)}`}
                 </div>
@@ -99,6 +100,7 @@ export function Agents({ onEdit, onCreated }: { onEdit: (id: string) => void; on
 
 /** 伙伴编辑页（单页配置，与向导同字段）：身份 / 灵魂 / 心智 / 资料库 */
 export function AgentEdit({ agentId, onBack }: { agentId: string; onBack: () => void }) {
+  const { confirm } = useFeedback();
   const [agent, setAgent] = useState<AgentLoose | null>(null);
   const [persona, setPersona] = useState("");
   const [binding, setBinding] = useState<AgentBindingLoose>({ skills: [], mcps: [] });
@@ -195,13 +197,14 @@ export function AgentEdit({ agentId, onBack }: { agentId: string; onBack: () => 
     list.includes(id) ? list.filter((x) => x !== id) : [...list, id];
 
   const remove = async () => {
-    if (!window.confirm(`删除伙伴「${agent.name}」？它的会话仍在，只是切回默认助手。`)) return;
+    if (!(await confirm({ message: `删除伙伴「${agent.name}」？它的会话仍在，只是切回默认助手。`, danger: true })))
+      return;
     await api2.deleteAgent(agent.id);
     onBack();
   };
 
   const inputCls =
-    "w-full rounded-lg border border-line bg-surface px-3 py-2.5 text-[15px] text-ink outline-none transition placeholder:text-ink3 focus:border-accent focus:ring-2 focus:ring-accent3";
+    "w-full rounded-lg border border-line bg-surface px-3 py-2.5 text-base text-ink transition placeholder:text-ink3 focus:border-accent focus:ring-2 focus:ring-accent3";
   const chip = (active: boolean) =>
     `rounded-full border px-3 py-1.5 text-sm transition ${active ? "border-accent bg-accent3 font-medium text-accent" : "border-line text-ink2 hover:border-accent hover:text-ink"}`;
 

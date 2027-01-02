@@ -28,12 +28,12 @@ export function BottomTabs({
       key={key}
       type="button"
       onClick={onClick}
-      className={`relative flex min-h-[48px] flex-1 flex-col items-center justify-center gap-0.5 py-1 text-[11px] transition ${active ? "font-medium text-accent" : "text-ink3"}`}
+      className={`relative flex min-h-[48px] flex-1 flex-col items-center justify-center gap-0.5 py-1 text-xs transition ${active ? "font-medium text-accent" : "text-ink3"}`}
     >
       <span className="relative">
         <Icon className="h-5 w-5" />
         {badge !== undefined && badge > 0 && (
-          <span className="num absolute -right-2.5 -top-1.5 rounded-full bg-warm px-1.5 py-0.5 text-[10px] font-semibold leading-none text-white">
+          <span className="num absolute -right-2.5 -top-1.5 rounded-full bg-warm px-1.5 py-0.5 text-xs font-semibold leading-none text-bg">
             {badge}
           </span>
         )}
@@ -62,10 +62,15 @@ export function Drawer({ open, onClose, children }: { open: boolean; onClose: ()
   if (!open) return null;
   return (
     <div {...a11y} aria-label={t("nav.menu")} className="fixed inset-0 z-40 md:hidden" data-drawer="">
-      <div className="absolute inset-0 bg-black/40" onClick={onClose} />
+      <button
+        type="button"
+        aria-label={t("nav.closeMenu")}
+        className="ui-tap absolute inset-0 bg-black/40"
+        onClick={onClose}
+      />
       <div className="absolute inset-y-0 left-0 flex w-72 max-w-[85vw] flex-col bg-surface2 shadow-xl">
         <div className="flex items-center justify-between border-b border-line px-4 py-3">
-          <span className="flex items-center gap-2 text-[15px] font-semibold text-ink">
+          <span className="flex items-center gap-2 text-base font-semibold text-ink">
             <MenuIcon className="h-4 w-4 text-ink3" />
             {t("nav.menu")}
           </span>

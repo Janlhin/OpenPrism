@@ -171,12 +171,12 @@ export function GlobalSearch({
               }
             }}
             placeholder="搜索记忆、记录、计划、对话或简报…"
-            className="min-w-0 flex-1 bg-transparent text-sm text-ink outline-none placeholder:text-ink3"
+            className="min-w-0 flex-1 bg-transparent text-sm text-ink placeholder:text-ink3"
           />
           <button
             type="button"
             onClick={onClose}
-            className="rounded bg-surface2 px-2 py-0.5 text-[11px] text-ink3 hover:text-ink"
+            className="rounded bg-surface2 px-2 py-0.5 text-xs text-ink3 hover:text-ink"
           >
             ESC
           </button>
@@ -200,9 +200,7 @@ export function GlobalSearch({
                 return (
                   <div key={hit.key}>
                     {showHeader && (
-                      <div className="px-2.5 pb-1 pt-2 text-[10px] font-medium tracking-wide text-ink3">
-                        {hit.group}
-                      </div>
+                      <div className="px-2.5 pb-1 pt-2 text-xs font-medium tracking-wide text-ink3">{hit.group}</div>
                     )}
                     <button
                       type="button"
@@ -216,7 +214,7 @@ export function GlobalSearch({
                         <div className="truncate font-medium text-ink">{hit.title}</div>
                         <div className="mt-0.5 truncate text-ink2">{hit.snippet}</div>
                       </div>
-                      <span className="num shrink-0 text-[10px] text-ink3">{hit.date}</span>
+                      <span className="num shrink-0 text-xs text-ink3">{hit.date}</span>
                     </button>
                   </div>
                 );

@@ -7,6 +7,21 @@ import {
   type TodayFlowView,
 } from "../api";
 import { catColor } from "../catcolor";
+import { TrendBarChart, type TrendBarPoint } from "../charts/TrendBarChart";
+import {
+  Badge,
+  Button,
+  Card,
+  CardHeader,
+  Chip,
+  EmptyState,
+  Input,
+  Page,
+  PageGrid,
+  PageHeader,
+  Segmented,
+  Skeleton,
+} from "../components/ui";
 
 const PERIODS: { key: "today" | "week" | "month" | "year"; label: string }[] = [
   { key: "today", label: "今日" },
@@ -257,8 +272,6 @@ export function Panels() {
       : daily30.length > 0
         ? daily30.reduce((s, d) => s + barValueOf(d), 0) / daily30.length
         : 0;
-  const rawMaxTrend = Math.max(...trend14.map((t) => Math.abs(barValueOf(t))), Math.abs(avg30), 0);
-  const maxTrend = rawMaxTrend > 0 ? rawMaxTrend : 1;
   const maxDailyCount = Math.max(1, ...daily30.map((d) => d.count));
 
   const heatLevel = (count: number): number => {
@@ -342,478 +355,464 @@ export function Panels() {
 
   const pickedPoint = pickedDate !== null ? (daily30.find((d) => d.date === pickedDate) ?? null) : null;
 
+  // 趋势图口径：14 天逐日（含零值日），柱高按量纲取绝对值，均线为 30 天基线
+  const trendData: TrendBarPoint[] = trend14.map((t) => ({
+    date: t.date,
+    value: Math.abs(barValueOf(t)),
+    hasValue: hasPointValue(t),
+  }));
+  const describeTrend = (point: TrendBarPoint): string => {
+    const src = trend14.find((t) => t.date === point.date);
+    if (src === undefined || src.count === 0) return "无记录";
+    if (metricMode === "gauge") return `均 ${fmtNum(src.avg ?? 0)}${unit}`;
+    if (metricMode === "cumulative") return `${fmtNum(src.total)}${unit} · ${src.count} 笔`;
+    return `${src.count} 笔`;
+  };
+  const trendTitle = `近 14 天${metricMode === "gauge" ? "均值走势" : metricMode === "cumulative" ? "每日合计" : "记录频次"}`;
+  const avgText =
+    metricMode === "gauge"
+      ? `近 30 天均值 ${avg30 > 0 ? `${fmtNum(avg30)}${unit}` : "—"}`
+      : metricMode === "cumulative"
+        ? `单位：${unit || "数值"} · 30 日均 ${fmtNum(avg30)}`
+        : `单位：笔 · 30 日均 ${fmtNum(avg30)}`;
+
+  // 右侧栏是否有内容：没有时让主栏铺满整行（不留下 320px 空洞）
+  const hasRail = !isAll || archived.length > 0 || (isAll && overview !== null && overview.unitGroups.length > 0);
+
+  const retryLoad = () => {
+    void reload().catch(() => undefined);
+    void loadView(selected, period)
+      .then((res) => {
+        if (res.kind === "all") setOverview(res.data);
+        else setCatView(res.data);
+      })
+      .catch((e) => setLoadError(`数据加载失败：${gatewayMessage(e)}`));
+  };
+
   return (
-    <div className="mx-auto max-w-2xl px-4 py-6" style={{ ["--cat" as string]: color }}>
-      <header className="mb-5">
-        <div className="text-xs text-ink3">按单位隔离统计 · 同进度公平对比 · 近 30 天趋势不受周期截断</div>
-        <h1 className="text-2xl font-semibold tracking-tight text-ink">盘面</h1>
-      </header>
+    <Page style={{ ["--cat" as string]: color }}>
+      <PageHeader eyebrow="按单位隔离统计 · 同进度公平对比 · 近 30 天趋势不受周期截断" title="盘面" />
 
-      {/* 分类选择器 */}
-      <div className="mb-5 flex gap-2 overflow-x-auto pb-1">
-        <button
-          onClick={() => setSelected("全部")}
-          className="flex shrink-0 items-center gap-2 rounded-full border px-3.5 py-2 text-sm transition"
-          style={{
-            borderColor: isAll ? "var(--accent)" : "var(--line)",
-            background: isAll ? "var(--accent-3)" : "transparent",
-            color: isAll ? "var(--ink)" : "var(--ink-2)",
-            fontWeight: isAll ? 600 : 400,
-          }}
-        >
-          <span className="h-2.5 w-2.5 rounded-full" style={{ background: "var(--accent)" }} />
-          全部
-        </button>
-        {categories.map((stat) => {
-          const active = selected === stat.category;
-          const c = catColor(stat.category);
-          return (
-            <button
+      {/* 工具栏：分类胶囊 + 周期分段 */}
+      <div className="mb-5 flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+        <div className="flex min-w-0 gap-2 overflow-x-auto pb-1">
+          <Chip active={isAll} onClick={() => setSelected("全部")}>
+            <span className="h-2.5 w-2.5 rounded-full" style={{ background: "var(--accent)" }} />
+            全部
+          </Chip>
+          {categories.map((stat) => (
+            <Chip
               key={stat.category}
+              active={selected === stat.category}
+              color={catColor(stat.category)}
               onClick={() => setSelected(stat.category)}
-              className="flex shrink-0 items-center gap-2 rounded-full border px-3.5 py-2 text-sm transition"
-              style={{
-                borderColor: active ? c : "var(--line)",
-                background: active ? `${c}1f` : "transparent",
-                color: active ? "var(--ink)" : "var(--ink-2)",
-                fontWeight: active ? 600 : 400,
-              }}
             >
-              <span className="h-2.5 w-2.5 rounded-full" style={{ background: c }} />
+              <span className="h-2.5 w-2.5 rounded-full" style={{ background: catColor(stat.category) }} />
               {stat.category}
-            </button>
-          );
-        })}
-        {categories.length === 0 && (
-          <span className="self-center text-sm text-ink3">还没有流水记录——去聊天或今天页记一笔</span>
-        )}
-      </div>
-
-      {/* 周期切片 */}
-      <div className="mb-5 grid grid-cols-4 rounded-lg bg-surface2 p-1 text-sm">
-        {PERIODS.map((p) => (
-          <button
-            key={p.key}
-            onClick={() => setPeriod(p.key)}
-            className={`rounded-md py-1.5 transition ${period === p.key ? "bg-surface font-medium text-ink shadow-sm" : "text-ink3 hover:text-ink"}`}
-          >
-            {p.label}
-          </button>
-        ))}
-      </div>
-
-      {/* 加载错态 + 重试 */}
-      {loadError && (
-        <div className="mb-4 flex items-center justify-between gap-2 rounded-xl border border-warm/40 bg-warm2/40 px-4 py-2.5 text-xs text-warm">
-          <span>{loadError}</span>
-          <button
-            type="button"
-            className="shrink-0 font-medium underline"
-            onClick={() => {
-              void reload().catch(() => undefined);
-              void loadView(selected, period)
-                .then((res) => {
-                  if (res.kind === "all") setOverview(res.data);
-                  else setCatView(res.data);
-                })
-                .catch((e) => setLoadError(`数据加载失败：${gatewayMessage(e)}`));
-            }}
-          >
-            重试
-          </button>
+            </Chip>
+          ))}
+          {categories.length === 0 && (
+            <span className="self-center text-xs text-ink3">还没有流水记录——去聊天或今天页记一笔</span>
+          )}
         </div>
+        <Segmented<PeriodKey>
+          value={period}
+          onChange={setPeriod}
+          options={PERIODS.map((p) => ({ value: p.key, label: p.label }))}
+          ariaLabel="统计周期"
+          className="shrink-0 lg:w-72"
+        />
+      </div>
+
+      {loadError && (
+        <EmptyState
+          className="mb-4"
+          tone="error"
+          title={loadError}
+          hint="检查网络或稍后重试；也可以切换周期重新加载。"
+          action={
+            <Button size="sm" onClick={retryLoad}>
+              重试
+            </Button>
+          }
+        />
       )}
 
       {/* 混用单位诚实提示 */}
       {!isAll && catView?.mixedUnits && (
-        <div className="mb-4 rounded-xl border border-warm/40 bg-warm2/40 px-4 py-2.5 text-xs text-ink2">
+        <Card tone="warm" className="mb-4 text-xs leading-relaxed text-ink2">
           该分类记录了多种不同单位，当前图表与合计已严格按主单位「{unit || "默认"}
           」过滤统计；建议把不同量纲拆成独立分类。
-        </div>
+        </Card>
       )}
 
-      {loading && !overview && !catView && !loadError && <p className="mb-4 text-sm text-ink3">加载中…</p>}
-
-      {/* 汇总卡 */}
-      <div className="mb-5 grid grid-cols-2 gap-3 md:grid-cols-3">
-        {summaryCards.map((card, index) => (
-          <div
-            key={card.label}
-            className={
-              index === 2
-                ? "col-span-2 rounded-xl border border-line bg-surface px-4 py-3 md:col-span-1"
-                : "rounded-xl border border-line bg-surface px-4 py-3"
-            }
-          >
-            <div className="text-xs text-ink2">{card.label}</div>
-            <div className="num mt-1 text-xl font-semibold" style={{ color: card.warm ? "var(--warm)" : "var(--cat)" }}>
-              {card.value}
-              {card.unit ? <span className="text-sm font-normal text-ink3"> {card.unit}</span> : null}
-            </div>
-            {card.sub && <div className="num mt-0.5 text-[11px] text-ink3">{card.sub}</div>}
-          </div>
-        ))}
-      </div>
-
-      {/* 全部视图：按单位严格隔离的量化分组（禁止 ¥ + 分钟 + kg 跨量纲混加） */}
-      {isAll && overview && overview.unitGroups.length > 0 && (
-        <section className="mb-5 space-y-3">
-          <div className="flex items-baseline justify-between">
-            <h2 className="text-sm font-semibold text-ink">{periodLabel}量化分单位汇总</h2>
-            <span className="text-xs text-ink3">同单位聚合，点分类下钻</span>
-          </div>
-          <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-            {overview.unitGroups.map((group) => {
-              const deltaPct =
-                group.metricMode === "cumulative" && group.lastPeriodTotal > 0
-                  ? Math.round(((group.total - group.lastPeriodTotal) / group.lastPeriodTotal) * 100)
-                  : null;
-              return (
-                <div key={group.unit} className="rounded-xl border border-line bg-surface p-4">
-                  <div className="flex items-baseline justify-between gap-2">
-                    <span className="text-xs font-medium text-ink2">
-                      单位：{group.unit}
-                      <span className="ml-1.5 text-[10px] text-ink3">
-                        {group.metricMode === "gauge" ? "状态均值" : "累计合计"}
-                      </span>
-                    </span>
-                    {group.metricMode === "cumulative" ? (
-                      <span className="num text-base font-semibold text-ink">
-                        {fmtNum(group.total)}
-                        <span className="ml-0.5 text-xs font-normal text-ink3">{group.unit}</span>
-                      </span>
-                    ) : (
-                      <span className="num text-xs text-ink3">
-                        均值 {group.avg !== null ? `${fmtNum(group.avg)}${group.unit}` : "—"}
-                      </span>
-                    )}
-                  </div>
-                  {deltaPct !== null && (
-                    <div className="num mt-0.5 text-right text-[11px] text-ink3">
-                      较上期同期 {deltaPct > 0 ? "+" : ""}
-                      {deltaPct}%
-                    </div>
-                  )}
-                  <div className="mt-3 space-y-2">
-                    {group.categories.map((c) => (
-                      <button
-                        key={c.category}
-                        type="button"
-                        onClick={() => setSelected(c.category)}
-                        className="block w-full rounded-lg p-1 text-left transition hover:bg-surface2/60"
-                      >
-                        <div className="flex items-center justify-between gap-2 text-xs">
-                          <span className="flex min-w-0 items-center gap-1.5 text-ink">
-                            <span
-                              className="h-2 w-2 shrink-0 rounded-full"
-                              style={{ background: catColor(c.category) }}
-                            />
-                            <span className="truncate">{c.category}</span>
-                          </span>
-                          <span className="num shrink-0 text-ink2">
-                            {group.metricMode === "gauge"
-                              ? `最新 ${c.latest !== null ? fmtNum(c.latest) : "—"}${group.unit} · 均 ${c.avg !== null ? fmtNum(c.avg) : "—"}`
-                              : `${fmtNum(c.total)}${group.unit} (${c.sharePct}%)`}
-                          </span>
-                        </div>
-                        {group.metricMode === "cumulative" && (
-                          <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-surface2">
-                            <div
-                              className="h-full rounded-full"
-                              style={{
-                                width: `${Math.max(c.sharePct, c.total > 0 ? 3 : 0)}%`,
-                                background: catColor(c.category),
-                              }}
-                            />
-                          </div>
-                        )}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        </section>
-      )}
-
-      {/* 近 14 天趋势（脱离 period 截断；状态/累计/频次全可点击下钻；0 值无假柱） */}
-      <section className="mb-5 rounded-xl border border-line bg-surface p-4">
-        <div className="mb-3 flex flex-wrap items-baseline justify-between gap-2">
-          <h2 className="text-sm font-semibold text-ink">
-            近 14 天{metricMode === "gauge" ? "均值走势" : metricMode === "cumulative" ? "每日合计" : "记录频次"}
-          </h2>
-          <span className="num text-xs text-ink3">
-            {metricMode === "gauge"
-              ? `近 30 天均值 ${avg30 > 0 ? `${fmtNum(avg30)}${unit}` : "—"}`
-              : metricMode === "cumulative"
-                ? `单位：${unit || "数值"} · 30 日均 ${fmtNum(avg30)}`
-                : `单位：笔 · 30 日均 ${fmtNum(avg30)}`}
-          </span>
-        </div>
-        <div className="relative" style={{ height: 128 }}>
-          {avg30 > 0 && (
-            <>
-              <div
-                className="pointer-events-none absolute left-0 right-0 border-t border-dashed border-ink3/40"
-                style={{ top: `${Math.max(4, Math.min(96, 100 - (avg30 / maxTrend) * 100))}%` }}
-              />
-              <span
-                className="pointer-events-none absolute right-0 z-10 -translate-y-1/2 rounded bg-surface2/95 px-1.5 py-0.5 text-[10px] text-ink3"
-                style={{ top: `${Math.max(8, Math.min(92, 100 - (avg30 / maxTrend) * 100))}%` }}
-              >
-                30日均 {fmtNum(avg30)}
-              </span>
-            </>
-          )}
-          <div className="flex h-full items-end gap-1.5">
-            {trend14.map((t) => {
-              const v = Math.abs(barValueOf(t));
-              const active = hasPointValue(t);
-              const picked = pickedDate === t.date;
-              const pct = active ? Math.max(4, (v / maxTrend) * 100) : 0;
-              return (
-                <button
-                  key={t.date}
-                  type="button"
-                  className="group flex h-full flex-1 flex-col justify-end rounded-t transition"
-                  title={`${t.date}：${t.count} 笔${metricMode === "gauge" && t.avg !== null ? ` / 均 ${fmtNum(t.avg)}${unit}` : metricMode === "cumulative" && t.total > 0 ? ` / ${fmtNum(t.total)}${unit}` : ""}`}
-                  onClick={() => setPickedDate(picked ? null : t.date)}
-                  aria-label={`${t.date} 详情`}
-                >
-                  <span
-                    className="block w-full rounded-t transition-all"
-                    style={{
-                      height: active ? `${pct}%` : "2px",
-                      background: picked ? "var(--warm)" : active ? "var(--cat)" : "var(--surface-2)",
-                      opacity: active ? 1 : 0.7,
-                    }}
-                  />
-                </button>
-              );
-            })}
-          </div>
-        </div>
-        <div className="num mt-1.5 flex justify-between text-[10px] text-ink3">
-          <span>{trend14[0]?.date.slice(5) ?? "14 天前"}</span>
-          <span>{trend14[Math.floor(trend14.length / 2)]?.date.slice(5) ?? ""}</span>
-          <span>今天</span>
-        </div>
-
-        {pickedPoint !== null && (
-          <div className="mt-2.5 flex flex-wrap items-center gap-2 rounded-lg border border-line bg-surface2/60 px-3 py-2 text-sm">
-            <span className="num font-medium text-ink">{pickedPoint.date}</span>
-            <span className="num text-ink2">
-              {pickedPoint.count} 笔
-              {metricMode === "gauge" && pickedPoint.avg !== null
-                ? ` · 均值 ${fmtNum(pickedPoint.avg)}${unit}`
-                : metricMode === "cumulative" && pickedPoint.total > 0
-                  ? ` · 合计 ${fmtNum(pickedPoint.total)}${unit}`
-                  : ""}
-            </span>
-            {avg30 > 0 && hasPointValue(pickedPoint) && metricMode !== "gauge" && (
-              <span className="num text-xs text-ink3">
-                是 30 日均的 {(barValueOf(pickedPoint) / avg30).toFixed(1)} 倍
-              </span>
-            )}
-            <button
-              type="button"
-              className="ml-auto text-xs text-accent transition hover:text-accent2"
-              onClick={() => setPickedDate(null)}
-            >
-              收起
-            </button>
-          </div>
-        )}
-      </section>
-
-      {/* 近 30 天热力图（严格按周一对齐首行 + 左侧星期轴 + 点击可交互） */}
-      <details className="mb-5 rounded-xl border border-line bg-surface px-4 py-3">
-        <summary className="cursor-pointer text-sm font-semibold text-ink">
-          近 30 天热力图 <span className="ml-1 text-xs font-normal text-ink3">周一至周日对齐 · 点击日期看详情</span>
-        </summary>
-        <div className="mt-3">
-          <div className="flex items-start gap-2 overflow-x-auto">
-            <div className="grid shrink-0 grid-rows-7 gap-1 pt-0.5 text-[10px] leading-[12px] text-ink3">
-              <span>一</span>
-              <span />
-              <span>三</span>
-              <span />
-              <span>五</span>
-              <span />
-              <span>日</span>
-            </div>
-            <div id="heatmap">
-              {Array.from({ length: heatLeadBlanks }, (_, idx) => (
-                <span key={`blank-${idx}`} aria-hidden="true" className="opacity-0" />
+      {/* 首次加载：骨架屏占位 */}
+      {loading && !overview && !catView && !loadError && (
+        <div
+          aria-busy="true"
+          aria-label="盘面数据加载中"
+          className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_320px] lg:gap-8"
+        >
+          <div className="space-y-5">
+            <div className="grid grid-cols-2 gap-3 md:grid-cols-3">
+              {[0, 1, 2].map((i) => (
+                <Card key={i}>
+                  <Skeleton className="h-3 w-16" />
+                  <Skeleton className="mt-2 h-6 w-20" />
+                </Card>
               ))}
-              {daily30.map((d) => {
-                const picked = pickedDate === d.date;
-                return (
-                  <button
-                    key={d.date}
-                    type="button"
-                    onClick={() => setPickedDate(picked ? null : d.date)}
-                    className={`heat-${heatLevel(d.count)} h-3 w-3 rounded-[3px] border-0 p-0 transition ${picked ? "ring-2 ring-warm ring-offset-1 ring-offset-surface" : ""}`}
-                    title={`${d.date}：${d.count} 笔${metricMode === "cumulative" && d.total ? ` / ${fmtNum(d.total)}${unit}` : ""}`}
-                    aria-label={`${d.date} ${d.count} 笔`}
-                  />
-                );
-              })}
             </div>
+            <Card>
+              <Skeleton className="h-4 w-32" />
+              <Skeleton className="mt-4 h-40 w-full" />
+            </Card>
           </div>
-          <div className="mt-3 flex items-center justify-between text-xs text-ink3">
-            <span className="num">
-              {daily30[0]?.date.slice(5) ?? ""} – {daily30.at(-1)?.date.slice(5) ?? ""}
-            </span>
-            <div className="flex items-center gap-1.5">
-              <span>少</span>
-              <span className="heat-0 h-3 w-3 rounded-sm" />
-              <span className="heat-1 h-3 w-3 rounded-sm" />
-              <span className="heat-2 h-3 w-3 rounded-sm" />
-              <span className="heat-3 h-3 w-3 rounded-sm" />
-              <span className="heat-4 h-3 w-3 rounded-sm" />
-              <span>多</span>
-            </div>
-          </div>
+          <Card>
+            <Skeleton className="h-4 w-24" />
+            <Skeleton className="mt-3 h-24 w-full" />
+          </Card>
         </div>
-      </details>
+      )}
 
-      {/* 明细（上期同进度对照 + 点柱/热力格下钻过滤） */}
-      <section>
-        <div className="mb-2 flex flex-wrap items-baseline gap-x-2 gap-y-1">
-          <h2 className="text-sm font-semibold text-ink">{periodLabel}记录</h2>
-          {paceSummary && <span className="num text-xs text-ink3">{paceSummary}</span>}
-          {pickedDate !== null && (
-            <button
-              className="rounded-full bg-accent3 px-2 py-0.5 text-xs text-accent transition hover:text-accent2"
-              onClick={() => setPickedDate(null)}
-            >
-              只看 {pickedDate} ✕
-            </button>
-          )}
-        </div>
-        <div className="divide-y divide-line rounded-xl border border-line bg-surface">
-          {flows.length === 0 && <div className="px-4 py-3 text-sm text-ink3">该周期没有记录</div>}
-          {flows
-            .filter((f) => pickedDate === null || formatDate(f.time) === pickedDate)
-            .map((f) => (
-              <div key={f.seq} className="flex items-center gap-3 px-4 py-3">
-                <span
-                  className="h-2.5 w-2.5 shrink-0 rounded-full"
-                  style={{ background: isAll ? catColor(f.category) : "var(--cat)" }}
-                />
-                <div className="min-w-0 flex-1">
-                  <div className="whitespace-pre-wrap break-words text-[15px] text-ink">{f.note ?? f.category}</div>
-                  <div className="text-xs text-ink3">{isAll ? `${f.category} · ${hhmm(f.time)}` : hhmm(f.time)}</div>
-                </div>
-                {f.value !== undefined && (
-                  <span className="num text-[15px] font-medium text-ink">
-                    {f.value}
-                    {f.unit ?? ""}
+      {!(loading && !overview && !catView && !loadError) && (
+        <PageGrid withRail={hasRail}>
+          <div className="min-w-0 space-y-5">
+            {/* 汇总卡 */}
+            <div className="grid grid-cols-2 gap-3 md:grid-cols-3">
+              {summaryCards.map((card, index) => (
+                <Card
+                  key={card.label}
+                  padded={false}
+                  className={index === 2 ? "col-span-2 px-4 py-3 md:col-span-1" : "px-4 py-3"}
+                >
+                  <div className="text-xs text-ink2">{card.label}</div>
+                  <div
+                    className="num mt-1 text-xl font-semibold"
+                    style={{ color: card.warm ? "var(--warm)" : "var(--cat)" }}
+                  >
+                    {card.value}
+                    {card.unit ? <span className="text-sm font-normal text-ink3"> {card.unit}</span> : null}
+                  </div>
+                  {card.sub && <div className="num mt-0.5 text-xs text-ink3">{card.sub}</div>}
+                </Card>
+              ))}
+            </div>
+
+            {/* 近 14 天趋势：SVG 柱图（零值日画基线短柱、纵轴刻度、hover 气泡、30 日均线） */}
+            <Card>
+              <CardHeader title={trendTitle} hint={avgText} />
+              <TrendBarChart
+                data={trendData}
+                average={avg30}
+                unit={unit}
+                pickedDate={pickedDate}
+                onPick={setPickedDate}
+                ariaLabel={trendTitle}
+                describe={describeTrend}
+              />
+              {pickedPoint !== null && (
+                <div className="mt-3 flex flex-wrap items-center gap-2 rounded-control border border-line bg-surface2/60 px-3 py-2 text-sm">
+                  <span className="num font-medium text-ink">{pickedPoint.date}</span>
+                  <span className="num text-ink2">
+                    {pickedPoint.count} 笔
+                    {metricMode === "gauge" && pickedPoint.avg !== null
+                      ? ` · 均值 ${fmtNum(pickedPoint.avg)}${unit}`
+                      : metricMode === "cumulative" && pickedPoint.total > 0
+                        ? ` · 合计 ${fmtNum(pickedPoint.total)}${unit}`
+                        : ""}
                   </span>
+                  {avg30 > 0 && hasPointValue(pickedPoint) && metricMode !== "gauge" && (
+                    <span className="num text-xs text-ink3">
+                      是 30 日均的 {(barValueOf(pickedPoint) / avg30).toFixed(1)} 倍
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    className="ui-tap ml-auto rounded px-1.5 py-0.5 text-xs text-accent transition hover:text-accent2"
+                    onClick={() => setPickedDate(null)}
+                  >
+                    收起
+                  </button>
+                </div>
+              )}
+            </Card>
+
+            {/* 近 30 天热力图（常显，与趋势图同一套图表语言：主题色阶 + 点击下钻） */}
+            <Card>
+              <CardHeader title="近 30 天热力图" hint="周一至周日对齐 · 点击日期看详情" />
+              <div className="flex items-start gap-2 overflow-x-auto">
+                <div className="grid shrink-0 grid-rows-7 gap-1 pt-0.5 text-xs leading-[12px] text-ink3">
+                  <span>一</span>
+                  <span />
+                  <span>三</span>
+                  <span />
+                  <span>五</span>
+                  <span />
+                  <span>日</span>
+                </div>
+                <div id="heatmap">
+                  {Array.from({ length: heatLeadBlanks }, (_, idx) => (
+                    <span key={`blank-${idx}`} aria-hidden="true" className="opacity-0" />
+                  ))}
+                  {daily30.map((d) => {
+                    const picked = pickedDate === d.date;
+                    return (
+                      <button
+                        key={d.date}
+                        type="button"
+                        onClick={() => setPickedDate(picked ? null : d.date)}
+                        className={`heat-${heatLevel(d.count)} h-3 w-3 rounded-[3px] border-0 p-0 transition ${picked ? "ring-2 ring-warm ring-offset-1 ring-offset-surface" : ""}`}
+                        title={`${d.date}：${d.count} 笔${metricMode === "cumulative" && d.total ? ` / ${fmtNum(d.total)}${unit}` : ""}`}
+                        aria-label={`${d.date} ${d.count} 笔`}
+                      />
+                    );
+                  })}
+                </div>
+              </div>
+              <div className="mt-3 flex items-center justify-between text-xs text-ink3">
+                <span className="num">
+                  {daily30[0]?.date.slice(5) ?? ""} – {daily30.at(-1)?.date.slice(5) ?? ""}
+                </span>
+                <div className="flex items-center gap-1.5">
+                  <span>少</span>
+                  <span className="heat-0 h-3 w-3 rounded-sm" />
+                  <span className="heat-1 h-3 w-3 rounded-sm" />
+                  <span className="heat-2 h-3 w-3 rounded-sm" />
+                  <span className="heat-3 h-3 w-3 rounded-sm" />
+                  <span className="heat-4 h-3 w-3 rounded-sm" />
+                  <span>多</span>
+                </div>
+              </div>
+            </Card>
+
+            {/* 明细（上期同进度对照 + 点柱/热力格下钻过滤） */}
+            <section>
+              <div className="mb-2 flex flex-wrap items-baseline gap-x-2 gap-y-1">
+                <h2 className="text-sm font-semibold text-ink">{periodLabel}记录</h2>
+                {paceSummary && <span className="num text-xs text-ink3">{paceSummary}</span>}
+                {pickedDate !== null && (
+                  <Chip active onClick={() => setPickedDate(null)}>
+                    只看 {pickedDate} ✕
+                  </Chip>
                 )}
               </div>
-            ))}
-          {flows.length > 0 && pickedDate !== null && flows.every((f) => formatDate(f.time) !== pickedDate) && (
-            <div className="px-4 py-3 text-sm text-ink3">
-              {pickedPoint && pickedPoint.count === 0
-                ? `${pickedDate} 没有记录`
-                : `${pickedDate} 不在当前「${periodLabel}」明细范围内——可切换到「本月」或「今年」查看该日明细`}
-            </div>
-          )}
-        </div>
-      </section>
-
-      {/* 分类管理（全部视图下若有已归档分类，也展示恢复入口防死锁） */}
-      {(!isAll || archived.length > 0) && (
-        <section className="mt-6">
-          <h2 className="mb-2 text-sm font-semibold text-ink">{isAll ? "已归档分类" : "分类管理"}</h2>
-          <div className="rounded-xl border border-line bg-surface p-4">
-            {!isAll && (
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="text-[13px] text-ink3">把「{selected}」合并进</span>
-                <input
-                  className="w-40 rounded-lg border border-line bg-surface px-3 py-2 text-sm text-ink outline-none transition placeholder:text-ink3 focus:border-accent focus:ring-2 focus:ring-accent3"
-                  placeholder="目标分类名"
-                  value={mergeTo}
-                  onChange={(e) => setMergeTo(e.target.value)}
-                />
-                <button
-                  disabled={catActionBusy}
-                  className="rounded-lg bg-accent2 px-3.5 py-2 text-sm font-semibold text-white transition hover:opacity-90 disabled:opacity-50"
-                  onClick={async () => {
-                    const dest = mergeTo.trim();
-                    if (catActionBusy || dest === "" || dest === selected) return;
-                    setCatActionBusy(true);
-                    try {
-                      const result = await api4.mergeCategory(selected, dest);
-                      setMessage(`已合并 ${result.moved} 笔（历史留痕，可审计）`);
-                      setMergeTo("");
-                      setSelected(dest);
-                      await reload();
-                    } catch (e) {
-                      setMessage(`合并失败：${gatewayMessage(e)}`);
-                    } finally {
-                      setCatActionBusy(false);
-                    }
-                  }}
-                >
-                  合并
-                </button>
-                <button
-                  disabled={catActionBusy}
-                  className="rounded-lg border border-line bg-surface px-3.5 py-2 text-sm text-ink2 transition hover:text-ink disabled:opacity-50"
-                  onClick={async () => {
-                    if (catActionBusy) return;
-                    setCatActionBusy(true);
-                    try {
-                      await api4.archiveCategory(selected);
-                      setMessage(`已归档「${selected}」（数据保留，目录不再显示）`);
-                      setSelected("全部");
-                      await reload();
-                    } catch (e) {
-                      setMessage(`归档失败：${gatewayMessage(e)}`);
-                    } finally {
-                      setCatActionBusy(false);
-                    }
-                  }}
-                >
-                  归档此分类
-                </button>
-              </div>
-            )}
-            {archived.length > 0 && (
-              <div className={`${!isAll ? "mt-3" : ""} flex flex-wrap items-center gap-2`}>
-                <span className="text-[13px] text-ink3">已归档：</span>
-                {archived.map((name) => (
-                  <button
-                    key={name}
-                    disabled={catActionBusy}
-                    className="rounded-full border border-line px-3 py-1 text-xs text-ink2 transition hover:text-ink disabled:opacity-50"
-                    onClick={async () => {
-                      if (catActionBusy) return;
-                      setCatActionBusy(true);
-                      try {
-                        await api4.unarchiveCategory(name);
-                        setMessage(`已恢复「${name}」`);
-                        await reload();
-                      } catch (e) {
-                        setMessage(`恢复失败：${gatewayMessage(e)}`);
-                      } finally {
-                        setCatActionBusy(false);
-                      }
-                    }}
-                  >
-                    {name} ↺ 恢复
-                  </button>
-                ))}
-              </div>
-            )}
-            {message && <p className="mt-3 text-xs text-ink3">{message}</p>}
+              {flows.length === 0 ? (
+                <EmptyState title="该周期没有记录" hint="去今天页记一笔，或切换到更大的周期看看。" />
+              ) : (
+                <Card padded={false} className="overflow-hidden">
+                  <div className="divide-y divide-line">
+                    {flows
+                      .filter((f) => pickedDate === null || formatDate(f.time) === pickedDate)
+                      .map((f) => (
+                        <div key={f.seq} className="flex items-center gap-3 px-4 py-3">
+                          <span
+                            className="h-2.5 w-2.5 shrink-0 rounded-full"
+                            style={{ background: isAll ? catColor(f.category) : "var(--cat)" }}
+                          />
+                          <div className="min-w-0 flex-1">
+                            <div className="whitespace-pre-wrap break-words text-sm text-ink">
+                              {f.note ?? f.category}
+                            </div>
+                            <div className="text-xs text-ink3">
+                              {isAll ? `${f.category} · ${hhmm(f.time)}` : hhmm(f.time)}
+                            </div>
+                          </div>
+                          {f.value !== undefined && (
+                            <span className="num text-sm font-medium text-ink">
+                              {f.value}
+                              {f.unit ?? ""}
+                            </span>
+                          )}
+                        </div>
+                      ))}
+                    {flows.length > 0 &&
+                      pickedDate !== null &&
+                      flows.every((f) => formatDate(f.time) !== pickedDate) && (
+                        <div className="px-4 py-3 text-sm text-ink3">
+                          {pickedPoint && pickedPoint.count === 0
+                            ? `${pickedDate} 没有记录`
+                            : `${pickedDate} 不在当前「${periodLabel}」明细范围内——可切换到「本月」或「今年」查看该日明细`}
+                        </div>
+                      )}
+                  </div>
+                </Card>
+              )}
+            </section>
           </div>
-        </section>
+
+          <aside className="min-w-0 space-y-5">
+            {/* 全部视图：按单位严格隔离的量化分组（禁止跨量纲混加） */}
+            {isAll && overview && overview.unitGroups.length > 0 && (
+              <section className="space-y-3">
+                <div className="flex items-baseline justify-between gap-2">
+                  <h2 className="text-sm font-semibold text-ink">{periodLabel}量化分单位汇总</h2>
+                  <span className="text-xs text-ink3">点分类下钻</span>
+                </div>
+                {overview.unitGroups.map((group) => {
+                  const deltaPct =
+                    group.metricMode === "cumulative" && group.lastPeriodTotal > 0
+                      ? Math.round(((group.total - group.lastPeriodTotal) / group.lastPeriodTotal) * 100)
+                      : null;
+                  return (
+                    <Card key={group.unit} className="p-4">
+                      <div className="flex items-baseline justify-between gap-2">
+                        <span className="flex items-center gap-1.5 text-xs font-medium text-ink2">
+                          单位：{group.unit}
+                          <Badge tone="neutral">{group.metricMode === "gauge" ? "状态均值" : "累计合计"}</Badge>
+                        </span>
+                        {group.metricMode === "cumulative" ? (
+                          <span className="num text-base font-semibold text-ink">
+                            {fmtNum(group.total)}
+                            <span className="ml-0.5 text-xs font-normal text-ink3">{group.unit}</span>
+                          </span>
+                        ) : (
+                          <span className="num text-xs text-ink3">
+                            均值 {group.avg !== null ? `${fmtNum(group.avg)}${group.unit}` : "—"}
+                          </span>
+                        )}
+                      </div>
+                      {deltaPct !== null && (
+                        <div className="num mt-0.5 text-right text-xs text-ink3">
+                          较上期同期 {deltaPct > 0 ? "+" : ""}
+                          {deltaPct}%
+                        </div>
+                      )}
+                      <div className="mt-3 space-y-2">
+                        {group.categories.map((c) => (
+                          <button
+                            key={c.category}
+                            type="button"
+                            onClick={() => setSelected(c.category)}
+                            className="block w-full rounded-lg p-1 text-left transition hover:bg-surface2/60"
+                          >
+                            <div className="flex items-center justify-between gap-2 text-xs">
+                              <span className="flex min-w-0 items-center gap-1.5 text-ink">
+                                <span
+                                  className="h-2 w-2 shrink-0 rounded-full"
+                                  style={{ background: catColor(c.category) }}
+                                />
+                                <span className="truncate">{c.category}</span>
+                              </span>
+                              <span className="num shrink-0 text-ink2">
+                                {group.metricMode === "gauge"
+                                  ? `最新 ${c.latest !== null ? fmtNum(c.latest) : "—"}${group.unit} · 均 ${c.avg !== null ? fmtNum(c.avg) : "—"}`
+                                  : `${fmtNum(c.total)}${group.unit} (${c.sharePct}%)`}
+                              </span>
+                            </div>
+                            {group.metricMode === "cumulative" && (
+                              <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-surface2">
+                                <div
+                                  className="h-full rounded-full"
+                                  style={{
+                                    width: `${Math.max(c.sharePct, c.total > 0 ? 3 : 0)}%`,
+                                    background: catColor(c.category),
+                                  }}
+                                />
+                              </div>
+                            )}
+                          </button>
+                        ))}
+                      </div>
+                    </Card>
+                  );
+                })}
+              </section>
+            )}
+
+            {/* 分类管理（全部视图下若有已归档分类，也展示恢复入口防死锁） */}
+            {(!isAll || archived.length > 0) && (
+              <section>
+                <h2 className="mb-2 text-sm font-semibold text-ink">{isAll ? "已归档分类" : "分类管理"}</h2>
+                <Card className="p-4">
+                  {!isAll && (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-xs text-ink3">把「{selected}」合并进</span>
+                      <Input
+                        compact
+                        className="w-36 px-2.5 py-1.5 text-xs"
+                        placeholder="目标分类名"
+                        value={mergeTo}
+                        onChange={(e) => setMergeTo(e.target.value)}
+                      />
+                      <Button
+                        size="sm"
+                        variant="primary"
+                        busy={catActionBusy}
+                        onClick={async () => {
+                          const dest = mergeTo.trim();
+                          if (catActionBusy || dest === "" || dest === selected) return;
+                          setCatActionBusy(true);
+                          try {
+                            const result = await api4.mergeCategory(selected, dest);
+                            setMessage(`已合并 ${result.moved} 笔（历史留痕，可审计）`);
+                            setMergeTo("");
+                            setSelected(dest);
+                            await reload();
+                          } catch (e) {
+                            setMessage(`合并失败：${gatewayMessage(e)}`);
+                          } finally {
+                            setCatActionBusy(false);
+                          }
+                        }}
+                      >
+                        合并
+                      </Button>
+                      <Button
+                        size="sm"
+                        busy={catActionBusy}
+                        onClick={async () => {
+                          if (catActionBusy) return;
+                          setCatActionBusy(true);
+                          try {
+                            await api4.archiveCategory(selected);
+                            setMessage(`已归档「${selected}」（数据保留，目录不再显示）`);
+                            setSelected("全部");
+                            await reload();
+                          } catch (e) {
+                            setMessage(`归档失败：${gatewayMessage(e)}`);
+                          } finally {
+                            setCatActionBusy(false);
+                          }
+                        }}
+                      >
+                        归档此分类
+                      </Button>
+                    </div>
+                  )}
+                  {archived.length > 0 && (
+                    <div className={`${!isAll ? "mt-3" : ""} flex flex-wrap items-center gap-2`}>
+                      <span className="text-xs text-ink3">已归档：</span>
+                      {archived.map((name) => (
+                        <Chip
+                          key={name}
+                          ariaPressed={false}
+                          active={false}
+                          onClick={async () => {
+                            if (catActionBusy) return;
+                            setCatActionBusy(true);
+                            try {
+                              await api4.unarchiveCategory(name);
+                              setMessage(`已恢复「${name}」`);
+                              await reload();
+                            } catch (e) {
+                              setMessage(`恢复失败：${gatewayMessage(e)}`);
+                            } finally {
+                              setCatActionBusy(false);
+                            }
+                          }}
+                        >
+                          {name} ↺ 恢复
+                        </Chip>
+                      ))}
+                    </div>
+                  )}
+                  {message && <p className="mt-3 text-xs text-ink3">{message}</p>}
+                </Card>
+              </section>
+            )}
+          </aside>
+        </PageGrid>
       )}
-    </div>
+    </Page>
   );
 }

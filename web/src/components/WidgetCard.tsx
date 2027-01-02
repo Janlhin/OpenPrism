@@ -9,6 +9,7 @@ import {
   type WidgetRefLoose,
 } from "../api";
 import { normalizeGatewayPlan, seamErrorText, seamFetch } from "../pages/PlanRow";
+import { useFeedback } from "./ui";
 
 // 计划四态标签（与 PlanRow.tsx 同口径）；plan 卡只读展示，状态切换走计划本身的状态接口
 const PLAN_STATUS_LABELS: Record<PlanStatusLoose, string> = {
@@ -26,6 +27,7 @@ export function WidgetCard({ widget, onChanged }: { widget: WidgetLoose; onChang
   const [editing, setEditing] = useState(false);
   const [busy, setBusy] = useState(false);
   const [refFallback, setRefFallback] = useState<WidgetRefLoose | null>(null);
+  const { toast, confirm } = useFeedback();
   // 网关 GET /api/widgets 不派生 plan 卡引用面，按 payload.planId 从 /api/today 的计划投影补全
   const planId = widget.kind === "plan" ? (widget.payload as PlanPayloadLoose).planId : undefined;
   useEffect(() => {
@@ -64,7 +66,7 @@ export function WidgetCard({ widget, onChanged }: { widget: WidgetLoose; onChang
       await fn();
       onChanged();
     } catch (e) {
-      window.alert(seamErrorText(e));
+      toast(seamErrorText(e), "error");
     } finally {
       setBusy(false);
     }
@@ -80,7 +82,9 @@ export function WidgetCard({ widget, onChanged }: { widget: WidgetLoose; onChang
       <button
         className="transition hover:text-warm"
         onClick={() => {
-          if (window.confirm(`删除卡片「${widget.title}」？`)) void run(() => apiW.deleteWidget(widget.id));
+          void confirm({ message: `删除卡片「${widget.title}」？`, danger: true }).then((ok) => {
+            if (ok) void run(() => apiW.deleteWidget(widget.id));
+          });
         }}
       >
         删除
@@ -99,7 +103,7 @@ export function WidgetCard({ widget, onChanged }: { widget: WidgetLoose; onChang
         </div>
         {ref ? (
           <div className="mt-1.5">
-            <div className="truncate text-[15px] text-ink2">{ref.title}</div>
+            <div className="truncate text-base text-ink2">{ref.title}</div>
             <div className="text-xs text-ink3">
               {PLAN_STATUS_LABELS[ref.status]}
               {ref.dropped ? " · 已放弃" : ""}
@@ -133,7 +137,7 @@ export function WidgetCard({ widget, onChanged }: { widget: WidgetLoose; onChang
             }
           />
         ) : (
-          <p className="mt-1.5 whitespace-pre-wrap break-words text-[15px] text-ink2">{payload.text}</p>
+          <p className="mt-1.5 whitespace-pre-wrap break-words text-base text-ink2">{payload.text}</p>
         )}
       </div>
     );
@@ -211,7 +215,7 @@ function NoteEdit({ initial, busy, onSave }: { initial: string; busy: boolean; o
         onChange={(e) => setText(e.target.value)}
         rows={3}
         maxLength={2000}
-        className="w-full rounded-lg border border-line bg-surface2 px-3 py-2 text-sm text-ink outline-none focus:border-accent"
+        className="w-full rounded-lg border border-line bg-surface2 px-3 py-2 text-sm text-ink focus:border-accent"
       />
       <button
         disabled={busy || text.trim() === ""}
@@ -243,20 +247,20 @@ function ProgressEdit({
       <input
         value={value}
         onChange={(e) => setValue(e.target.value)}
-        className="num w-20 rounded-md border border-line bg-surface2 px-2 py-1 text-sm text-ink outline-none focus:border-accent"
+        className="num w-20 rounded-md border border-line bg-surface2 px-2 py-1 text-sm text-ink focus:border-accent"
       />
       <span className="text-sm text-ink3">/</span>
       <input
         value={target}
         onChange={(e) => setTarget(e.target.value)}
-        className="num w-20 rounded-md border border-line bg-surface2 px-2 py-1 text-sm text-ink outline-none focus:border-accent"
+        className="num w-20 rounded-md border border-line bg-surface2 px-2 py-1 text-sm text-ink focus:border-accent"
       />
       <input
         value={unit}
         onChange={(e) => setUnit(e.target.value)}
         placeholder="单位"
         maxLength={20}
-        className="w-16 rounded-md border border-line bg-surface2 px-2 py-1 text-sm text-ink outline-none focus:border-accent"
+        className="w-16 rounded-md border border-line bg-surface2 px-2 py-1 text-sm text-ink focus:border-accent"
       />
       <button
         disabled={busy || !valid}

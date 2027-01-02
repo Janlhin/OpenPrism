@@ -20,6 +20,7 @@ import { FaceAvatar } from "../components/FaceEditor";
 import { AttachmentTray, toAttachmentInputs, type PendingAttachment } from "../components/Attachments";
 import { Markdown } from "../markdown";
 import { useLightbox } from "../lightbox";
+import { Badge, Button, EmptyState, IconButton } from "../components/ui";
 
 /** 历史分段加载的每页条数（2026-09-23）：首屏取最近一段，触顶续取更早一段 */
 const EVENTS_PAGE_SIZE = 50;
@@ -626,8 +627,10 @@ export function Chat({
             </div>
           </button>
           <div className="flex items-center gap-2">
-            <button
-              className="hidden max-w-52 items-center gap-1.5 rounded-lg border border-line bg-surface px-3 py-1.5 text-sm font-medium text-ink transition hover:bg-surface2 md:flex"
+            <Button
+              size="sm"
+              variant="secondary"
+              className="hidden max-w-52 md:inline-flex"
               onClick={(e) => {
                 e.stopPropagation();
                 setPickerOpen(false);
@@ -635,13 +638,11 @@ export function Chat({
               }}
             >
               <span className="truncate">{modelShortLabel}</span>
-              <span
-                className={`shrink-0 rounded px-1 py-0.5 text-[10px] font-normal ${boundProvider ? "bg-accent3 text-accent" : "bg-surface2 text-ink3"}`}
-              >
+              <Badge tone={boundProvider ? "accent" : "neutral"}>
                 {boundProvider ? "本会话" : agentDefaultProvider ? "伙伴默认" : "全局"}
-              </span>
+              </Badge>
               <ChevronDownIcon className="h-3.5 w-3.5 shrink-0 text-ink3" />
-            </button>
+            </Button>
             <label className="hidden cursor-pointer items-center gap-2 text-xs text-ink2 md:flex">
               <span>思维链</span>
               <span className="relative inline-block h-5 w-9">
@@ -655,8 +656,10 @@ export function Chat({
                 <span className="absolute left-0.5 top-0.5 h-4 w-4 rounded-full bg-surface shadow transition peer-checked:translate-x-4" />
               </span>
             </label>
-            <button
-              className="hidden items-center gap-1.5 rounded-lg border border-line bg-surface px-3 py-1.5 text-sm font-medium text-ink transition hover:bg-surface2 md:flex"
+            <Button
+              size="sm"
+              variant="secondary"
+              className="hidden md:inline-flex"
               onClick={(e) => {
                 e.stopPropagation();
                 setModelPickerOpen(false);
@@ -665,20 +668,21 @@ export function Chat({
             >
               <SwitchPartnerIcon className="h-4 w-4 text-ink2" />
               切换伙伴
-            </button>
+            </Button>
             {/* 窄屏：模型 / 思维链 / 切换伙伴收进这块可展开面板 */}
-            <button
-              className="flex items-center rounded-lg border border-line bg-surface px-2.5 py-2 text-ink2 transition hover:bg-surface2 md:hidden"
+            <IconButton
+              label="会话设置"
+              variant="secondary"
+              className="md:hidden"
               onClick={(e) => {
                 e.stopPropagation();
                 setPickerOpen(false);
                 setModelPickerOpen(false);
                 setSessionPanel(!sessionPanel);
               }}
-              title="会话设置"
             >
               <SlidersIcon className="h-4 w-4" />
-            </button>
+            </IconButton>
           </div>
 
           {/* 伙伴切换下拉 */}
@@ -691,7 +695,7 @@ export function Chat({
               >
                 {partnerAvatar("助")}
                 <span className="min-w-0 flex-1">
-                  <span className="block truncate text-[14px] font-medium text-ink">默认助手</span>
+                  <span className="block truncate text-sm font-medium text-ink">默认助手</span>
                   <span className="block text-xs text-ink3">不带人设的基线伙伴</span>
                 </span>
                 {!currentAgentId && <span className="h-2 w-2 shrink-0 rounded-full bg-accent" />}
@@ -704,7 +708,7 @@ export function Chat({
                 >
                   {partnerAvatar(agent.name, true)}
                   <span className="min-w-0 flex-1">
-                    <span className="block truncate text-[14px] font-medium text-ink">{agent.name}</span>
+                    <span className="block truncate text-sm font-medium text-ink">{agent.name}</span>
                     <span className="block text-xs text-ink3">自定义伙伴</span>
                   </span>
                   {currentAgentId === agent.id && <span className="h-2 w-2 shrink-0 rounded-full bg-accent" />}
@@ -722,7 +726,7 @@ export function Chat({
                 onClick={() => void pickModel(null)}
               >
                 <span className="min-w-0 flex-1">
-                  <span className="block truncate text-[14px] font-medium text-ink">
+                  <span className="block truncate text-sm font-medium text-ink">
                     自动{agentDefaultProvider ? `（${currentAgent?.name} 默认）` : ""}
                   </span>
                   <span className="block truncate text-xs text-ink3">
@@ -740,10 +744,10 @@ export function Chat({
                   onClick={() => void pickModel(p.id)}
                 >
                   <span className="min-w-0 flex-1">
-                    <span className="flex items-center gap-1.5 text-[14px] font-medium text-ink">
+                    <span className="flex items-center gap-1.5 text-sm font-medium text-ink">
                       <span className="truncate">{p.platform || "自定义"}</span>
                       {p.multimodal && (
-                        <span className="shrink-0 rounded bg-accent3 px-1 py-0.5 text-[10px] font-normal text-accent">
+                        <span className="shrink-0 rounded bg-accent3 px-1 py-0.5 text-xs font-normal text-accent">
                           图片
                         </span>
                       )}
@@ -775,7 +779,7 @@ export function Chat({
               >
                 <span className="truncate">{modelShortLabel}</span>
                 <span
-                  className={`shrink-0 rounded px-1 py-0.5 text-[10px] font-normal ${boundProvider ? "bg-accent3 text-accent" : "bg-surface2 text-ink3"}`}
+                  className={`shrink-0 rounded px-1 py-0.5 text-xs font-normal ${boundProvider ? "bg-accent3 text-accent" : "bg-surface2 text-ink3"}`}
                 >
                   {boundProvider ? "本会话" : agentDefaultProvider ? "伙伴默认" : "全局"}
                 </span>
@@ -813,281 +817,288 @@ export function Chat({
 
         {/* 消息流 */}
         <div
-          className="flex-1 space-y-5 overflow-y-auto overscroll-contain px-4 py-5"
+          className="flex-1 overflow-y-auto overscroll-contain px-4 py-5"
           ref={scrollRef}
           onScroll={() => {
             const el = scrollRef.current;
             if (el && el.scrollTop < 80 && activeConvId) void loadOlder(activeConvId);
           }}
         >
-          {!historyEnd && <div className="py-1 text-center text-xs text-ink3">上滑加载更早的消息…</div>}
-          {items.map((item) =>
-            item.kind === "switch" ? (
-              <div key={item.key} className="flex items-center gap-3 text-xs text-ink3">
-                <span className="h-px flex-1 bg-line" />
-                {item.label}
-                <span className="h-px flex-1 bg-line" />
+          <div className="mx-auto flex min-h-full w-full max-w-3xl flex-col space-y-5">
+            {!historyEnd && <div className="py-1 text-center text-xs text-ink3">上滑加载更早的消息…</div>}
+            {items.length === 0 && stream === null && historyEnd && (
+              <div className="flex flex-1 items-center justify-center py-10">
+                <EmptyState
+                  className="w-full border-solid bg-surface"
+                  title="开始一段新对话"
+                  hint="在下方输入框说点什么，或随手记一笔——助手会结合你的账本、计划与长期记忆来回应。"
+                />
               </div>
-            ) : item.kind === "turn-error" ? (
-              <div key={item.key} className="flex items-center gap-3 text-xs text-warm">
-                <span className="h-px flex-1 bg-line" />
-                ⚠️ 这一回合回复失败
-                <span className="h-px flex-1 bg-line" />
-              </div>
-            ) : item.kind === "user" ? (
-              <div key={item.key} className="flex justify-end gap-2.5">
-                <div className="flex max-w-[85%] flex-col items-end gap-1.5">
-                  {item.images.length > 0 && (
-                    <div className="flex flex-wrap justify-end gap-1.5">
-                      {item.images.map((image, index) => {
-                        // 双形态（2026-10-17 媒体膨胀治理）：老事件内联 base64，新事件 blobRef 走接口按需取
-                        const src = imageSrcOf(activeConvId ?? "", image);
-                        return (
-                          <button
-                            key={index}
-                            type="button"
-                            title="点击看大图"
-                            className="cursor-zoom-in transition hover:opacity-90"
-                            onClick={() => openImage({ src, name: `发送的图片 ${index + 1}` })}
-                          >
-                            <img
-                              src={src}
-                              alt="发送的图片"
-                              loading="lazy"
-                              className="max-h-52 rounded-xl border border-line object-cover"
-                            />
-                          </button>
-                        );
-                      })}
-                    </div>
-                  )}
-                  {item.files.length > 0 && (
-                    <div className="flex flex-wrap justify-end gap-1.5">
-                      {item.files.map((name, index) => (
-                        <span
-                          key={index}
-                          className="rounded-lg border border-line bg-surface2 px-2.5 py-1.5 text-xs text-ink2"
-                        >
-                          📄 {name}
-                        </span>
-                      ))}
-                    </div>
-                  )}
-                  {item.text !== "" && (
-                    <div className="whitespace-pre-wrap rounded-2xl rounded-tr-md bg-accent2 px-4 py-3 text-[15px] leading-relaxed text-white">
-                      {item.text}
-                    </div>
-                  )}
+            )}
+            {items.map((item) =>
+              item.kind === "switch" ? (
+                <div key={item.key} className="flex items-center gap-3 text-xs text-ink3">
+                  <span className="h-px flex-1 bg-line" />
+                  {item.label}
+                  <span className="h-px flex-1 bg-line" />
                 </div>
-                <FaceAvatar name={username} face={userFace} size={32} />
-              </div>
-            ) : item.kind === "assistant" ? (
-              <div key={item.key} className="flex max-w-[85%] gap-2.5">
-                {(() => {
-                  const speaker = agents.find((a) => a.id === item.agentId);
-                  return speaker ? (
-                    <FaceAvatar name={speaker.name} face={speaker.identity} size={32} />
-                  ) : (
-                    partnerAvatar("助")
-                  );
-                })()}
-                <div className="flex min-w-0 flex-1 flex-col gap-1.5">
-                  {showReasoning && item.reasoning !== "" && (
-                    <details className="group">
-                      <summary className="cursor-pointer list-none text-xs text-ink3 transition hover:text-ink">
-                        思考过程 · 点击展开
-                      </summary>
-                      <div className="mt-1.5 rounded-lg border-l-2 border-accent bg-accent3/60 px-3 py-2 text-xs leading-relaxed text-ink2">
-                        {item.reasoning}
+              ) : item.kind === "turn-error" ? (
+                <div key={item.key} className="flex items-center gap-3 text-xs text-warm">
+                  <span className="h-px flex-1 bg-line" />
+                  ⚠️ 这一回合回复失败
+                  <span className="h-px flex-1 bg-line" />
+                </div>
+              ) : item.kind === "user" ? (
+                <div key={item.key} className="flex justify-end gap-2.5">
+                  <div className="flex max-w-[85%] flex-col items-end gap-1.5">
+                    {item.images.length > 0 && (
+                      <div className="flex flex-wrap justify-end gap-1.5">
+                        {item.images.map((image, index) => {
+                          // 双形态（2026-10-17 媒体膨胀治理）：老事件内联 base64，新事件 blobRef 走接口按需取
+                          const src = imageSrcOf(activeConvId ?? "", image);
+                          return (
+                            <button
+                              key={index}
+                              type="button"
+                              title="点击看大图"
+                              className="cursor-zoom-in transition hover:opacity-90"
+                              onClick={() => openImage({ src, name: `发送的图片 ${index + 1}` })}
+                            >
+                              <img
+                                src={src}
+                                alt="发送的图片"
+                                loading="lazy"
+                                className="max-h-52 rounded-xl border border-line object-cover"
+                              />
+                            </button>
+                          );
+                        })}
                       </div>
-                    </details>
-                  )}
-                  <div className="rounded-2xl rounded-tl-md bg-surface2 px-4 py-3 text-[15px] leading-relaxed text-ink">
-                    <Markdown text={item.text} />
+                    )}
+                    {item.files.length > 0 && (
+                      <div className="flex flex-wrap justify-end gap-1.5">
+                        {item.files.map((name, index) => (
+                          <span
+                            key={index}
+                            className="rounded-lg border border-line bg-surface2 px-2.5 py-1.5 text-xs text-ink2"
+                          >
+                            📄 {name}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                    {item.text !== "" && (
+                      <div className="whitespace-pre-wrap rounded-2xl rounded-tr-md bg-accent2 px-4 py-3 text-base leading-relaxed text-white">
+                        {item.text}
+                      </div>
+                    )}
                   </div>
-                  {item.interrupted && (
-                    <span className="w-fit rounded-md bg-warm2 px-2 py-0.5 text-[11px] text-warm">已中止</span>
-                  )}
-                  {item.model !== undefined && (
-                    <span
-                      className="w-fit rounded-md bg-surface2 px-2 py-0.5 text-[11px] text-ink3"
-                      title="这条回复的生成模型"
-                    >
-                      {item.model}
-                    </span>
-                  )}
+                  <FaceAvatar name={username} face={userFace} size={32} />
                 </div>
-              </div>
-            ) : (
-              <div key={item.key} className="flex gap-2.5">
-                <div
-                  className={`mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full ${item.ok ? "bg-accent3 text-accent" : "bg-warm2 text-warm"}`}
-                >
-                  {item.ok ? <CheckSolidIcon className="h-4 w-4" /> : <span className="text-xs font-bold">✕</span>}
-                </div>
-                <div className="rounded-xl border border-line bg-accent3/50 px-3 py-2 text-sm">
-                  <div className="font-medium text-ink">{item.name}</div>
-                  <div className="whitespace-pre-wrap text-ink2">{item.text}</div>
-                  {item.artifacts !== undefined && item.artifacts.length > 0 && (
-                    <div className="mt-1.5 flex flex-wrap gap-1.5">
-                      {item.artifacts.map((artifact) => (
-                        <a
-                          key={artifact.ref}
-                          href={`/api/skills/${artifact.sid}/artifacts/${artifact.ref}`}
-                          download
-                          className="rounded-md bg-surface px-2 py-1 text-xs text-accent underline-offset-2 transition hover:underline"
-                          title={artifact.mediaType}
-                        >
-                          ⬇ {artifact.name}
-                        </a>
-                      ))}
+              ) : item.kind === "assistant" ? (
+                <div key={item.key} className="flex max-w-[85%] gap-2.5">
+                  {(() => {
+                    const speaker = agents.find((a) => a.id === item.agentId);
+                    return speaker ? (
+                      <FaceAvatar name={speaker.name} face={speaker.identity} size={32} />
+                    ) : (
+                      partnerAvatar("助")
+                    );
+                  })()}
+                  <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+                    {showReasoning && item.reasoning !== "" && (
+                      <details className="group">
+                        <summary className="cursor-pointer list-none text-xs text-ink3 transition hover:text-ink">
+                          思考过程 · 点击展开
+                        </summary>
+                        <div className="mt-1.5 rounded-lg border-l-2 border-accent bg-accent3/60 px-3 py-2 text-xs leading-relaxed text-ink2">
+                          {item.reasoning}
+                        </div>
+                      </details>
+                    )}
+                    <div className="rounded-2xl rounded-tl-md bg-surface2 px-4 py-3 text-base leading-relaxed text-ink">
+                      <Markdown text={item.text} />
                     </div>
-                  )}
-                </div>
-              </div>
-            ),
-          )}
-
-          {stream && (
-            <div className="flex max-w-[85%] flex-col gap-1.5">
-              {stream.reasoning !== "" && (
-                <details open className="group">
-                  <summary className="cursor-pointer list-none text-xs text-ink3">思考中…</summary>
-                  <div className="mt-1.5 rounded-lg border-l-2 border-accent bg-accent3/60 px-3 py-2 text-xs leading-relaxed text-ink2">
-                    {stream.reasoning}
+                    {item.interrupted && (
+                      <span className="w-fit rounded-md bg-warm2 px-2 py-0.5 text-xs text-warm">已中止</span>
+                    )}
+                    {item.model !== undefined && (
+                      <span
+                        className="w-fit rounded-md bg-surface2 px-2 py-0.5 text-xs text-ink3"
+                        title="这条回复的生成模型"
+                      >
+                        {item.model}
+                      </span>
+                    )}
                   </div>
-                </details>
-              )}
-              {stream.text !== "" && (
-                <div className="rounded-2xl rounded-tl-md bg-surface2 px-4 py-3 text-[15px] leading-relaxed text-ink">
-                  <Markdown text={stream.text} />
                 </div>
-              )}
-            </div>
-          )}
+              ) : (
+                <div key={item.key} className="flex gap-2.5">
+                  <div
+                    className={`mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full ${item.ok ? "bg-accent3 text-accent" : "bg-warm2 text-warm"}`}
+                  >
+                    {item.ok ? <CheckSolidIcon className="h-4 w-4" /> : <span className="text-xs font-bold">✕</span>}
+                  </div>
+                  <div className="rounded-xl border border-line bg-accent3/50 px-3 py-2 text-sm">
+                    <div className="font-medium text-ink">{item.name}</div>
+                    <div className="whitespace-pre-wrap text-ink2">{item.text}</div>
+                    {item.artifacts !== undefined && item.artifacts.length > 0 && (
+                      <div className="mt-1.5 flex flex-wrap gap-1.5">
+                        {item.artifacts.map((artifact) => (
+                          <a
+                            key={artifact.ref}
+                            href={`/api/skills/${artifact.sid}/artifacts/${artifact.ref}`}
+                            download
+                            className="rounded-md bg-surface px-2 py-1 text-xs text-accent underline-offset-2 transition hover:underline"
+                            title={artifact.mediaType}
+                          >
+                            ⬇ {artifact.name}
+                          </a>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              ),
+            )}
+
+            {stream && (
+              <div className="flex max-w-[85%] flex-col gap-1.5">
+                {stream.reasoning !== "" && (
+                  <details open className="group">
+                    <summary className="cursor-pointer list-none text-xs text-ink3">思考中…</summary>
+                    <div className="mt-1.5 rounded-lg border-l-2 border-accent bg-accent3/60 px-3 py-2 text-xs leading-relaxed text-ink2">
+                      {stream.reasoning}
+                    </div>
+                  </details>
+                )}
+                {stream.text !== "" && (
+                  <div className="rounded-2xl rounded-tl-md bg-surface2 px-4 py-3 text-base leading-relaxed text-ink">
+                    <Markdown text={stream.text} />
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
         </div>
 
-        {/* 输入区 */}
+        {/* 输入区：与消息流同一阅读宽度（桌面居中，窄屏铺满） */}
         <footer className="border-t border-line px-4 py-3">
-          <AttachmentTray
-            items={attachments}
-            onChange={setAttachments}
-            allowImages={modelSupportsImages}
-            imageHint={`${imageBlockedHint}——图片发不出去，文字文件仍可上传`}
-            onError={setComposerError}
-          />
-          {composerError && (
-            <p className="mb-2 rounded-lg border border-warm/40 bg-warm2/50 px-3 py-2 text-xs leading-relaxed text-warm">
-              {composerError}
-            </p>
-          )}
-          {/* 等待队列（2026-09-27）：AI 输出期间发送的消息排队于此，回复完成后自动发出；可立即发送或删除 */}
-          {queue.map((item) => (
-            <div
-              key={item.key}
-              className="mb-1.5 flex items-center gap-2 rounded-xl border border-line bg-surface2 px-3 py-2"
-            >
-              <div className="min-w-0 flex-1">
-                <p className="truncate text-sm text-ink">
-                  {item.text !== "" ? item.text : `（${item.attachments.length} 个附件）`}
-                </p>
-                <p className="text-xs text-ink3">
-                  AI 回复完成后自动发送{item.attachments.length > 0 ? ` · ${item.attachments.length} 个附件` : ""}
-                </p>
-              </div>
-              <button
-                className="shrink-0 rounded-lg bg-accent2 px-2.5 py-1.5 text-xs font-semibold text-white transition hover:opacity-90 active:scale-[0.98]"
-                onClick={() => void sendQueuedNow(item)}
-              >
-                立即发送
-              </button>
-              <button
-                className="shrink-0 rounded-lg border border-line bg-surface p-1.5 text-ink3 transition hover:bg-surface2 hover:text-ink"
-                onClick={() => removeQueued(item.key)}
-                title="删除这段待发内容"
-              >
-                <CloseIcon className="h-4 w-4" />
-              </button>
-            </div>
-          ))}
-          <div className="relative flex items-end gap-2">
-            {slashMatches.length > 0 && (
-              <div className="absolute bottom-full left-0 z-20 mb-2 w-72 overflow-hidden rounded-xl border border-line bg-surface shadow-lg">
-                {slashMatches.map((skill, index) => (
-                  <button
-                    key={skill.id}
-                    className={`flex w-full flex-col items-start px-3 py-2 text-left text-sm transition ${index === slashIndex ? "bg-surface2" : ""}`}
-                    onMouseEnter={() => setSlashActive(index)}
-                    onMouseDown={(e) => {
-                      e.preventDefault();
-                      setInput(`/${skill.name} `);
-                    }}
-                  >
-                    <span className="text-ink">/{skill.name}</span>
-                    <span className="w-full truncate text-xs text-ink3">{skill.description}</span>
-                  </button>
-                ))}
-              </div>
+          <div className="mx-auto w-full max-w-3xl">
+            <AttachmentTray
+              items={attachments}
+              onChange={setAttachments}
+              allowImages={modelSupportsImages}
+              imageHint={`${imageBlockedHint}——图片发不出去，文字文件仍可上传`}
+              onError={setComposerError}
+            />
+            {composerError && (
+              <p className="mb-2 rounded-lg border border-warm/40 bg-warm2/50 px-3 py-2 text-xs leading-relaxed text-warm">
+                {composerError}
+              </p>
             )}
-            <textarea
-              rows={1}
-              placeholder="说点什么，或随手记一笔…（📎 可上传图片与文本文件）"
-              className="max-h-32 flex-1 resize-none rounded-xl border border-line bg-surface px-3 py-2.5 text-[15px] text-ink outline-none transition placeholder:text-ink3 focus:border-accent focus:ring-2 focus:ring-accent3"
-              value={input}
-              onChange={(e) => {
-                const next = e.target.value;
-                setInput(next);
-                if (!next.startsWith("/") || next.includes(" ")) setSlashDismissed(false);
-              }}
-              onKeyDown={(e) => {
-                // /技能名 补全浮层开着时：上下选、回车补全、Esc 关闭
-                if (slashMatches.length > 0) {
-                  if (e.key === "ArrowDown") {
-                    e.preventDefault();
-                    setSlashActive((slashIndex + 1) % slashMatches.length);
-                    return;
+            {/* 等待队列（2026-09-27）：AI 输出期间发送的消息排队于此，回复完成后自动发出；可立即发送或删除 */}
+            {queue.map((item) => (
+              <div
+                key={item.key}
+                className="mb-1.5 flex items-center gap-2 rounded-xl border border-line bg-surface2 px-3 py-2"
+              >
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-sm text-ink">
+                    {item.text !== "" ? item.text : `（${item.attachments.length} 个附件）`}
+                  </p>
+                  <p className="text-xs text-ink3">
+                    AI 回复完成后自动发送{item.attachments.length > 0 ? ` · ${item.attachments.length} 个附件` : ""}
+                  </p>
+                </div>
+                <button
+                  className="shrink-0 rounded-lg bg-accent2 px-2.5 py-1.5 text-xs font-semibold text-white transition hover:opacity-90 active:scale-[0.98]"
+                  onClick={() => void sendQueuedNow(item)}
+                >
+                  立即发送
+                </button>
+                <IconButton
+                  label="删除这段待发内容"
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => removeQueued(item.key)}
+                >
+                  <CloseIcon className="h-4 w-4" />
+                </IconButton>
+              </div>
+            ))}
+            <div className="relative flex items-end gap-2">
+              {slashMatches.length > 0 && (
+                <div className="absolute bottom-full left-0 z-20 mb-2 w-72 overflow-hidden rounded-xl border border-line bg-surface shadow-lg">
+                  {slashMatches.map((skill, index) => (
+                    <button
+                      key={skill.id}
+                      className={`flex w-full flex-col items-start px-3 py-2 text-left text-sm transition ${index === slashIndex ? "bg-surface2" : ""}`}
+                      onMouseEnter={() => setSlashActive(index)}
+                      onMouseDown={(e) => {
+                        e.preventDefault();
+                        setInput(`/${skill.name} `);
+                      }}
+                    >
+                      <span className="text-ink">/{skill.name}</span>
+                      <span className="w-full truncate text-xs text-ink3">{skill.description}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+              <textarea
+                rows={1}
+                placeholder="说点什么，或随手记一笔…（📎 可上传图片与文本文件）"
+                className="max-h-32 flex-1 resize-none rounded-xl border border-line bg-surface px-3 py-2.5 text-base text-ink transition placeholder:text-ink3 focus:border-accent focus:ring-2 focus:ring-accent3"
+                value={input}
+                onChange={(e) => {
+                  const next = e.target.value;
+                  setInput(next);
+                  if (!next.startsWith("/") || next.includes(" ")) setSlashDismissed(false);
+                }}
+                onKeyDown={(e) => {
+                  // /技能名 补全浮层开着时：上下选、回车补全、Esc 关闭
+                  if (slashMatches.length > 0) {
+                    if (e.key === "ArrowDown") {
+                      e.preventDefault();
+                      setSlashActive((slashIndex + 1) % slashMatches.length);
+                      return;
+                    }
+                    if (e.key === "ArrowUp") {
+                      e.preventDefault();
+                      setSlashActive((slashIndex - 1 + slashMatches.length) % slashMatches.length);
+                      return;
+                    }
+                    if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                      e.preventDefault();
+                      setInput(`/${slashMatches[slashIndex]!.name} `);
+                      return;
+                    }
+                    if (e.key === "Escape") {
+                      e.preventDefault();
+                      setSlashDismissed(true);
+                      return;
+                    }
                   }
-                  if (e.key === "ArrowUp") {
-                    e.preventDefault();
-                    setSlashActive((slashIndex - 1 + slashMatches.length) % slashMatches.length);
-                    return;
-                  }
+                  // isComposing：中文输入法组词时的 Enter 是确认候选词，不是发送
                   if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
                     e.preventDefault();
-                    setInput(`/${slashMatches[slashIndex]!.name} `);
-                    return;
+                    send();
                   }
-                  if (e.key === "Escape") {
-                    e.preventDefault();
-                    setSlashDismissed(true);
-                    return;
-                  }
-                }
-                // isComposing：中文输入法组词时的 Enter 是确认候选词，不是发送
-                if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-                  e.preventDefault();
-                  send();
-                }
-              }}
-            />
-            {/* AI 输出中：输入区为空 → 停止键（中止当前回合）；有内容 → 发送（入等待队列） */}
-            {generating && input.trim() === "" && attachments.length === 0 ? (
-              <button
-                className="flex items-center gap-1.5 rounded-xl bg-warm2 px-4 py-2.5 text-sm font-semibold text-warm transition hover:opacity-90 active:scale-[0.98]"
-                onClick={() => void stopGenerating()}
-                title="停止 AI 输出（保留已生成的部分）"
-              >
-                <StopIcon className="h-4 w-4" />
-                停止
-              </button>
-            ) : (
-              <button
-                className="rounded-xl bg-accent2 px-4 py-2.5 text-sm font-semibold text-white transition hover:opacity-90 active:scale-[0.98]"
-                onClick={() => send()}
-              >
-                发送
-              </button>
-            )}
+                }}
+              />
+              {/* AI 输出中：输入区为空 → 停止键（中止当前回合）；有内容 → 发送（入等待队列） */}
+              {generating && input.trim() === "" && attachments.length === 0 ? (
+                <Button variant="warn" onClick={() => void stopGenerating()} title="停止 AI 输出（保留已生成的部分）">
+                  <StopIcon className="h-4 w-4" />
+                  停止
+                </Button>
+              ) : (
+                <Button variant="primary" className="rounded-card" onClick={() => send()}>
+                  发送
+                </Button>
+              )}
+            </div>
           </div>
         </footer>
       </main>

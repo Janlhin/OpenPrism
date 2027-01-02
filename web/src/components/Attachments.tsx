@@ -213,14 +213,14 @@ export function AttachmentTray({
               <img src={item.preview} alt={item.name} className="h-10 w-10 rounded object-cover opacity-70" />
             </button>
           )}
-          <span className="max-w-28 truncate text-[11px] text-warm" title={item.name}>
+          <span className="max-w-28 truncate text-xs text-warm" title={item.name}>
             {item.name}
           </span>
-          <span className="text-[11px] text-warm">不会发送</span>
+          <span className="text-xs text-warm">不会发送</span>
           <button
             type="button"
             title="移除"
-            className="text-[11px] font-bold text-warm"
+            className="text-xs font-bold text-warm"
             onClick={() => setBlocked(blocked.filter((each) => each.id !== item.id))}
           >
             ×
@@ -245,7 +245,7 @@ export function AttachmentTray({
             <button
               type="button"
               title="移除"
-              className="absolute -right-1.5 -top-1.5 flex h-5 w-5 items-center justify-center rounded-full bg-warm text-[11px] font-bold text-white"
+              className="absolute -right-1.5 -top-1.5 flex h-5 w-5 items-center justify-center rounded-full bg-warm text-xs font-bold text-bg"
               onClick={() => onChange(items.filter((each) => each.id !== item.id))}
             >
               ×

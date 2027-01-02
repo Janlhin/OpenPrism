@@ -86,12 +86,12 @@ export function DonutBreakdown({
           })}
         </svg>
         <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center px-3 text-center">
-          <span className="truncate text-[10px] text-[var(--ink-3)]">{focusItem ? focusItem.label : centerLabel}</span>
+          <span className="truncate text-xs text-[var(--ink-3)]">{focusItem ? focusItem.label : centerLabel}</span>
           <span className="text-sm font-semibold tabular-nums text-[var(--ink)]">
             {fmtValue(focusItem ? focusItem.value : total, unit)}
           </span>
           {focusItem && (
-            <span className="text-[10px] tabular-nums text-[var(--ink-3)]">
+            <span className="text-xs tabular-nums text-[var(--ink-3)]">
               {Math.round((focusItem.value / total) * 100)}%
             </span>
           )}
@@ -100,7 +100,7 @@ export function DonutBreakdown({
 
       <div className="min-w-0 flex-1 space-y-1.5 w-full">
         {hasNonPositive && (
-          <div className="px-2 text-[10px] text-[var(--ink-3)]">仅统计正数构成（已忽略 0 或负数退款项）</div>
+          <div className="px-2 text-xs text-[var(--ink-3)]">仅统计正数构成（已忽略 0 或负数退款项）</div>
         )}
         {slices.map((s, i) => {
           const pct = Math.round((s.value / total) * 100);

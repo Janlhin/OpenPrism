@@ -29,7 +29,7 @@ export function DumbbellLiftChart({ items }: { items: DumbbellItem[] }) {
 
   return (
     <div ref={ref} className="space-y-3">
-      <div className="flex flex-wrap items-center gap-4 text-[11px] text-[var(--ink-3)]">
+      <div className="flex flex-wrap items-center gap-4 text-xs text-[var(--ink-3)]">
         <span className="inline-flex items-center gap-1.5">
           <span className="h-2.5 w-2.5 rounded-full border-2 border-[var(--ink-3)] bg-[var(--surface)]" />
           未完成日（其他计划均项）
@@ -77,7 +77,7 @@ export function DumbbellLiftChart({ items }: { items: DumbbellItem[] }) {
                 {positive ? "+" : ""}
                 {it.liftAbs} 项
               </span>
-              <span className="ml-1 text-[10px] text-[var(--ink-3)]">
+              <span className="ml-1 text-xs text-[var(--ink-3)]">
                 ({it.withDays}/{it.withoutDays}天)
               </span>
             </div>

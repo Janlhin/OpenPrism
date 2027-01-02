@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { api2, type MemoryItemLoose, type MemoryOverviewLoose, type MemoryTopicLoose } from "../api";
+import { useFeedback } from "../components/ui";
 
 const KIND_LABEL: Record<string, string> = {
   profile: "画像",
@@ -30,6 +31,7 @@ function fmtTime(ts: number): string {
 
 /** 长期记忆页（条目化，2026-09-10 WeKnora 化重构）：状态标签 + 计数、添加/导出/整理/清空、pending 确认/拒绝、supersede 审计链。 */
 export function Memory() {
+  const { confirm } = useFeedback();
   const [ov, setOv] = useState<MemoryOverviewLoose | null>(null);
   const [status, setStatus] = useState("active");
   const [kind, setKind] = useState("");
@@ -86,13 +88,15 @@ export function Memory() {
     return `整理完成：检查 ${r.reviewed} 条，过期 ${r.expired} · 降级 ${r.demoted} · 合并 ${r.merged}`;
   });
   const clearAll = act(async () => {
-    if (!window.confirm("清空全部记忆？此操作不可恢复（已删除内容不会被后台再学回来）。")) throw new Error("已取消");
+    if (!(await confirm({ message: "清空全部记忆？此操作不可恢复（已删除内容不会被后台再学回来）。", danger: true })))
+      throw new Error("已取消");
     const r = await api2.clearMemoryItems();
     return `已清空 ${r.removed} 条记忆`;
   });
   const removeItem = (id: string) =>
     void act(async () => {
-      if (!window.confirm("删除这条记忆？后台不会再把它学回来。")) throw new Error("已取消");
+      if (!(await confirm({ message: "删除这条记忆？后台不会再把它学回来。", danger: true })))
+        throw new Error("已取消");
       await api2.removeMemoryItem(id);
       return "已删除";
     })();
@@ -149,18 +153,18 @@ export function Memory() {
         <section className="mb-4 rounded-xl border border-line bg-surface p-4">
           <div className="mb-2 flex items-baseline justify-between">
             <div className="text-sm font-semibold text-ink">关注中的主题</div>
-            <div className="text-[11px] text-ink3">谈满 {threshold} 次自动成为兴趣记忆</div>
+            <div className="text-xs text-ink3">谈满 {threshold} 次自动成为兴趣记忆</div>
           </div>
           <ul className="space-y-1.5">
             {topics.map((topic) => (
               <li key={topic.id} className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm">
                 <span className="font-medium text-ink">{topic.topic}</span>
-                <span className="text-[11px] text-ink3">
+                <span className="text-xs text-ink3">
                   {topic.hits}/{threshold}
                   {topic.hits >= threshold ? " · 可晋升" : ""}
                   {topic.aliases.length > 0 ? ` · 别名 ${topic.aliases.length}` : ""}
                 </span>
-                <span className="ml-auto flex gap-2 text-[12px]">
+                <span className="ml-auto flex gap-2 text-xs">
                   <button
                     className="text-accent hover:underline disabled:opacity-60"
                     disabled={busy}
@@ -178,7 +182,12 @@ export function Memory() {
                     disabled={busy}
                     onClick={() =>
                       void act(async () => {
-                        if (!window.confirm(`不再追踪「${topic.topic}」？此后不会再自动计数或晋升。`))
+                        if (
+                          !(await confirm({
+                            message: `不再追踪「${topic.topic}」？此后不会再自动计数或晋升。`,
+                            danger: true,
+                          }))
+                        )
                           throw new Error("已取消");
                         await api2.forgetMemoryTopic(topic.id);
                         return "已不再追踪";
@@ -211,7 +220,7 @@ export function Memory() {
               ))}
             </select>
             <input
-              className="min-w-0 flex-1 rounded-lg border border-line bg-surface px-2 py-1.5 text-sm text-ink outline-none focus:border-accent"
+              className="min-w-0 flex-1 rounded-lg border border-line bg-surface px-2 py-1.5 text-sm text-ink focus:border-accent"
               placeholder="主题（可选，如「在用的数据库」）"
               value={addForm.topic}
               onChange={(e) => setAddForm({ ...addForm, topic: e.target.value })}
@@ -229,7 +238,7 @@ export function Memory() {
             </select>
           </div>
           <textarea
-            className="min-h-20 w-full rounded-lg border border-line bg-surface px-2 py-1.5 text-sm text-ink outline-none focus:border-accent"
+            className="min-h-20 w-full rounded-lg border border-line bg-surface px-2 py-1.5 text-sm text-ink focus:border-accent"
             placeholder="一句话内容（≤300 字）"
             value={addForm.content}
             onChange={(e) => setAddForm({ ...addForm, content: e.target.value })}
@@ -260,14 +269,14 @@ export function Memory() {
         {STATUS_TABS.map((tab) => (
           <button
             key={tab.key}
-            className={`rounded-full border px-3 py-1 text-[13px] transition ${status === tab.key ? "border-accent bg-accent3 text-accent" : "border-line text-ink3 hover:text-ink"}`}
+            className={`rounded-full border px-3 py-1 text-sm transition ${status === tab.key ? "border-accent bg-accent3 text-accent" : "border-line text-ink3 hover:text-ink"}`}
             onClick={() => setStatus(tab.key)}
           >
             {tab.icon} {tab.label} {counts[tab.key] ?? 0}
           </button>
         ))}
         <select
-          className="ml-auto rounded-lg border border-line bg-surface px-2 py-1 text-[13px] text-ink3"
+          className="ml-auto rounded-lg border border-line bg-surface px-2 py-1 text-sm text-ink3"
           value={kind}
           onChange={(e) => setKind(e.target.value)}
         >
@@ -298,7 +307,7 @@ export function Memory() {
                 <div className="space-y-2">
                   <div className="flex flex-wrap gap-2">
                     <input
-                      className="min-w-0 flex-1 rounded-lg border border-line bg-surface px-2 py-1 text-sm text-ink outline-none focus:border-accent"
+                      className="min-w-0 flex-1 rounded-lg border border-line bg-surface px-2 py-1 text-sm text-ink focus:border-accent"
                       placeholder="主题（可选）"
                       value={editing.topic}
                       onChange={(e) => setEditing({ ...editing, topic: e.target.value })}
@@ -316,7 +325,7 @@ export function Memory() {
                     </select>
                   </div>
                   <textarea
-                    className="min-h-16 w-full rounded-lg border border-line bg-surface px-2 py-1 text-sm text-ink outline-none focus:border-accent"
+                    className="min-h-16 w-full rounded-lg border border-line bg-surface px-2 py-1 text-sm text-ink focus:border-accent"
                     value={editing.content}
                     onChange={(e) => setEditing({ ...editing, content: e.target.value })}
                   />
@@ -341,8 +350,8 @@ export function Memory() {
                 </div>
               ) : (
                 <>
-                  <div className="text-[15px] leading-relaxed text-ink">{item.content}</div>
-                  <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-ink3">
+                  <div className="text-base leading-relaxed text-ink">{item.content}</div>
+                  <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-ink3">
                     <span className="rounded-full border border-line px-1.5 py-0.5">
                       {KIND_LABEL[item.kind] ?? item.kind}
                     </span>

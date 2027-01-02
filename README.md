@@ -86,7 +86,7 @@ pnpm run verify
 
 - 常规测试通过模拟 Docker 客户端检查技能安装与执行。真实容器链路的验证进度见 [#14](https://github.com/Janlhin/OpenPrism/issues/14)。
 - 常规验收不包含浏览器端到端测试、桌面安装包运行测试或需要真实模型密钥的厂商测试。
-- [历史截图](./docs/screenshots/) 展示的是旧版界面。当前界面以运行结果为准，设计更新见 [#21](https://github.com/Janlhin/OpenPrism/issues/21)。
+- [界面截图](./docs/screenshots/)：`today` / `panels` / `progress` / `chat` / `tasks` 为 2027-01 设计系统改版后的 1440px 截图，`*-mobile.png` 为对应的 390px 视图（今天 / 盘面 / 成长 / 对话）；`wechat-bind.png` 仍是旧版 IM 页，当前网关尚未提供 IM 绑定状态接口，待补齐后重拍。设计规范见 [UI 设计系统](./docs/design/2027-01-ui-design-system.md)。
 
 ## 致谢
 

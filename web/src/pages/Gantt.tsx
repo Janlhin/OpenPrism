@@ -153,7 +153,7 @@ export function Gantt() {
           <div className="text-xs text-ink3">把计划摊到时间轴上</div>
           <h1 className="text-2xl font-semibold tracking-tight text-ink">甘特图</h1>
         </div>
-        <div className="num text-[13px] text-ink3">本段 {rows.length} 件</div>
+        <div className="num text-sm text-ink3">本段 {rows.length} 件</div>
       </header>
 
       <div className="mb-3 flex flex-wrap items-center gap-2">
@@ -227,8 +227,8 @@ export function Gantt() {
                 className="h-2 w-2 shrink-0 rounded-full"
                 style={{ background: group.id === "未分组" ? "var(--ink-3)" : catColor(group.name) }}
               />
-              <span className="truncate text-[13px] font-semibold text-ink2">{group.name}</span>
-              <span className="num text-[11px] text-ink3">{group.rows.length}</span>
+              <span className="truncate text-sm font-semibold text-ink2">{group.name}</span>
+              <span className="num text-xs text-ink3">{group.rows.length}</span>
               <span className="h-px flex-1 bg-line" />
             </div>
 
@@ -253,17 +253,15 @@ export function Gantt() {
                 >
                   <span className={`h-2 w-2 shrink-0 rounded-full ${dotClass(row)}`} />
                   <span
-                    className={`min-w-0 flex-1 truncate text-[13px] ${
+                    className={`min-w-0 flex-1 truncate text-sm ${
                       row.done ? "text-ink3 line-through" : row.overdue ? "text-warm" : "text-ink"
                     }`}
                   >
                     {row.title}
                   </span>
-                  <span className="num shrink-0 text-[11px] text-ink3">{range}</span>
+                  <span className="num shrink-0 text-xs text-ink3">{range}</span>
                   <span
-                    className={`shrink-0 text-[11px] ${
-                      row.done ? "text-ink3" : row.overdue ? "text-warm" : "text-accent"
-                    }`}
+                    className={`shrink-0 text-xs ${row.done ? "text-ink3" : row.overdue ? "text-warm" : "text-accent"}`}
                   >
                     {statusText(row)}
                   </span>
@@ -274,7 +272,7 @@ export function Gantt() {
         ))}
 
         {/* 图例 */}
-        <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-line pt-2.5 text-[11px] text-ink3">
+        <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-line pt-2.5 text-xs text-ink3">
           <span className="flex items-center gap-1.5">
             <span className="h-2 w-2 rounded-full bg-accent" />
             计划
@@ -319,22 +317,18 @@ export function Gantt() {
       {unscheduled.length > 0 && (
         <section className="mt-6">
           <div className="mb-2 flex items-center gap-3">
-            <span className="text-[13px] font-semibold text-ink2">未排期</span>
+            <span className="text-sm font-semibold text-ink2">未排期</span>
             <span className="h-px flex-1 bg-line" />
-            <span className="num text-[11px] text-ink3">{unscheduled.length}</span>
+            <span className="num text-xs text-ink3">{unscheduled.length}</span>
           </div>
           <div className="rounded-xl border border-line bg-surface px-4 py-1">
             {unscheduled.map((p) => (
               <div key={p.planId} className="flex items-center gap-2 border-t border-line/60 py-2 first:border-t-0">
                 <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${p.done ? "bg-ink3/50" : "bg-ink3/70"}`} />
-                <span
-                  className={`min-w-0 flex-1 truncate text-[13px] ${p.done ? "text-ink3 line-through" : "text-ink"}`}
-                >
+                <span className={`min-w-0 flex-1 truncate text-sm ${p.done ? "text-ink3 line-through" : "text-ink"}`}>
                   {p.title}
                 </span>
-                {p.containerName !== undefined && (
-                  <span className="shrink-0 text-[11px] text-ink3">{p.containerName}</span>
-                )}
+                {p.containerName !== undefined && <span className="shrink-0 text-xs text-ink3">{p.containerName}</span>}
               </div>
             ))}
           </div>

@@ -69,7 +69,7 @@ export function PaceAreaChart({
 
   return (
     <div ref={ref} className="min-w-0">
-      <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-[11px] tabular-nums">
+      <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs tabular-nums">
         <div className="flex flex-wrap items-center gap-3">
           <span className="inline-flex items-center gap-1.5 text-[var(--ink-2)]">
             <span className="inline-block h-2 w-2 rounded-full bg-[var(--accent)]" />
@@ -105,7 +105,7 @@ export function PaceAreaChart({
                 x={pad.left - 6}
                 y={y + 3}
                 textAnchor="end"
-                fontSize="10"
+                fontSize="12"
                 fill="var(--ink-3)"
                 className="tabular-nums"
               >
@@ -164,7 +164,7 @@ export function PaceAreaChart({
                   x={x}
                   y={height - 8}
                   textAnchor="middle"
-                  fontSize="10"
+                  fontSize="12"
                   fill="var(--ink-3)"
                   className="tabular-nums"
                 >

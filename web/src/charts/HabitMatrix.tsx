@@ -14,14 +14,14 @@ export function HabitMatrix({ rows }: { rows: HabitHistoryRowLoose[] }) {
 
   return (
     <div className="min-w-0">
-      <div className="mb-2 flex items-center justify-between gap-2 text-[11px] text-[var(--ink-3)]">
+      <div className="mb-2 flex items-center justify-between gap-2 text-xs text-[var(--ink-3)]">
         <span>近 8 周达标追踪</span>
         <span className="truncate tabular-nums">{tip ?? "点击或悬停方格看周明细"}</span>
       </div>
       <div className="overflow-x-auto">
         <table className="w-full min-w-[440px] border-separate border-spacing-y-1.5 text-xs">
           <thead>
-            <tr className="text-[10px] font-normal text-[var(--ink-3)]">
+            <tr className="text-xs font-normal text-[var(--ink-3)]">
               <th className="w-36 pb-1 pr-2 text-left font-normal">习惯</th>
               <th className="w-20 pb-1 pr-2 text-right font-normal">当前连胜</th>
               {weekHeaders.map((h) => (
@@ -68,7 +68,7 @@ export function HabitMatrix({ rows }: { rows: HabitHistoryRowLoose[] }) {
                         onFocus={() => setTip(label)}
                         onClick={() => setTip(label)}
                         style={{ backgroundColor: bg }}
-                        className={`mx-auto flex h-7 w-full max-w-[44px] items-center justify-center rounded-md text-[10px] font-medium tabular-nums transition hover:ring-1 hover:ring-[var(--ink-3)] ${
+                        className={`mx-auto flex h-7 w-full max-w-[44px] items-center justify-center rounded-md text-xs font-medium tabular-nums transition hover:ring-1 hover:ring-[var(--ink-3)] ${
                           w.met ? "text-white" : w.doneDays > 0 ? "text-[var(--ink)]" : "text-[var(--ink-3)]"
                         }`}
                       >

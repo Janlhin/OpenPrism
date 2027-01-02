@@ -1,6 +1,7 @@
 // 个人洞察（2026-12-26 P1：统一总览/执行/指标/节律与我四域，零第三方图表依赖，严格量纲隔离）
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useFeedback } from "../components/ui";
 import {
   api2,
   apiAnalytics,
@@ -48,12 +49,12 @@ function gwMessage(e: unknown): string {
 }
 
 function DeltaBadge({ pct, label }: { pct: number | null; label?: string }) {
-  if (pct === null) return <span className="text-[11px] text-ink3">无上期基数</span>;
+  if (pct === null) return <span className="text-xs text-ink3">无上期基数</span>;
   const up = pct > 0;
   const zero = pct === 0;
   return (
     <span
-      className={`num inline-flex items-center gap-0.5 rounded-full px-1.5 py-0.5 text-[10px] font-medium ${
+      className={`num inline-flex items-center gap-0.5 rounded-full px-1.5 py-0.5 text-xs font-medium ${
         zero ? "bg-surface2 text-ink3" : up ? "bg-accent3 text-accent" : "bg-warm2 text-warm"
       }`}
       title={label}
@@ -67,7 +68,7 @@ function WeeklyPairedBars({ data }: { data: AnalyticsViewLoose["execution"]["wee
   const maxVal = Math.max(1, ...data.map((d) => Math.max(d.done, d.flows)));
   return (
     <div className="min-w-0">
-      <div className="mb-2 flex items-center justify-between text-[11px] text-ink3">
+      <div className="mb-2 flex items-center justify-between text-xs text-ink3">
         <span>近 12 周节奏（打卡 vs 记录）</span>
         <div className="flex items-center gap-3">
           <span className="inline-flex items-center gap-1">
@@ -98,7 +99,7 @@ function WeeklyPairedBars({ data }: { data: AnalyticsViewLoose["execution"]["wee
                   title={`${w.weekStart} 周：记录 ${w.flows}`}
                 />
               </div>
-              <span className="num text-[9px] text-ink3">{w.weekStart.slice(5)}</span>
+              <span className="num text-xs text-ink3">{w.weekStart.slice(5)}</span>
             </div>
           );
         })}
@@ -145,10 +146,10 @@ function CategoryDetailPanel({ cat, range }: { cat: AnalyticsCategoryLoose; rang
       <div className="mb-3 flex flex-wrap items-start justify-between gap-2">
         <div>
           <h3 className="text-sm font-semibold text-ink">{cat.category}</h3>
-          <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[11px] text-ink3">
+          <div className="mt-0.5 flex flex-wrap items-center gap-2 text-xs text-ink3">
             <span>{modeLabel}</span>
             {cat.mixedUnits && (
-              <span className="rounded bg-warm2 px-1.5 py-0.5 text-[10px] text-warm">
+              <span className="rounded bg-warm2 px-1.5 py-0.5 text-xs text-warm">
                 含混用单位，已按主单位「{cat.unit ?? "—"}」过滤
               </span>
             )}
@@ -170,15 +171,15 @@ function CategoryDetailPanel({ cat, range }: { cat: AnalyticsCategoryLoose; rang
 
       <div className="mb-4 grid grid-cols-3 gap-2 rounded-lg bg-surface2/60 p-2.5 text-center text-xs tabular-nums">
         <div>
-          <div className="text-[10px] text-ink3">均值</div>
+          <div className="text-xs text-ink3">均值</div>
           <div className="mt-0.5 font-medium text-ink">{cat.avg !== null ? fmtValue(cat.avg, cat.unit) : "—"}</div>
         </div>
         <div>
-          <div className="text-[10px] text-ink3">最低</div>
+          <div className="text-xs text-ink3">最低</div>
           <div className="mt-0.5 font-medium text-ink">{cat.min !== null ? fmtValue(cat.min, cat.unit) : "—"}</div>
         </div>
         <div>
-          <div className="text-[10px] text-ink3">最高</div>
+          <div className="text-xs text-ink3">最高</div>
           <div className="mt-0.5 font-medium text-ink">{cat.max !== null ? fmtValue(cat.max, cat.unit) : "—"}</div>
         </div>
       </div>
@@ -205,6 +206,7 @@ export function Insights({
   initialTab?: InsightsTab;
   onOpenMemory?: () => void;
 }) {
+  const { toast, confirm, prompt } = useFeedback();
   const [tab, setTab] = useState<InsightsTab>(initialTab);
   const [range, setRange] = useState<AnalyticsRangeLoose>("30d");
   const [data, setData] = useState<AnalyticsViewLoose | null>(null);
@@ -373,7 +375,7 @@ export function Insights({
             <div className="rounded-xl border border-line bg-surface p-3.5">
               <div className="text-xs text-ink3">活跃天数</div>
               <div className="num mt-1 text-2xl font-semibold text-ink">{data.overview.activeDays}</div>
-              <div className="mt-1 text-[11px] text-ink3">{data.rangeLabel}内有记录或打卡</div>
+              <div className="mt-1 text-xs text-ink3">{data.rangeLabel}内有记录或打卡</div>
             </div>
             <div className="rounded-xl border border-line bg-surface p-3.5">
               <div className="text-xs text-ink3">完成打卡</div>
@@ -392,7 +394,7 @@ export function Insights({
             <div className="rounded-xl border border-line bg-surface p-3.5">
               <div className="text-xs text-ink3">连续活跃</div>
               <div className="num mt-1 text-2xl font-semibold text-warm">{data.overview.streakDays} 天</div>
-              <div className="num mt-1 text-[11px] text-ink3">
+              <div className="num mt-1 text-xs text-ink3">
                 最长 {data.overview.bestStreak} 天 · 打卡 {data.overview.checkinStreakDays} 天
               </div>
             </div>
@@ -587,7 +589,7 @@ export function Insights({
                 ] as const
               ).map(([label, n]) => (
                 <div key={label} className="rounded-lg bg-surface2/60 p-2.5 text-center">
-                  <div className="text-[11px] text-ink3">{label}</div>
+                  <div className="text-xs text-ink3">{label}</div>
                   <div className="num mt-0.5 text-lg font-semibold text-ink">{n}</div>
                 </div>
               ))}
@@ -607,9 +609,9 @@ export function Insights({
               <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
                 {data.rhythm.loadCurve.map((b) => (
                   <div key={b.bucket} className="rounded-lg bg-surface2/60 p-3 text-center">
-                    <div className="text-[11px] text-ink3">当日打卡 {b.bucket} 次</div>
+                    <div className="text-xs text-ink3">当日打卡 {b.bucket} 次</div>
                     <div className="num mt-1 text-xl font-semibold text-accent">{b.nextDayActiveRate}%</div>
-                    <div className="num mt-0.5 text-[10px] text-ink3">次日仍活跃 · {b.days} 天样本</div>
+                    <div className="num mt-0.5 text-xs text-ink3">次日仍活跃 · {b.days} 天样本</div>
                   </div>
                 ))}
               </div>
@@ -633,7 +635,7 @@ export function Insights({
             <div className="mb-3 flex items-center justify-between gap-2">
               <div>
                 <h2 className="text-sm font-semibold text-ink">个人实验（Before / After）</h2>
-                <p className="text-[11px] text-ink3">冻结实验开始前 7 天基线，实时对比实验期变化</p>
+                <p className="text-xs text-ink3">冻结实验开始前 7 天基线，实时对比实验期变化</p>
               </div>
               <button
                 type="button"
@@ -650,13 +652,13 @@ export function Insights({
                     value={expTitle}
                     onChange={(e) => setExpTitle(e.target.value)}
                     placeholder="实验名（如：早起后先运动 15 分钟）"
-                    className="rounded-lg border border-line bg-surface px-2.5 py-1.5 text-sm text-ink outline-none focus:border-accent"
+                    className="rounded-lg border border-line bg-surface px-2.5 py-1.5 text-sm text-ink focus:border-accent"
                   />
                   <input
                     value={expHyp}
                     onChange={(e) => setExpHyp(e.target.value)}
                     placeholder="假设（可选：预期会带来什么改变）"
-                    className="rounded-lg border border-line bg-surface px-2.5 py-1.5 text-sm text-ink outline-none focus:border-accent"
+                    className="rounded-lg border border-line bg-surface px-2.5 py-1.5 text-sm text-ink focus:border-accent"
                   />
                   <select
                     value={expType}
@@ -690,7 +692,7 @@ export function Insights({
                         value={expRef}
                         onChange={(e) => setExpRef(e.target.value)}
                         placeholder="分类名（如：咖啡）"
-                        className="min-w-0 flex-1 rounded-lg border border-line bg-surface px-2.5 py-1.5 text-sm text-ink outline-none focus:border-accent"
+                        className="min-w-0 flex-1 rounded-lg border border-line bg-surface px-2.5 py-1.5 text-sm text-ink focus:border-accent"
                       />
                     )}
                     <input
@@ -757,7 +759,7 @@ export function Insights({
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="min-w-0 flex-1">
                         <span
-                          className={`mr-1.5 rounded px-1.5 py-0.5 text-[10px] font-medium ${exp.status === "active" ? "bg-accent3 text-accent" : "bg-surface2 text-ink3"}`}
+                          className={`mr-1.5 rounded px-1.5 py-0.5 text-xs font-medium ${exp.status === "active" ? "bg-accent3 text-accent" : "bg-surface2 text-ink3"}`}
                         >
                           {exp.status === "active"
                             ? `进行中 ${exp.elapsedDays}/${exp.totalDays}天`
@@ -773,14 +775,17 @@ export function Insights({
                             type="button"
                             disabled={expActionBusy !== null}
                             onClick={async () => {
-                              const note = window.prompt("一句话记录本次实验结论（可留空）：", "");
+                              const note = await prompt({
+                                title: "实验结项",
+                                message: "一句话记录本次实验结论（可留空）：",
+                              });
                               if (note === null) return;
                               setExpActionBusy(exp.id);
                               try {
                                 await apiExperiments.conclude(exp.id, { status: "concluded", conclusion: note });
                                 await loadRhythmExtras();
                               } catch (e) {
-                                window.alert(gwMessage(e));
+                                toast(gwMessage(e), "error");
                               } finally {
                                 if (mountedRef.current) setExpActionBusy(null);
                               }
@@ -794,13 +799,13 @@ export function Insights({
                           type="button"
                           disabled={expActionBusy !== null}
                           onClick={async () => {
-                            if (!window.confirm(`删除实验「${exp.title}」？`)) return;
+                            if (!(await confirm({ message: `删除实验「${exp.title}」？`, danger: true }))) return;
                             setExpActionBusy(exp.id);
                             try {
                               await apiExperiments.remove(exp.id);
                               await loadRhythmExtras();
                             } catch (e) {
-                              window.alert(gwMessage(e));
+                              toast(gwMessage(e), "error");
                             } finally {
                               if (mountedRef.current) setExpActionBusy(null);
                             }
@@ -814,19 +819,19 @@ export function Insights({
                     {exp.hypothesis && <p className="mt-1 text-ink2">假设：{exp.hypothesis}</p>}
                     <div className="mt-2 grid grid-cols-3 gap-2 rounded-lg bg-surface p-2 text-center tabular-nums">
                       <div>
-                        <div className="text-[10px] text-ink3">前 7 天基线</div>
+                        <div className="text-xs text-ink3">前 7 天基线</div>
                         <div className="mt-0.5 font-medium text-ink2">
                           {exp.baseline.value} {exp.baseline.unit ?? ""}
                         </div>
                       </div>
                       <div>
-                        <div className="text-[10px] text-ink3">实验期当前</div>
+                        <div className="text-xs text-ink3">实验期当前</div>
                         <div className="mt-0.5 font-semibold text-ink">
                           {exp.current.value} {exp.current.unit ?? ""}
                         </div>
                       </div>
                       <div>
-                        <div className="text-[10px] text-ink3">变化</div>
+                        <div className="text-xs text-ink3">变化</div>
                         <div className={`mt-0.5 font-semibold ${exp.deltaAbs >= 0 ? "text-accent" : "text-warm"}`}>
                           {exp.deltaAbs >= 0 ? "+" : ""}
                           {exp.deltaAbs}
@@ -868,14 +873,14 @@ export function Insights({
                     ) : (
                       <div className="flex flex-wrap gap-1.5">
                         {interests.slice(0, 8).map((it) => (
-                          <span key={it.id} className="rounded-full bg-accent3 px-2 py-0.5 text-[11px] text-accent">
+                          <span key={it.id} className="rounded-full bg-accent3 px-2 py-0.5 text-xs text-accent">
                             {it.topic || it.content}
                           </span>
                         ))}
                         {meTopics.slice(0, 6).map((t) => (
                           <span
                             key={t.id}
-                            className="rounded-full border border-line bg-surface px-2 py-0.5 text-[11px] text-ink3"
+                            className="rounded-full border border-line bg-surface px-2 py-0.5 text-xs text-ink3"
                           >
                             {t.topic} · {t.hits}
                           </span>

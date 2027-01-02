@@ -10,10 +10,11 @@ import {
 } from "../api";
 import { CheckSolidIcon, CloseIcon, InfoIcon } from "../icons";
 import { useI18n } from "../i18n";
+import { useFeedback } from "../components/ui";
 import { seamErrorText, seamFetch } from "./PlanRow";
 
 const inputCls =
-  "w-full rounded-lg border border-line bg-surface px-3 py-2.5 font-mono text-[15px] text-ink outline-none transition focus:border-accent focus:ring-2 focus:ring-accent3";
+  "w-full rounded-lg border border-line bg-surface px-3 py-2.5 font-mono text-base text-ink transition focus:border-accent focus:ring-2 focus:ring-accent3";
 
 /** 错误 / URL 之外的长文案截断：后端回的错误串照样可能很长，超过就加省略号 */
 const MAX_ERR = 120;
@@ -128,6 +129,7 @@ type DangerKind = "force" | "pull" | "apply";
  */
 export function SyncPanel() {
   const { t } = useI18n();
+  const { confirm } = useFeedback();
   const [overview, setOverview] = useState<SyncOverview | null>(null);
   const [unready, setUnready] = useState<string | null>(null);
   const [settings, setSettings] = useState<SettingsForm>({
@@ -285,7 +287,7 @@ export function SyncPanel() {
 
   const removeRemote = async (r: SyncRemoteView) => {
     if (unready !== null) return;
-    if (!window.confirm(`删除远端 ${r.name}？删除后不再向它推送。`)) return;
+    if (!(await confirm({ message: `删除远端 ${r.name}？删除后不再向它推送。`, danger: true }))) return;
     try {
       await apiSync.deleteSyncRemote(r.id);
       void reload();
@@ -499,16 +501,16 @@ export function SyncPanel() {
                   <div key={r.id} className="rounded-xl border border-line bg-surface2 px-3.5 py-3">
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="truncate text-sm font-semibold text-ink">{r.name}</span>
-                      <span className="shrink-0 rounded-full bg-surface px-1.5 py-0.5 text-[11px] text-ink2">
+                      <span className="shrink-0 rounded-full bg-surface px-1.5 py-0.5 text-xs text-ink2">
                         {PLATFORM_LABEL[r.platform]}
                       </span>
                       {r.repoType && (
-                        <span className="shrink-0 rounded-full bg-accent3 px-1.5 py-0.5 text-[11px] text-accent">
+                        <span className="shrink-0 rounded-full bg-accent3 px-1.5 py-0.5 text-xs text-accent">
                           {REPO_TYPE_LABEL[r.repoType]}
                         </span>
                       )}
                       <span
-                        className={`shrink-0 rounded-full px-1.5 py-0.5 text-[11px] ${
+                        className={`shrink-0 rounded-full px-1.5 py-0.5 text-xs ${
                           r.enabled ? "bg-accent3 text-accent" : "bg-surface text-ink3"
                         }`}
                       >
@@ -616,7 +618,7 @@ export function SyncPanel() {
             <button
               type="submit"
               disabled={settingsBusy}
-              className="rounded-lg bg-accent2 px-4 py-2.5 text-[15px] font-semibold text-white transition hover:opacity-90 active:scale-[0.99] disabled:opacity-60"
+              className="rounded-lg bg-accent2 px-4 py-2.5 text-base font-semibold text-white transition hover:opacity-90 active:scale-[0.99] disabled:opacity-60"
             >
               {settingsBusy ? "保存中…" : "保存仓库设置"}
             </button>
@@ -638,11 +640,11 @@ export function SyncPanel() {
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="truncate text-sm font-semibold text-ink">{r.name}</span>
-                    <span className="shrink-0 rounded-full bg-surface2 px-1.5 py-0.5 text-[11px] text-ink2">
+                    <span className="shrink-0 rounded-full bg-surface2 px-1.5 py-0.5 text-xs text-ink2">
                       {PLATFORM_LABEL[r.platform]}
                     </span>
                     {r.repoType && (
-                      <span className="shrink-0 rounded-full bg-accent3 px-1.5 py-0.5 text-[11px] text-accent">
+                      <span className="shrink-0 rounded-full bg-accent3 px-1.5 py-0.5 text-xs text-accent">
                         {REPO_TYPE_LABEL[r.repoType]}
                       </span>
                     )}
@@ -834,14 +836,14 @@ export function SyncPanel() {
                 <button
                   type="submit"
                   disabled={remoteBusy}
-                  className="rounded-lg bg-accent2 px-4 py-2.5 text-[15px] font-semibold text-white transition hover:opacity-90 active:scale-[0.99] disabled:opacity-60"
+                  className="rounded-lg bg-accent2 px-4 py-2.5 text-base font-semibold text-white transition hover:opacity-90 active:scale-[0.99] disabled:opacity-60"
                 >
                   {remoteBusy ? "保存中…" : "保存远端"}
                 </button>
                 <button
                   type="button"
                   disabled={remoteBusy}
-                  className="rounded-lg border border-line bg-surface px-4 py-2.5 text-[15px] font-medium text-ink transition hover:bg-surface2 disabled:opacity-60"
+                  className="rounded-lg border border-line bg-surface px-4 py-2.5 text-base font-medium text-ink transition hover:bg-surface2 disabled:opacity-60"
                   onClick={closeRemoteForm}
                 >
                   取消
@@ -864,7 +866,7 @@ export function SyncPanel() {
             <button
               type="button"
               disabled={overview === null || commitPhase === "committing" || commitPhase === "pushing"}
-              className="rounded-lg bg-accent2 px-4 py-2.5 text-[15px] font-semibold text-white transition hover:opacity-90 active:scale-[0.99] disabled:opacity-60"
+              className="rounded-lg bg-accent2 px-4 py-2.5 text-base font-semibold text-white transition hover:opacity-90 active:scale-[0.99] disabled:opacity-60"
               onClick={() => void runOneClick()}
             >
               {commitPhase === "committing"
@@ -906,7 +908,7 @@ export function SyncPanel() {
                           {s.error && <div className="mt-0.5 text-ink2">{s.error}</div>}
                           <button
                             type="button"
-                            className="mt-1 rounded-lg border border-warm px-2 py-1 text-[11px] text-warm transition hover:bg-warm/10"
+                            className="mt-1 rounded-lg border border-warm px-2 py-1 text-xs text-warm transition hover:bg-warm/10"
                             onClick={() => setArming("pull")}
                           >
                             去拉取
@@ -957,7 +959,7 @@ export function SyncPanel() {
                   <button
                     type="button"
                     disabled={dangerBusy !== null}
-                    className="shrink-0 rounded-lg bg-warm px-3 py-1.5 text-xs font-semibold text-white transition hover:opacity-90 disabled:opacity-60"
+                    className="shrink-0 rounded-lg bg-warm px-3 py-1.5 text-xs font-semibold text-bg transition hover:opacity-90 disabled:opacity-60"
                     onClick={() => void runForcePush()}
                   >
                     {dangerBusy === "force" ? "执行中…" : "确认覆盖远端历史"}
@@ -1004,7 +1006,7 @@ export function SyncPanel() {
                   <button
                     type="button"
                     disabled={dangerBusy !== null}
-                    className="shrink-0 rounded-lg bg-warm px-3 py-1.5 text-xs font-semibold text-white transition hover:opacity-90 disabled:opacity-60"
+                    className="shrink-0 rounded-lg bg-warm px-3 py-1.5 text-xs font-semibold text-bg transition hover:opacity-90 disabled:opacity-60"
                     onClick={() => void runPull()}
                   >
                     {dangerBusy === "pull" ? "执行中…" : "确认覆盖本地未提交改动"}
@@ -1050,7 +1052,7 @@ export function SyncPanel() {
                   <button
                     type="button"
                     disabled={dangerBusy !== null}
-                    className="shrink-0 rounded-lg bg-warm px-3 py-1.5 text-xs font-semibold text-white transition hover:opacity-90 disabled:opacity-60"
+                    className="shrink-0 rounded-lg bg-warm px-3 py-1.5 text-xs font-semibold text-bg transition hover:opacity-90 disabled:opacity-60"
                     onClick={() => void runApply()}
                   >
                     {dangerBusy === "apply" ? "执行中…" : "确认覆盖本机数据"}

@@ -7,6 +7,7 @@ import { api2, apiIm, type AgentLoose, type ImChannelStatus, type WechatBindStat
 import { useDialogA11y } from "../dialogA11y";
 import { CloseIcon } from "../icons";
 import { useI18n, type MsgKey } from "../i18n";
+import { useFeedback } from "../components/ui";
 
 type ScanPhase = "idle" | "waiting" | "scaned" | "expired";
 
@@ -56,6 +57,7 @@ function OverseasChannelCard({
   onChanged: () => void;
 }) {
   const { t } = useI18n();
+  const { toast } = useFeedback();
   const [configured, setConfigured] = useState(initial.configured);
   const [visible, setVisible] = useState(initial.public);
   const [draft, setDraft] = useState<Record<string, string>>({});
@@ -71,7 +73,7 @@ function OverseasChannelCard({
       setDraft({});
       onChanged();
     } catch (e) {
-      window.alert(String((e as Error).message));
+      toast(String((e as Error).message), "error");
     } finally {
       setBusy(false);
     }
@@ -81,7 +83,7 @@ function OverseasChannelCard({
     try {
       setCode(await apiIm.imBindCode(spec.id));
     } catch (e) {
-      window.alert(String((e as Error).message));
+      toast(String((e as Error).message), "error");
     } finally {
       setBusy(false);
     }
@@ -93,7 +95,7 @@ function OverseasChannelCard({
       setCode(null);
       onChanged();
     } catch (e) {
-      window.alert(String((e as Error).message));
+      toast(String((e as Error).message), "error");
     } finally {
       setBusy(false);
     }
@@ -106,7 +108,7 @@ function OverseasChannelCard({
           {spec.badge}
         </div>
         <div className="min-w-0 flex-1">
-          <div className="text-[15px] font-semibold text-ink">
+          <div className="text-base font-semibold text-ink">
             {spec.id === "whatsapp" ? "WhatsApp" : spec.id === "telegram" ? "Telegram" : "Discord"}
           </div>
           <div className="text-xs text-ink3">{t(spec.descKey)}</div>
@@ -465,7 +467,7 @@ export function IM() {
         <div className="flex items-center gap-3">
           <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-accent3 text-accent">微</div>
           <div className="min-w-0 flex-1">
-            <div className="text-[15px] font-semibold text-ink">微信机器人</div>
+            <div className="text-base font-semibold text-ink">微信机器人</div>
             <div className="text-xs text-ink3">微信里直接对话 · 定时任务通知可选推送到微信</div>
           </div>
           {state === null ? (
@@ -491,7 +493,7 @@ export function IM() {
                   <div className="rounded-lg bg-surface2/60 px-3 py-2">
                     <div className="flex items-center gap-2">
                       <span className="text-xs text-ink2">推送通道</span>
-                      <span className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${health.chip}`}>
+                      <span className={`rounded-full px-2 py-0.5 text-xs font-medium ${health.chip}`}>
                         {health.label}
                       </span>
                     </div>
@@ -569,7 +571,7 @@ export function IM() {
           <div className="flex items-center gap-3">
             <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-accent3 text-accent">Q</div>
             <div className="min-w-0 flex-1">
-              <div className="text-[15px] font-semibold text-ink">QQ 机器人</div>
+              <div className="text-base font-semibold text-ink">QQ 机器人</div>
               <div className="text-xs text-ink3">官方开放平台 · 纯出站连接 · 定时任务可推送到 QQ</div>
             </div>
             {qq?.bound ? (
@@ -702,7 +704,7 @@ export function IM() {
             onClick={(e) => e.stopPropagation()}
           >
             <div className="mb-3 flex items-center justify-between">
-              <span className="text-[15px] font-semibold text-ink">微信扫码绑定</span>
+              <span className="text-base font-semibold text-ink">微信扫码绑定</span>
               <button
                 className="rounded-lg p-1.5 text-ink3 transition hover:bg-surface2"
                 onClick={closeQr}

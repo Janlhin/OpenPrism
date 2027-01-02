@@ -93,10 +93,10 @@ export function Jobs() {
           >
             <div className="min-w-0 flex-1">
               <div className="flex items-center gap-1.5">
-                <span className="truncate text-[15px] text-ink">{job.title}</span>
+                <span className="truncate text-base text-ink">{job.title}</span>
                 {job.requireReview && (
                   <span
-                    className="shrink-0 rounded bg-warm/10 px-1.5 py-0.5 text-[10px] font-medium text-warm"
+                    className="shrink-0 rounded bg-warm/10 px-1.5 py-0.5 text-xs font-medium text-warm"
                     title="产出需确认后才算定稿"
                   >
                     待确认

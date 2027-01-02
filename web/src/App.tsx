@@ -29,6 +29,7 @@ import { TzOnboarding } from "./components/TzOnboarding";
 import { Insights, type InsightsTab } from "./pages/Insights";
 import { Journal, type JournalTab } from "./pages/Journal";
 import { useI18n, type MsgKey } from "./i18n";
+import { Button, FeedbackProvider, IconButton, Input, useFeedback } from "./components/ui";
 import {
   AgentsIcon,
   CategoryIcon,
@@ -180,13 +181,14 @@ function SceneEditor({
   const [value, setValue] = useState(conv.scene ?? "");
   const [busy, setBusy] = useState(false);
   const { t } = useI18n();
+  const { toast } = useFeedback();
   const apply = async (scene: string | null) => {
     if (busy) return;
     setBusy(true);
     try {
       await onSet(scene);
     } catch (e) {
-      window.alert(String((e as Error).message));
+      toast(String((e as Error).message), "error");
     } finally {
       setBusy(false);
     }
@@ -202,7 +204,7 @@ function SceneEditor({
                 key={s}
                 disabled={busy}
                 onClick={() => void apply(s)}
-                className="rounded-full bg-accent3 px-2 py-0.5 text-[11px] text-accent transition hover:bg-accent hover:text-white disabled:opacity-50"
+                className="rounded-full bg-accent3 px-2 py-0.5 text-xs text-accent transition hover:bg-accent hover:text-white disabled:opacity-50"
               >
                 {s}
               </button>
@@ -210,7 +212,8 @@ function SceneEditor({
         </div>
       )}
       <div className="mt-1.5 flex items-center gap-1">
-        <input
+        <Input
+          compact
           value={value}
           onChange={(e) => setValue(e.target.value)}
           onKeyDown={(e) => {
@@ -219,15 +222,16 @@ function SceneEditor({
           }}
           placeholder={t("scene.placeholder")}
           maxLength={32}
-          className="min-w-0 flex-1 rounded-md border border-line bg-surface2 px-2 py-1 text-xs text-ink outline-none focus:border-accent"
+          className="min-w-0 flex-1 px-2 py-1 text-xs"
         />
-        <button
-          disabled={busy}
+        <Button
+          size="sm"
+          variant="primary"
+          busy={busy}
           onClick={() => void apply(value.trim() === "" ? null : value.trim())}
-          className="rounded-md bg-accent px-2 py-1 text-xs text-white transition hover:bg-accent2 disabled:opacity-50"
         >
           {value.trim() === "" ? t("scene.clear") : t("scene.set")}
-        </button>
+        </Button>
       </div>
     </div>
   );
@@ -282,12 +286,12 @@ function SidebarContent({
     return (
       <button
         onClick={() => onGo(key)}
-        className={`flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-[15px] transition hover:bg-surface ${active ? "bg-surface font-medium text-ink" : "text-ink2"}`}
+        className={`flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-base transition hover:bg-surface ${active ? "bg-surface font-medium text-ink" : "text-ink2"}`}
       >
         <Icon className="h-5 w-5 shrink-0" />
         <span className="flex-1 text-left">{label}</span>
         {badge !== undefined && badge > 0 && (
-          <span className="num rounded-full bg-warm px-2 py-0.5 text-[11px] font-semibold text-white">{badge}</span>
+          <span className="num rounded-full bg-warm px-2 py-0.5 text-xs font-semibold text-bg">{badge}</span>
         )}
       </button>
     );
@@ -296,7 +300,7 @@ function SidebarContent({
   const menuItem = (key: View, label: string, Icon: (p: { className?: string }) => JSX.Element) => (
     <button
       onClick={() => onGo(key)}
-      className="flex w-full items-center gap-2.5 px-3 py-2.5 text-[14px] text-ink transition hover:bg-surface2"
+      className="flex w-full items-center gap-2.5 px-3 py-2.5 text-sm text-ink transition hover:bg-surface2"
     >
       <Icon className="h-4 w-4 shrink-0" />
       {label}
@@ -314,7 +318,7 @@ function SidebarContent({
       {/* 主导航（2026-12-08 分组）：对话归对话；待办 / 任务流 / 日历 / 提醒 是同一件事——什么时候做什么 */}
       <nav className="space-y-1 px-3">
         {navItem("chat", t("nav.chat"), ChatIcon)}
-        <div className="px-2 pb-1 pt-3 text-[10px] uppercase tracking-wide text-ink3">{t("nav.group.time")}</div>
+        <div className="px-2 pb-1 pt-3 text-xs uppercase tracking-wide text-ink3">{t("nav.group.time")}</div>
         {navItem("today", t("nav.today"), TodayIcon)}
         {navItem("projects", t("nav.projects"), ProjectsIcon)}
 
@@ -334,7 +338,7 @@ function SidebarContent({
       <div className="mx-3 my-2 border-t border-line" />
       <div className="flex min-h-0 flex-1 flex-col px-3">
         <div className="flex items-center justify-between px-2 pb-1">
-          <span className="text-[10px] uppercase tracking-wide text-ink3">{t("sidebar.recent")}</span>
+          <span className="text-xs uppercase tracking-wide text-ink3">{t("sidebar.recent")}</span>
           <button
             onClick={onNewConversation}
             className="flex items-center gap-1 text-xs text-accent transition hover:text-accent2"
@@ -353,11 +357,12 @@ function SidebarContent({
             {t("sidebar.newChat")}
           </button>
         </div>
-        <input
+        <Input
+          compact
           value={convQuery}
           onChange={(e) => setConvQuery(e.target.value)}
           placeholder={t("sidebar.searchPlaceholder")}
-          className="mb-1.5 w-full rounded-lg border border-line bg-surface px-3 py-1.5 text-xs text-ink outline-none transition placeholder:text-ink3 focus:border-accent"
+          className="mb-1.5 px-3 py-1.5 text-xs"
         />
         {/* 场景 chip 行（2026-10-12 工作台化一期）：全部/未打标/从会话动态长出的场景；横滑不换行（盘面同款） */}
         {scenes.length > 0 && (
@@ -368,7 +373,7 @@ function SidebarContent({
                 <button
                   key={scene}
                   onClick={() => setSceneFilter(scene)}
-                  className={`shrink-0 rounded-full px-2.5 py-1 text-[11px] transition ${active ? "bg-accent text-white" : "bg-surface text-ink2 hover:bg-accent3 hover:text-accent"}`}
+                  className={`shrink-0 rounded-full px-2.5 py-1 text-xs transition ${active ? "bg-accent text-white" : "bg-surface text-ink2 hover:bg-accent3 hover:text-accent"}`}
                 >
                   {scene === "all" ? t("sidebar.all") : scene === "untagged" ? t("sidebar.untagged") : scene}
                 </button>
@@ -392,26 +397,24 @@ function SidebarContent({
                   className={`group relative w-full cursor-pointer rounded-lg px-3 py-2.5 text-left transition hover:bg-surface ${active ? "bg-accent3" : ""}`}
                 >
                   <div className="flex items-center gap-2">
-                    <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-accent3 text-[10px] font-semibold text-accent">
+                    <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-accent3 text-xs font-semibold text-accent">
                       {conv.title.slice(0, 1)}
                     </span>
                     {/* 标题是键盘入口：点击冒泡到整行打开会话 */}
                     <button
                       type="button"
                       aria-current={active ? "true" : undefined}
-                      className={`min-w-0 flex-1 truncate text-left text-[14px] ${active ? "font-medium text-ink" : "text-ink"}`}
+                      className={`min-w-0 flex-1 truncate text-left text-sm ${active ? "font-medium text-ink" : "text-ink"}`}
                     >
                       {conv.title}
                     </button>
                     {conv.pinned && (
-                      <span className="shrink-0 rounded bg-accent3 px-1 py-0.5 text-[10px] text-accent">
+                      <span className="shrink-0 rounded bg-accent3 px-1 py-0.5 text-xs text-accent">
                         {t("sidebar.pinned")}
                       </span>
                     )}
                     {conv.scene && (
-                      <span className="shrink-0 rounded bg-surface2 px-1.5 py-0.5 text-[10px] text-ink2">
-                        {conv.scene}
-                      </span>
+                      <span className="shrink-0 rounded bg-surface2 px-1.5 py-0.5 text-xs text-ink2">{conv.scene}</span>
                     )}
                     <button
                       onClick={(e) => {
@@ -491,7 +494,7 @@ function SidebarContent({
         >
           <FaceAvatar name={username} face={me.face} size={36} />
           <span className="min-w-0 flex-1">
-            <span className="block truncate text-[15px] font-medium text-ink">{username}</span>
+            <span className="block truncate text-base font-medium text-ink">{username}</span>
             <span className="block text-xs text-ink3">{t("sidebar.localAccount")}</span>
           </span>
           <ChevronDownIcon className="h-4 w-4 shrink-0 text-ink3" />
@@ -513,13 +516,13 @@ function SidebarContent({
                 toggleLocale();
                 setMenuOpen(false);
               }}
-              className="flex w-full items-center gap-2.5 px-3 py-2.5 text-[14px] text-ink transition hover:bg-surface2"
+              className="flex w-full items-center gap-2.5 px-3 py-2.5 text-sm text-ink transition hover:bg-surface2"
             >
-              <span className="flex h-4 w-4 shrink-0 items-center justify-center text-[11px] font-semibold text-ink3">
+              <span className="flex h-4 w-4 shrink-0 items-center justify-center text-xs font-semibold text-ink3">
                 文
               </span>
               {t("sidebar.language")}
-              <span className="ml-auto rounded bg-surface2 px-1.5 py-0.5 text-[11px] text-ink2">
+              <span className="ml-auto rounded bg-surface2 px-1.5 py-0.5 text-xs text-ink2">
                 {preference === "system"
                   ? `${t("sidebar.languageSystem")} · ${locale === "zh" ? "中文" : "EN"}`
                   : locale === "zh"
@@ -532,7 +535,7 @@ function SidebarContent({
                 toggleTheme();
                 setMenuOpen(false);
               }}
-              className="flex w-full items-center gap-2.5 px-3 py-2.5 text-[14px] text-ink transition hover:bg-surface2"
+              className="flex w-full items-center gap-2.5 px-3 py-2.5 text-sm text-ink transition hover:bg-surface2"
             >
               <span className="flex h-4 w-4 shrink-0 items-center justify-center">
                 <MoonIcon className="icon-moon h-4 w-4" />
@@ -542,7 +545,7 @@ function SidebarContent({
             </button>
             <button
               onClick={onLogout}
-              className="flex w-full items-center gap-2.5 px-3 py-2.5 text-[14px] text-warm transition hover:bg-surface2"
+              className="flex w-full items-center gap-2.5 px-3 py-2.5 text-sm text-warm transition hover:bg-surface2"
             >
               <LogoutIcon className="h-4 w-4 shrink-0" />
               {t("sidebar.logout")}
@@ -568,6 +571,7 @@ function Shell({
   onLogout: () => void;
 }) {
   const { t } = useI18n();
+  const { confirm } = useFeedback();
   const [searchOpen, setSearchOpen] = useState(false);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -668,7 +672,7 @@ function Shell({
   };
 
   const removeConversation = async (id: string) => {
-    if (!window.confirm(t("confirm.deleteConversation"))) return;
+    if (!(await confirm({ message: t("confirm.deleteConversation"), danger: true }))) return;
     await api.deleteConversation(id);
     const list = await reloadConversations();
     setActiveConvId((cur) => (cur === id ? (list[0]?.id ?? null) : cur));
@@ -709,16 +713,12 @@ function Shell({
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         {/* 窄屏顶栏：菜单按钮 + 当前页名 */}
         <header className="flex items-center gap-2 border-b border-line bg-surface2 px-2 py-2 md:hidden">
-          <button
-            onClick={() => setDrawerOpen(true)}
-            aria-label={t("nav.openMenu")}
-            className="rounded-lg p-2 text-ink2 transition hover:bg-surface"
-          >
+          <IconButton label={t("nav.openMenu")} onClick={() => setDrawerOpen(true)}>
             <MenuIcon className="h-5 w-5" />
-          </button>
-          <span className="flex-1 truncate text-[15px] font-semibold text-ink">{t(viewTitleKey(view))}</span>
+          </IconButton>
+          <span className="flex-1 truncate text-base font-semibold text-ink">{t(viewTitleKey(view))}</span>
           {unread > 0 && view !== "task" && (
-            <span className="num rounded-full bg-warm px-2 py-0.5 text-[11px] font-semibold text-white">{unread}</span>
+            <span className="num rounded-full bg-warm px-2 py-0.5 text-xs font-semibold text-bg">{unread}</span>
           )}
         </header>
 
@@ -842,15 +842,17 @@ export function App() {
 
   return (
     <LightboxHost>
-      <VersionWatch />
-      <Shell
-        me={me}
-        onFaceSaved={setMe}
-        onLogout={() => {
-          void api.logout().catch(() => undefined);
-          setMe(null);
-        }}
-      />
+      <FeedbackProvider>
+        <VersionWatch />
+        <Shell
+          me={me}
+          onFaceSaved={setMe}
+          onLogout={() => {
+            void api.logout().catch(() => undefined);
+            setMe(null);
+          }}
+        />
+      </FeedbackProvider>
     </LightboxHost>
   );
 }

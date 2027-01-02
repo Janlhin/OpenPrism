@@ -144,7 +144,7 @@ export function Skills() {
   };
 
   const inputCls =
-    "rounded-lg border border-line bg-surface px-3 py-2.5 text-[15px] text-ink outline-none transition placeholder:text-ink3 focus:border-accent focus:ring-2 focus:ring-accent3";
+    "rounded-lg border border-line bg-surface px-3 py-2.5 text-base text-ink transition placeholder:text-ink3 focus:border-accent focus:ring-2 focus:ring-accent3";
 
   const lastProgress = installing?.events[installing.events.length - 1];
 
@@ -217,7 +217,7 @@ export function Skills() {
                 <textarea
                   rows={8}
                   placeholder={SAMPLE}
-                  className="w-full resize-y rounded-lg border border-line bg-surface px-3 py-2.5 font-mono text-sm leading-relaxed text-ink outline-none transition placeholder:text-ink3 focus:border-accent focus:ring-2 focus:ring-accent3"
+                  className="w-full resize-y rounded-lg border border-line bg-surface px-3 py-2.5 font-mono text-sm leading-relaxed text-ink transition placeholder:text-ink3 focus:border-accent focus:ring-2 focus:ring-accent3"
                   value={content}
                   onChange={(e) => setContent(e.target.value)}
                 />
@@ -324,9 +324,9 @@ export function Skills() {
                     </div>
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-2">
-                        <span className="text-[15px] text-ink">{skill.name}</span>
-                        <span className={`rounded-md px-1.5 py-0.5 text-[11px] ${badge.cls}`}>{badge.text}</span>
-                        {skill.version && <span className="text-[11px] text-ink3">v{skill.version}</span>}
+                        <span className="text-base text-ink">{skill.name}</span>
+                        <span className={`rounded-md px-1.5 py-0.5 text-xs ${badge.cls}`}>{badge.text}</span>
+                        {skill.version && <span className="text-xs text-ink3">v{skill.version}</span>}
                       </div>
                       <div className="truncate text-xs text-ink3">
                         {skill.description}
@@ -433,7 +433,7 @@ export function Skills() {
                     M
                   </div>
                   <div className="min-w-0 flex-1">
-                    <div className="text-[15px] text-ink">{mcp.name}</div>
+                    <div className="text-base text-ink">{mcp.name}</div>
                     <div className="truncate text-xs text-ink3">{mcp.url}</div>
                   </div>
                   <span className="shrink-0 text-xs text-ink3">绑定 {boundMcpCount(mcp.id)} 个伙伴</span>

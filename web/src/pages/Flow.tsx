@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { api, type PlanViewV2, type TodayView } from "../api";
 import { daysTo, dueLabel, isTimed, PlanRow, seamErrorText, toneClass } from "./PlanRow";
+import { useFeedback } from "../components/ui";
 
 /** 一个组：标题 + 成员；NextTodo 的「逾期 / 今天 / 本周 / 以后」四段。 */
 interface Band {
@@ -43,6 +44,7 @@ export function FlowBoard({ view, reload }: { view: TodayView; reload: () => voi
   const [adding, setAdding] = useState(false);
   // 打卡后弹一条可撤销的提示：误点一下不至于留下错账（6 秒后自己消失）
   const [toast, setToast] = useState<{ title: string; seq?: number } | null>(null);
+  const { toast: notify } = useFeedback();
 
   useEffect(() => {
     if (toast === null) return;
@@ -60,7 +62,7 @@ export function FlowBoard({ view, reload }: { view: TodayView; reload: () => voi
       setDraft("");
       await reload();
     } catch (e) {
-      window.alert(seamErrorText(e));
+      notify(seamErrorText(e), "error");
     } finally {
       setAdding(false);
     }
@@ -71,7 +73,7 @@ export function FlowBoard({ view, reload }: { view: TodayView; reload: () => voi
     try {
       await api.voidRecord(toast.seq);
     } catch (e) {
-      window.alert(seamErrorText(e));
+      notify(seamErrorText(e), "error");
     }
     setToast(null);
     await reload();
@@ -107,7 +109,7 @@ export function FlowBoard({ view, reload }: { view: TodayView; reload: () => voi
       if (plan?.status !== undefined) await api.setPlanStatus(planId, { status: "done" });
       else await api.checkin(planId, true);
     } catch (e) {
-      window.alert(seamErrorText(e));
+      notify(seamErrorText(e), "error");
     }
     await reload();
     setPending(null);
@@ -134,7 +136,7 @@ export function FlowBoard({ view, reload }: { view: TodayView; reload: () => voi
         }}
       >
         <input
-          className="min-w-0 flex-1 rounded-lg border border-line bg-surface px-3 py-2 text-[15px] text-ink outline-none transition placeholder:text-ink3 focus:border-accent"
+          className="min-w-0 flex-1 rounded-lg border border-line bg-surface px-3 py-2 text-base text-ink transition placeholder:text-ink3 focus:border-accent"
           placeholder="记一件今天要做的事，回车就建好"
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
@@ -152,10 +154,10 @@ export function FlowBoard({ view, reload }: { view: TodayView; reload: () => voi
       {/* 下一件事只从"有时间"的那一类里挑：习惯没有该做的时候，不该抢这个位置 */}
       {next !== undefined ? (
         <div className="mb-5 rounded-2xl border border-line bg-surface p-4">
-          <div className="mb-2 text-[11px] uppercase tracking-wide text-ink3">现在做</div>
-          <div className="truncate text-[17px] font-medium text-ink">{next.title}</div>
+          <div className="mb-2 text-xs uppercase tracking-wide text-ink3">现在做</div>
+          <div className="truncate text-lg font-medium text-ink">{next.title}</div>
           {nextDue !== undefined && nextDue.text !== "" && (
-            <div className="mt-1 text-[13px]">
+            <div className="mt-1 text-sm">
               <span className={`num ${toneClass(nextDue.tone)}`}>{nextDue.text}</span>
             </div>
           )}
@@ -180,7 +182,7 @@ export function FlowBoard({ view, reload }: { view: TodayView; reload: () => voi
       {bands.map((band) => (
         <section key={band.key} className="mb-5">
           <div
-            className={`mb-2 flex items-center justify-between px-1 text-[13px] font-semibold ${
+            className={`mb-2 flex items-center justify-between px-1 text-sm font-semibold ${
               band.tone === "error" ? "text-warm" : band.tone === "warn" ? "text-accent" : "text-ink2"
             }`}
           >
@@ -194,7 +196,7 @@ export function FlowBoard({ view, reload }: { view: TodayView; reload: () => voi
       {/* 打卡单独一段：这里不谈截止日，只谈这一期做了几次 */}
       {habits.length > 0 && (
         <section className="mb-5">
-          <div className="mb-2 flex items-center justify-between px-1 text-[13px] font-semibold text-ink2">
+          <div className="mb-2 flex items-center justify-between px-1 text-sm font-semibold text-ink2">
             <span>习惯打卡</span>
             <span className="num font-normal text-ink3">{habits.length}</span>
           </div>
@@ -205,7 +207,7 @@ export function FlowBoard({ view, reload }: { view: TodayView; reload: () => voi
       {done.length > 0 && (
         <section className="mb-5">
           <button
-            className="mb-2 flex w-full items-center justify-between px-1 text-[13px] font-semibold text-ink2"
+            className="mb-2 flex w-full items-center justify-between px-1 text-sm font-semibold text-ink2"
             onClick={() => setShowDone(!showDone)}
             aria-expanded={showDone}
           >
@@ -218,14 +220,14 @@ export function FlowBoard({ view, reload }: { view: TodayView; reload: () => voi
 
       {dropped.length > 0 && (
         <section className="mb-5">
-          <div className="mb-2 px-1 text-[13px] font-semibold text-ink2">已放弃 {dropped.length}</div>
+          <div className="mb-2 px-1 text-sm font-semibold text-ink2">已放弃 {dropped.length}</div>
           <div className="nt-group">{dropped.map(row)}</div>
         </section>
       )}
 
       {/* 打卡回执：可撤销，6 秒后自己消失 */}
       {toast !== null && (
-        <div className="fixed bottom-5 left-1/2 z-30 flex -translate-x-1/2 items-center gap-3 rounded-full border border-line bg-surface px-4 py-2 text-[13px] shadow-lg">
+        <div className="fixed bottom-5 left-1/2 z-30 flex -translate-x-1/2 items-center gap-3 rounded-full border border-line bg-surface px-4 py-2 text-sm shadow-lg">
           <span className="max-w-[16rem] truncate text-ink2">「{toast.title}」已完成</span>
           <button className="shrink-0 font-medium text-accent" onClick={() => void undo()}>
             撤销
