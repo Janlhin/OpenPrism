@@ -24,6 +24,7 @@ _INIT_LOCK = threading.Lock()
 # 崩溃的遗留行）。调度 tick 30s、单源抓取超时 10s，正常运行远小于 30 分钟。
 MAX_SCAN_ROWS = 20_000
 MAX_SEARCH_SCAN = 2_000
+DEFAULT_NOTIFICATION_LIMIT = 200
 
 STALE_RUNNING_MS = 30 * 60 * 1000
 # PR #272 评审发现：jobId 直接参与目录名与 SQL 键，必须限定为安全字符集。
@@ -178,6 +179,8 @@ CREATE INDEX IF NOT EXISTS idx_ledger_uid_ts ON ledger(uid, ts);
 CREATE INDEX IF NOT EXISTS idx_memory_uid_created ON memory_items(uid, created_ts);
 CREATE INDEX IF NOT EXISTS idx_conversations_uid_created ON conversations(uid, created_ts);
 CREATE INDEX IF NOT EXISTS idx_gw_notifications_uid_created ON gw_notifications(uid, created_ts);
+-- #367：通知列表按 (uid, seq DESC) 倒序取页，避免临时排序
+CREATE INDEX IF NOT EXISTS idx_gw_notifications_uid_seq ON gw_notifications(uid, seq);
 
 -- 缝 A 回填（技能/MCP/设备同步）：仅网关写入的域表，全部带 uid 归属
 CREATE TABLE IF NOT EXISTS gw_skills (
@@ -394,12 +397,16 @@ class RouteStore:
         uid: str,
         *,
         unread_only: bool = False,
-        limit: int | None = None,
+        limit: int = DEFAULT_NOTIFICATION_LIMIT,
+        before_seq: int | None = None,
         ts_from: int | None = None,
         ts_to: int | None = None,
     ) -> list[dict[str, Any]]:
         sql = "SELECT * FROM gw_notifications WHERE uid = ?"
         args: list[Any] = [uid]
+        if before_seq is not None:
+            sql += " AND seq < ?"
+            args.append(before_seq)
         if unread_only:
             sql += " AND read = 0"
         if ts_from is not None:
@@ -408,10 +415,8 @@ class RouteStore:
         if ts_to is not None:
             sql += " AND created_ts < ?"
             args.append(ts_to)
-        sql += " ORDER BY seq DESC"
-        if limit is not None:
-            sql += " LIMIT ?"
-            args.append(limit)
+        sql += " ORDER BY seq DESC LIMIT ?"
+        args.append(limit)
         with self.transaction() as conn:
             rows = conn.execute(sql, args).fetchall()
         return [
@@ -429,7 +434,7 @@ class RouteStore:
     def mark_notifications_read(self, uid: str, seq: int | None = None, *, all_read: bool = False) -> int:
         if not all_read and seq is None:
             return 0
-        sql = "UPDATE gw_notifications SET read = 1 WHERE uid = ?"
+        sql = "UPDATE gw_notifications SET read = 1 WHERE uid = ? AND read = 0"
         args: list[Any] = [uid]
         if not all_read:
             sql += " AND seq = ?"

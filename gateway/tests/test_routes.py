@@ -134,6 +134,71 @@ class RouteDispatchTest(RoutesBaseTest):
         status, items = self.call("GET", "/api/notifications", query={"unread": ["1"]})
         self.assertEqual(items, [])
 
+    def test_notifications_bounds_cursor_and_index_plan(self) -> None:
+        from gateway.routes.store import DEFAULT_NOTIFICATION_LIMIT, RouteStore
+        RouteStore(self.db)
+        with self.db.transaction() as conn:
+            conn.executemany(
+                "INSERT INTO gw_notifications (uid, kind, code, params_json, read, created_ts) "
+                "VALUES (?, 'info', 'NOTIFICATION', '{}', 0, ?)",
+                [(UID1, 1700000000000 + i) for i in range(20_000)],
+            )
+            conn.execute(
+                "INSERT INTO gw_notifications (uid, kind, code, params_json, read, created_ts) "
+                "VALUES (?, 'info', 'NOTIFICATION', '{}', 0, ?)",
+                (UID2, 1700000000000),
+            )
+        traced: list[str] = []
+        connect = self.db.connect
+
+        def tracing_connect() -> sqlite3.Connection:
+            conn = connect()
+            conn.set_trace_callback(traced.append)
+            return conn
+
+        self.db.connect = tracing_connect
+        try:
+            status, items = self.call("GET", "/api/notifications")
+        finally:
+            self.db.connect = connect
+        self.assertEqual(status, 200)
+        self.assertEqual(len(items), DEFAULT_NOTIFICATION_LIMIT)
+        seqs = [i["seq"] for i in items]
+        self.assertEqual(seqs, sorted(seqs, reverse=True))
+        query_sql = next(s for s in traced if s.startswith("SELECT"))
+        with self.db.transaction() as conn:
+            plan = [r[3] for r in conn.execute("EXPLAIN QUERY PLAN " + query_sql)]
+        self.assertFalse(any("TEMP B-TREE" in p for p in plan), plan)
+        self.assertTrue(any("idx_gw_notifications_uid_seq" in p for p in plan), plan)
+        status, page2 = self.call("GET", "/api/notifications", query={
+            "before": [str(seqs[-1])], "limit": ["5"],
+        })
+        self.assertEqual(status, 200)
+        self.assertEqual(len(page2), 5)
+        self.assertTrue(all(i["seq"] < seqs[-1] for i in page2))
+        self.assertEqual([i["seq"] for i in page2], sorted((i["seq"] for i in page2), reverse=True))
+        for bad in ("0", "1001", "abc"):
+            status, _ = self.call("GET", "/api/notifications", query={"limit": [bad]})
+            self.assertEqual(status, 400)
+
+    def test_mark_all_read_skips_already_read_rows(self) -> None:
+        from gateway.routes.store import RouteStore
+        store = RouteStore(self.db)
+        with self.db.transaction() as conn:
+            conn.executemany(
+                "INSERT INTO gw_notifications (uid, kind, code, params_json, read, created_ts) "
+                "VALUES (?, 'info', 'NOTIFICATION', '{}', 0, ?)",
+                [(UID1, 1700000000000 + i) for i in range(50)],
+            )
+        self.assertEqual(store.mark_notifications_read(UID1, all_read=True), 50)
+        # 第二次全部已读只匹配 0 行，changes = 0，不再重写已读行
+        self.assertEqual(store.mark_notifications_read(UID1, all_read=True), 0)
+        status, _ = self.call("POST", "/api/notifications/read", {"all": True})
+        self.assertEqual(status, 200)
+        seq = store.add_notification(UID1, "REMINDER", {"planId": "p1"})["seq"]
+        self.assertEqual(store.mark_notifications_read(UID1, seq), 1)
+        self.assertEqual(store.mark_notifications_read(UID1, seq), 0)
+
     def test_models_byok_encryption_and_no_plaintext(self) -> None:
         status, created = self.call("POST", "/api/models", {
             "baseURL": "https://api.example.com/v1", "apiKey": "sk-super-secret-123",
