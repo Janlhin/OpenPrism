@@ -50,6 +50,13 @@ class SseCompleted(Exception):
     """SSE 流已直接写完响应；_dispatch 捕获后不再补发 JSON。"""
 
 
+class GatewayHttpServer(ThreadingHTTPServer):
+    def server_bind(self) -> None:
+        # #370：Windows 上 SO_REUSEADDR 允许双进程绑同一端口，关闭复用；POSIX 保留以复用 TIME_WAIT
+        self.allow_reuse_address = sys.platform != "win32"
+        super().server_bind()
+
+
 class GatewayApp:
     def __init__(self, config: GatewayConfig) -> None:
         self.config = config
@@ -92,7 +99,7 @@ class GatewayApp:
         class Handler(GatewayHandler):
             gateway = app
 
-        server = ThreadingHTTPServer((self.config.host, self.config.port), Handler)
+        server = GatewayHttpServer((self.config.host, self.config.port), Handler)
         server.daemon_threads = True
         return server
 
