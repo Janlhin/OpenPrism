@@ -39,42 +39,55 @@ foreach ($step in $steps) {
   }
 }
 
-# Python 网关门禁：gateway/ 存在时校验语法并运行单元测试；不存在则跳过。
-Push-Location $root
-try {
-  if (Test-Path -LiteralPath 'gateway') {
-    Write-Host '==> python:gateway:compileall'
-    & python -m compileall -q gateway
-    if ($LASTEXITCODE -ne 0) {
-      [Console]::Error.WriteLine("FAILED at python:gateway:compileall（exit $LASTEXITCODE）")
-      exit $LASTEXITCODE
-    }
-
-    if (Test-Path -LiteralPath 'gateway/tests') {
-      Write-Host '==> python:gateway:unittest'
-      & python -m unittest discover -s gateway/tests -v
+# Python 网关与桌面壳门禁：CI 的 verify.yml 已单独跑这两段，这里跳过以免重复（#380）。
+if ($env:GITHUB_ACTIONS -eq 'true') {
+  Write-Host '==> python:gateway / desktop:cargo-check（CI 由独立步骤执行，避免重复）'
+}
+else {
+  # 语法检查在内存中编译，不落盘 __pycache__。
+  Push-Location $root
+  try {
+    if (Test-Path -LiteralPath 'gateway') {
+      Write-Host '==> python:gateway:syntax'
+      & python -B -c "import pathlib; [compile(p.read_text(encoding='utf-8'), str(p), 'exec') for p in sorted(pathlib.Path('gateway').rglob('*.py'))]"
       if ($LASTEXITCODE -ne 0) {
-        [Console]::Error.WriteLine("FAILED at python:gateway:unittest（exit $LASTEXITCODE）")
+        [Console]::Error.WriteLine("FAILED at python:gateway:syntax（exit $LASTEXITCODE）")
         exit $LASTEXITCODE
+      }
+
+      if (Test-Path -LiteralPath 'gateway/tests') {
+        Write-Host '==> python:gateway:unittest'
+        & python -m unittest discover -s gateway/tests -v
+        if ($LASTEXITCODE -ne 0) {
+          [Console]::Error.WriteLine("FAILED at python:gateway:unittest（exit $LASTEXITCODE）")
+          exit $LASTEXITCODE
+        }
+      }
+      else {
+        Write-Host 'FAILED at python:gateway:unittest（gateway/tests 不存在）'
+        exit 1
       }
     }
     else {
-      Write-Host '==> python:gateway:unittest（跳过：gateway/tests 不存在）'
+      Write-Host 'FAILED at python:gateway（gateway/ 不存在）'
+      exit 1
+    }
+  }
+  finally {
+    Pop-Location
+  }
+
+  # 桌面壳为非阻断门禁：需要 Rust 1.95+ 与 MSVC / WebView2 工具链。
+  Write-Host '==> desktop:cargo-check'
+  if (Get-Command cargo -ErrorAction SilentlyContinue) {
+    & cargo check --manifest-path (Join-Path $root 'src-tauri/Cargo.toml')
+    if ($LASTEXITCODE -ne 0) {
+      [Console]::Error.WriteLine("WARN at desktop:cargo-check（exit $LASTEXITCODE，非阻断）")
     }
   }
   else {
-    Write-Host '==> python:gateway（跳过：gateway/ 不存在）'
+    [Console]::Error.WriteLine('WARN at desktop:cargo-check（未安装 cargo，非阻断）')
   }
-}
-finally {
-  Pop-Location
-}
-
-# 桌面壳为非阻断门禁：需要 Rust 1.95+ 与 MSVC / WebView2 工具链。
-Write-Host '==> desktop:cargo-check'
-& cargo check --manifest-path (Join-Path $root 'src-tauri/Cargo.toml')
-if ($LASTEXITCODE -ne 0) {
-  [Console]::Error.WriteLine("WARN at desktop:cargo-check（需 Rust 1.95+ 与 MSVC/WebView2 工具链；exit $LASTEXITCODE，非阻断）")
 }
 
 Write-Host 'verify: 全部通道通过'
