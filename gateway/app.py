@@ -70,7 +70,7 @@ class GatewayApp:
         self.log_dir = config.data_dir / "conversations"
         self.log_dir.mkdir(parents=True, exist_ok=True)
         # 安装停滞自愈：进程重启后把卡在 installing 的技能标记失败
-        route_skills.cleanup_stale_installs(self.db)
+        route_skills.cleanup_stale_installs(self.db, data_dir=self.config.data_dir)
         # 仅在 OP_IM_CHANNELS 显式配置时登记通道适配器，避免默认发起外呼
         for name in str(os.environ.get("OP_IM_CHANNELS") or "").split(","):
             name = name.strip().lower()
