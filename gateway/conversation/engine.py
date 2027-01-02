@@ -61,7 +61,9 @@ _FALLBACKS: dict[str, dict[str, str]] = {
 class EngineConfig:
     max_steps: int = 6
     max_retry_failures: int = 2
-    retry_delay: float = 0.0
+    retry_delay: float = 0.25
+    retry_backoff_cap: float = 8.0
+    sleep_fn: Callable[[float], None] = time.sleep
     max_recall: int = 5
     max_memory_chars: int = 2000
 
@@ -301,8 +303,12 @@ class ConversationEngine:
                 ):
                     retry_failures += 1
                     steps -= 1  # 重试不消耗 step 预算，但消耗可重试失败预算
-                    if self.config.retry_delay > 0:
-                        time.sleep(self.config.retry_delay)
+                    # #343：优先遵循 Retry-After，否则指数退避；退避可注入避免测试真实等待
+                    delay = exc.retry_after
+                    if delay is None:
+                        delay = min(self.config.retry_delay * (2 ** (retry_failures - 1)), self.config.retry_backoff_cap)
+                    if delay > 0:
+                        self.config.sleep_fn(delay)
                     continue
                 status = "aborted" if exc.code == "ABORTED" else "llm_error"
                 answer = _fallback_text(exc.code, lang)
