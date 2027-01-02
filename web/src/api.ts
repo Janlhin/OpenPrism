@@ -892,6 +892,22 @@ export const apiJ = {
   jobRuns: (id: string) => request<JobRunLoose[]>(`/api/jobs/${encodeURIComponent(id)}/runs`),
 };
 
+// 通知列表分页与未读数查询的 URL 契约（#324：限制单次响应体积）
+export function notificationsUrl(opts?: {
+  unreadOnly?: boolean;
+  limit?: number;
+  cursor?: number;
+  count?: boolean;
+}): string {
+  const params = new URLSearchParams();
+  if (opts?.unreadOnly) params.set("unread", "1");
+  if (opts?.count) params.set("count", "1");
+  if (opts?.limit !== undefined) params.set("limit", String(opts.limit));
+  if (opts?.cursor !== undefined) params.set("cursor", String(opts.cursor));
+  const qs = params.toString();
+  return `/api/notifications${qs ? `?${qs}` : ""}`;
+}
+
 export const api3 = {
   listTasks: () => request<TaskLoose[]>("/api/tasks"),
   createTask: (input: {
@@ -934,8 +950,9 @@ export const api3 = {
   runTask: (id: string) => request<{ ok: boolean }>(`/api/tasks/${id}/run`, { method: "POST" }),
   taskRuns: (id: string) => request<TaskRunLoose[]>(`/api/tasks/${id}/runs`),
 
-  listNotifications: (unreadOnly = false) =>
-    request<NotificationLoose[]>(`/api/notifications${unreadOnly ? "?unread=1" : ""}`),
+  listNotifications: (opts?: { unreadOnly?: boolean; limit?: number; cursor?: number }) =>
+    request<NotificationLoose[]>(notificationsUrl(opts)),
+  unreadNotificationCount: () => request<{ unread: number }>(notificationsUrl({ unreadOnly: true, count: true })),
   markAllRead: () =>
     request<{ ok: boolean }>("/api/notifications/read", { method: "POST", body: JSON.stringify({ all: true }) }),
   markRead: (seq: number) =>

@@ -388,7 +388,13 @@ def post_panels_unarchive(ctx: Context) -> tuple[int, dict[str, Any]]:
 # ── notifications ───────────────────────────────────────────
 def get_notifications(ctx: Context) -> tuple[int, dict[str, Any]]:
     unread = ctx.q("unread") in ("1", "true", "yes")
-    return 200, ctx.store.list_notifications(ctx.uid, unread_only=unread)
+    if ctx.q("count") in ("1", "true", "yes"):
+        return 200, {"unread": ctx.store.count_notifications(ctx.uid, unread_only=unread)}
+    limit = _query_int(ctx, "limit", 200, lo=1, hi=1000)
+    cursor = _query_int(ctx, "cursor", 0, lo=0, hi=2**63 - 1)
+    return 200, ctx.store.list_notifications(
+        ctx.uid, unread_only=unread, limit=limit, before_seq=cursor or None
+    )
 
 
 def post_notifications_read(ctx: Context) -> tuple[int, dict[str, Any]]:
