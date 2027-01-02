@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from time import monotonic
-from typing import Any, Mapping
+from typing import Any, Callable, Mapping
 
 from ..auth import AuthError, validate_timezone
 from ..conversation.log import log_path_for, stream_events
@@ -72,6 +72,7 @@ class Deps:
     config: Any = None
     secret: str | bytes | None = None
     locale: str = "zh-CN"
+    notify: Callable[[], None] | None = None
 
     @classmethod
     def resolve(cls, raw: Any) -> "Deps":
@@ -84,8 +85,14 @@ class Deps:
                 config=raw.get("config"),
                 secret=raw.get("secret"),
                 locale=raw.get("locale", "zh-CN"),
+                notify=raw.get("notify"),
             )
-        return cls(db=raw.db, rtc=getattr(raw, "rtc", None), config=getattr(raw, "config", None))
+        return cls(
+            db=raw.db,
+            rtc=getattr(raw, "rtc", None),
+            config=getattr(raw, "config", None),
+            notify=getattr(raw, "notify", None),
+        )
 
 
 @dataclass
@@ -1171,6 +1178,12 @@ def _task_view(uid: str, row: Mapping[str, Any], store: RouteStore) -> dict[str,
     return view
 
 
+def _notify_scheduler(ctx: Context) -> None:
+    """#277：任务/简报写后唤醒调度器立即重算下一个到点。"""
+    if ctx.deps.notify is not None:
+        ctx.deps.notify()
+
+
 def get_tasks(ctx: Context) -> tuple[int, dict[str, Any]]:
     rows = ctx.store.list_tasks_full(ctx.uid)
     return 200, [_task_view(ctx.uid, r, ctx.store) for r in rows]
@@ -1197,6 +1210,7 @@ def post_tasks(ctx: Context) -> tuple[int, dict[str, Any]]:
         ctx.uid, created["id"], agent_id=agent_id, tz_offset_minutes=tz, builtin=builtin,
         customized=False,
     )
+    _notify_scheduler(ctx)
     row = ctx.store.get_task_full(ctx.uid, created["id"])
     return 200, _task_view(ctx.uid, row, ctx.store)  # type: ignore[arg-type]
 
@@ -1238,6 +1252,7 @@ def put_task(ctx: Context) -> tuple[int, dict[str, Any]]:
     elif "instruction" in patch and row.get("builtin"):
         ctx.store.put_task_meta(ctx.uid, task_id, builtin=row["builtin"], customized=True)
     ctx.store.update_task(ctx.uid, task_id, patch)
+    _notify_scheduler(ctx)
     updated = ctx.store.get_task_full(ctx.uid, task_id)
     return 200, _task_view(ctx.uid, updated, ctx.store)  # type: ignore[arg-type]
 
@@ -1245,6 +1260,7 @@ def put_task(ctx: Context) -> tuple[int, dict[str, Any]]:
 def delete_task(ctx: Context) -> tuple[int, dict[str, Any]]:
     row = _load_task(ctx)
     ctx.store.delete_task(ctx.uid, row["id"])
+    _notify_scheduler(ctx)
     return _ok()
 
 
@@ -1262,6 +1278,7 @@ def post_task_run(ctx: Context) -> tuple[int, dict[str, Any]]:
     if not row["enabled"]:
         raise RouteError(409, "任务已停用，先启用再运行", "TASK_DISABLED")
     run_task_round(ctx.store, ctx.uid, row)
+    _notify_scheduler(ctx)
     return _ok()
 
 
@@ -1593,6 +1610,7 @@ def post_job_enable(ctx: Context) -> tuple[int, dict[str, Any]]:
     if row is None:
         raise RouteError(404, "任务不存在", "NOT_FOUND")
     ctx.store.update_job(ctx.uid, ctx.params["id"], {"enabled": enabled})
+    _notify_scheduler(ctx)
     return 200, ctx.store.get_job(ctx.uid, ctx.params["id"])
 
 
@@ -1613,6 +1631,7 @@ def post_job_run(ctx: Context) -> tuple[int, dict[str, Any]]:
         if code == "OUTPUT_WRITE_FAILED":
             raise RouteError(500, "产出写入失败，请检查磁盘与权限", code)
         raise RouteError(400, "产出不合法：jobId 需为 [A-Za-z0-9_-]+，outputDir 需落在按用户隔离的 job-output 根内且不含符号链接", code)
+    _notify_scheduler(ctx)
     return 200, run  # type: ignore[return-value]
 
 

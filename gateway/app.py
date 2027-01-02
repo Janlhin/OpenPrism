@@ -563,7 +563,9 @@ class GatewayHandler(BaseHTTPRequestHandler):
 
         # 扩展路由（缝 A）：命中返回 (status, body)，未命中返回 None
         # 扩展路由（缝 A）：命中返回 (status, body) 或 Download，未命中返回 None
-        ext = dispatch(method, path, query, self._read_json(), uid, {"db": app.db, "rtc": app.rtc, "config": app.config})
+        ext = dispatch(method, path, query, self._read_json(), uid, {
+            "db": app.db, "rtc": app.rtc, "config": app.config, "notify": app.scheduler.notify,
+        })
         if ext is not None:
             if isinstance(ext, Download):
                 return ext
