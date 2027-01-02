@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import http.cookiejar
 import json
+import os
 import tempfile
 import threading
 import unittest
@@ -173,6 +174,15 @@ class SeamAApiTest(unittest.TestCase):
         )
         self.assertEqual(status, 403)
         self.assertEqual(body["code"], "CROSS_ORIGIN")
+
+    def test_health_echoes_startup_token_and_pid(self) -> None:
+        config = GatewayConfig.from_env({"OP_STARTUP_TOKEN": "handshake-token"})
+        self.assertEqual(config.startup_token, "handshake-token")
+        app = GatewayApp(config)
+        health = app.health({})
+        self.assertEqual(health["service"], "op-gateway")
+        self.assertEqual(health["startupToken"], "handshake-token")
+        self.assertEqual(health["pid"], os.getpid())
 
     def test_rtc_error_translated_to_502(self) -> None:
         self.mock._handler = lambda _b: (400, {"isError": True, "code": "TIME_AMBIGUOUS", "message": "raw"})

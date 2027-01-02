@@ -3,5 +3,6 @@
   "identifier": "default",
   "description": "OpenPrism 桌面外壳默认能力",
   "windows": ["main"],
-  "permissions": ["core:default"]
+  "local": true,
+  "permissions": ["core:default", "allow-start-gateway"]
 }
