@@ -39,6 +39,7 @@
     "@tencent-connect/qqbot-nodejs": "^1.1.0",
     "@types/busboy": "^1.5.5",
     "@types/node": "^26.4.1",
+    "@typescript/native": "npm:typescript@^7.1.2",
     "@vitest/coverage-v8": "^5.1.2",
     "busboy": "^1.6.0",
     "eslint": "^10.16.0",
@@ -54,7 +55,7 @@
     "stylelint-config-standard-scss": "^18.0.0",
     "tar-stream": "^3.2.2",
     "tsx": "^4.23.13",
-    "typescript": "^5.7.2",
+    "typescript": "npm:@typescript/typescript6@^6.0.2",
     "typescript-eslint": "^8.74.0",
     "undici": "^8.11.2",
     "vitest": "^3.2.0"
