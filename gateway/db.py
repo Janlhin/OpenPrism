@@ -14,7 +14,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 _MIGRATIONS: dict[int, str] = {
     1: """
@@ -118,6 +118,11 @@ _MIGRATIONS: dict[int, str] = {
     2: """
     ALTER TABLE users ADD COLUMN timezone TEXT;
     ALTER TABLE users ADD COLUMN tz_confirmed INTEGER;
+    """,
+
+    # 3: 容器计划数统计与删除按 (uid, container_id) 走索引（#365）
+    3: """
+    CREATE INDEX IF NOT EXISTS idx_plans_uid_container ON plans(uid, container_id);
     """,
 }
 
@@ -416,9 +421,11 @@ class GatewayDB:
     def list_containers(self, uid: str) -> list[dict[str, Any]]:
         with self.transaction() as conn:
             rows = conn.execute(
-                "SELECT c.*, (SELECT COUNT(*) FROM plans p WHERE p.container_id = c.container_id) AS plan_count "
-                "FROM containers c WHERE c.uid = ? ORDER BY c.created_ts",
-                (uid,),
+                "SELECT c.container_id, c.name, COALESCE(p.plan_count, 0) AS plan_count FROM containers c "
+                "LEFT JOIN (SELECT container_id, COUNT(*) AS plan_count FROM plans "
+                "WHERE uid = ? AND container_id IS NOT NULL GROUP BY container_id) p "
+                "ON p.container_id = c.container_id WHERE c.uid = ? ORDER BY c.created_ts",
+                (uid, uid),
             ).fetchall()
         return [{"containerId": r["container_id"], "name": r["name"], "planCount": r["plan_count"]} for r in rows]
 
