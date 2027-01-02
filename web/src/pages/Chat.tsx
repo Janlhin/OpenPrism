@@ -67,22 +67,26 @@ function parseReceiptContent(raw: string): {
 /** 等待队列条目（2026-09-27）：AI 输出期间发送的消息（文本 + 附件），排队在输入框上方 */
 type QueuedMessage = { key: string; text: string; attachments: PendingAttachment[] };
 
-function foldEvents(
+export function foldEvents(
   events: SessionEventLoose[],
   switches: { ts: number; agentId: string }[] = [],
   agentName: (id: string) => string,
   agentIdAt: (ts: number | undefined) => string | undefined,
 ): RenderItem[] {
   const items: RenderItem[] = [];
+  // #323：切换分割线与工具回执改用 Map/指针索引，取消全表扫描
+  const orderedSwitches = [...switches].sort((a, b) => a.ts - b.ts);
+  let switchIdx = 0;
+  const receipts = new Map<string, RenderItem>();
   // 模型身份标记（2026-10-19 模型身份可见性）：request/header 指纹变化才落一条，
   // 该 header 之后至下一条 header 之前的 assistant 消息都挂同一个 model（区间映射）
   let currentModel: string | undefined;
   for (const event of events) {
     // 切换分割线：插到第一条晚于切换时刻的事件前（D4.2 消息归属可视）
-    for (const sw of switches) {
-      if ((event.ts ?? 0) >= sw.ts && !items.some((i) => i.kind === "switch" && i.key === `sw-${sw.ts}`)) {
-        items.push({ kind: "switch", key: `sw-${sw.ts}`, label: `${agentName(sw.agentId)} 加入对话` });
-      }
+    const ts = event.ts ?? 0;
+    while (switchIdx < orderedSwitches.length && orderedSwitches[switchIdx].ts <= ts) {
+      const sw = orderedSwitches[switchIdx++];
+      items.push({ kind: "switch", key: `sw-${sw.ts}`, label: `${agentName(sw.agentId)} 加入对话` });
     }
     if (event.type === "user/message") {
       const blocks = event.message?.content ?? [];
@@ -111,9 +115,17 @@ function foldEvents(
         ...(currentModel !== undefined ? { model: currentModel } : {}),
       });
     } else if (event.type === "tool/call") {
-      items.push({ kind: "receipt", key: `t${event.id}`, name: event.name ?? "?", ok: true, text: "执行中…" });
+      const receipt: RenderItem = {
+        kind: "receipt",
+        key: `t${event.id}`,
+        name: event.name ?? "?",
+        ok: true,
+        text: "执行中…",
+      };
+      receipts.set(`t${event.id}`, receipt);
+      items.push(receipt);
     } else if (event.type === "tool/result") {
-      const pending = [...items].reverse().find((i) => i.kind === "receipt" && i.key === `t${event.id}`);
+      const pending = receipts.get(`t${event.id}`);
       if (pending && pending.kind === "receipt") {
         const parsed = parseReceiptContent((event.content ?? []).map((b) => b.text ?? "").join(""));
         pending.ok = !event.isError;
