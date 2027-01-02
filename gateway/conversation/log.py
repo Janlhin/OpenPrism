@@ -19,6 +19,7 @@ import hashlib
 import json
 import re
 import threading
+from bisect import bisect_left
 from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator
 
@@ -123,6 +124,47 @@ def stream_events(path: Path | str, *, limit: int | None = None) -> Iterator[dic
             yield obj
 
 
+def _apply_event(
+    event: dict[str, Any],
+    messages: list[dict[str, Any]],
+    turns: list[dict[str, Any]],
+    by_turn: dict[str, dict[str, Any]],
+) -> None:
+    """把单条事件应用到投影状态；全量重放与增量追加共用同一口径。"""
+    last_seq = int(event["seq"])
+    etype = str(event["type"])
+    payload = dict(event.get("payload") or {})
+    if etype == "turn.start":
+        turn = {
+            "turnId": payload.get("turnId"),
+            "startSeq": last_seq,
+            "endSeq": None,
+            "status": "running",
+            "userText": payload.get("userText", ""),
+            "errors": [],
+        }
+        turns.append(turn)
+        if turn["turnId"] is not None:
+            by_turn[str(turn["turnId"])] = turn
+    elif etype == "turn.end":
+        turn = by_turn.get(str(payload.get("turnId")))
+        if turn is not None:
+            turn["endSeq"] = last_seq
+            turn["status"] = payload.get("status", "completed")
+            turn["answer"] = payload.get("text", "")
+    elif etype == "error":
+        turn = by_turn.get(str(payload.get("turnId")))
+        if turn is not None:
+            turn["errors"].append({"code": payload.get("code"), "seq": last_seq})
+    elif etype == "message.add":
+        message = payload.get("message")
+        if isinstance(message, dict):
+            messages.append(copy.deepcopy(message))
+            turn = by_turn.get(str(payload.get("turnId")))
+            if turn is not None and message.get("role") == "user" and "userText" not in payload:
+                turn.setdefault("userMessageSeq", last_seq)
+
+
 def project_surface(
     events: Iterable[dict[str, Any]],
     *,
@@ -143,37 +185,7 @@ def project_surface(
     for event in events:
         count += 1
         last_seq = int(event["seq"])
-        etype = str(event["type"])
-        payload = dict(event.get("payload") or {})
-        if etype == "turn.start":
-            turn = {
-                "turnId": payload.get("turnId"),
-                "startSeq": last_seq,
-                "endSeq": None,
-                "status": "running",
-                "userText": payload.get("userText", ""),
-                "errors": [],
-            }
-            turns.append(turn)
-            if turn["turnId"] is not None:
-                by_turn[str(turn["turnId"])] = turn
-        elif etype == "turn.end":
-            turn = by_turn.get(str(payload.get("turnId")))
-            if turn is not None:
-                turn["endSeq"] = last_seq
-                turn["status"] = payload.get("status", "completed")
-                turn["answer"] = payload.get("text", "")
-        elif etype == "error":
-            turn = by_turn.get(str(payload.get("turnId")))
-            if turn is not None:
-                turn["errors"].append({"code": payload.get("code"), "seq": last_seq})
-        elif etype == "message.add":
-            message = payload.get("message")
-            if isinstance(message, dict):
-                messages.append(copy.deepcopy(message))
-                turn = by_turn.get(str(payload.get("turnId")))
-                if turn is not None and message.get("role") == "user" and "userText" not in payload:
-                    turn.setdefault("userMessageSeq", last_seq)
+        _apply_event(event, messages, turns, by_turn)
     return {
         "messages": messages,
         "turns": turns,
@@ -192,6 +204,29 @@ class EventLog:
         self._clock = clock
         self._lock = threading.Lock()
         self._events, self._dropped, self._tail_offset = _scan(self.path)
+        self._seqs = [int(e["seq"]) for e in self._events]
+        self._messages: list[dict[str, Any]] = []
+        self._turns: list[dict[str, Any]] = []
+        self._by_turn: dict[str, dict[str, Any]] = {}
+        self._projected_index = 0
+        self._projected_seq = 0
+        self._sync_projection()
+
+    def _sync_projection(self) -> None:
+        """按 seq 增量推进投影；日志前缀变化时重放，保证与事件流一致。"""
+        if self._projected_index > 0 and (
+            self._projected_index > len(self._events)
+            or self._events[self._projected_index - 1]["seq"] != self._projected_seq
+        ):
+            self._messages = []
+            self._turns = []
+            self._by_turn = {}
+            self._projected_index = 0
+            self._projected_seq = 0
+        for event in self._events[self._projected_index:]:
+            _apply_event(event, self._messages, self._turns, self._by_turn)
+            self._projected_seq = int(event["seq"])
+        self._projected_index = len(self._events)
 
     @property
     def last_seq(self) -> int:
@@ -203,9 +238,10 @@ class EventLog:
         with self._lock:
             return self._dropped
 
-    def iter_events(self) -> Iterator[dict[str, Any]]:
+    def iter_events(self, *, min_seq: int = 0) -> Iterator[dict[str, Any]]:
+        """按 seq 过滤后再逐条深拷贝，避免拷贝历史事件。"""
         with self._lock:
-            events = list(self._events)
+            events = self._events[bisect_left(self._seqs, min_seq):]
         yield from (copy.deepcopy(e) for e in events)
 
     def append(self, event_type: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -216,6 +252,7 @@ class EventLog:
         with self._lock:
             # 每次追加前重扫，确保多进程/外部写入下 seq 仍单调且不覆盖合法事件
             self._events, self._dropped, self._tail_offset = _scan(self.path)
+            self._seqs = [int(e["seq"]) for e in self._events]
             seq = (int(self._events[-1]["seq"]) if self._events else 0) + 1
             event = {"seq": seq, "ts": int(self._clock()), "type": event_type, "payload": data}
             line = json.dumps(event, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
@@ -225,6 +262,7 @@ class EventLog:
                 with self.path.open("r+b") as handle:
                     handle.truncate(self._tail_offset)
                 self._events, self._dropped, self._tail_offset = _scan(self.path)
+                self._seqs = [int(e["seq"]) for e in self._events]
                 seq = (int(self._events[-1]["seq"]) if self._events else 0) + 1
                 event["seq"] = seq
                 line = json.dumps(event, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
@@ -232,7 +270,9 @@ class EventLog:
                 handle.write(line + b"\n")
                 handle.flush()
             self._events.append(event)
+            self._seqs.append(seq)
             self._tail_offset = None
+            self._sync_projection()
             return copy.deepcopy(event)
 
     def append_message(
@@ -262,8 +302,12 @@ class EventLog:
         return self.append("message.add", payload)
 
     def project_surface(self) -> dict[str, Any]:
-        """重放投影：返回模型上下文、turn 摘要与日志状态。"""
+        """增量投影：返回缓存的模型上下文、turn 摘要与日志状态（只读视图）。"""
         with self._lock:
-            return project_surface(
-                self._events, seq=(int(self._events[-1]["seq"]) if self._events else 0), dropped=self._dropped
-            )
+            return {
+                "messages": self._messages,
+                "turns": self._turns,
+                "seq": self._projected_seq,
+                "dropped": self._dropped,
+                "eventCount": self._projected_index,
+            }
