@@ -6,8 +6,8 @@
   三条判定：
     1. 治理文件齐全且非空：FORK 说明、变更记录、PR 模板、依赖升级配置、验收工作流。
     2. 验收工作流声明最小权限（permissions: contents: read），且只引用可信来源的 action：
-       官方组织（actions/、github/）之外，只额外放行 pnpm/ —— 装包工具自己的官方安装器，
-       属于工具链本体，不是随便一个第三方 action。
+       官方组织（actions/、github/）之外，只额外放行 pnpm/ 与 dtolnay/ —— 装包工具与 Rust
+       工具链自己的官方安装器，属于工具链本体，不是随便一个第三方 action。
     3. 依赖升级配置仍覆盖 github-actions 生态。
 
   刻意不做的：不再像 Python 版那样禁止 dependabot 写 npm 等生态。
@@ -48,7 +48,7 @@ if (Test-Path -LiteralPath $wf) {
   if (-not $text.Contains('contents: read')) {
     $failures += 'verify.yml 未声明 permissions: contents: read'
   }
-  $trustedOwners = @('actions/', 'github/', 'pnpm/')
+  $trustedOwners = @('actions/', 'github/', 'pnpm/', 'dtolnay/')
   foreach ($line in $text -split "`n") {
     $trimmed = $line.Trim()
     if (-not $trimmed.StartsWith('uses:')) { continue }

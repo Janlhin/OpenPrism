@@ -25,7 +25,9 @@ $steps = @(
   @{ name = 'stylelint'; args = @('exec', 'stylelint', 'web/src/**/*.{scss,css}') },
   @{ name = 'test:web'; args = @('run', 'test:web') },
   @{ name = 'typecheck:web'; args = @('run', 'typecheck:web') },
-  @{ name = 'build:web'; args = @('run', 'build:web') }
+  @{ name = 'build:web'; args = @('run', 'build:web') },
+  # 桌面壳 Rust 编译校验作为阻断门禁，需 Rust 1.95+（见 src-tauri/Cargo.toml 的 rust-version）。
+  @{ name = 'desktop:check'; args = @('run', 'desktop:check') }
 )
 
 foreach ($step in $steps) {
@@ -68,13 +70,6 @@ try {
 }
 finally {
   Pop-Location
-}
-
-# 桌面壳为非阻断门禁：需要 Rust 1.95+ 与 MSVC / WebView2 工具链。
-Write-Host '==> desktop:cargo-check'
-& cargo check --manifest-path (Join-Path $root 'src-tauri/Cargo.toml')
-if ($LASTEXITCODE -ne 0) {
-  [Console]::Error.WriteLine("WARN at desktop:cargo-check（需 Rust 1.95+ 与 MSVC/WebView2 工具链；exit $LASTEXITCODE，非阻断）")
 }
 
 Write-Host 'verify: 全部通道通过'
