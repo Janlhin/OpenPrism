@@ -183,5 +183,19 @@ class SeamAApiTest(unittest.TestCase):
         self.assertNotIn("raw", body["error"])
 
 
+class ChatTurnBoundTest(SeamAApiTest):
+    def test_chat_turn_rejects_when_slots_full(self) -> None:
+        # #341：并发慢对话占满槽位后返回 503，不再无限新建请求线程
+        self.req("POST", "/api/auth/register", {"username": "busy-user", "password": "password123"})
+        for _ in range(self.app.chat_slots._value):
+            self.app.chat_slots.acquire()
+        try:
+            status, body = self.req("POST", "/api/chat/turn", {"conversationId": "c1", "text": "你好"})
+            self.assertEqual((status, body["code"]), (503, "SERVER_BUSY"))
+        finally:
+            for _ in range(self.app.chat_slots._value):
+                self.app.chat_slots.release()
+
+
 if __name__ == "__main__":
     unittest.main()

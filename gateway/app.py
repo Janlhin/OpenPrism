@@ -11,6 +11,7 @@ import os
 import select
 import socket
 import sys
+import threading
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -34,6 +35,8 @@ from .rtc_client import RtcClient, RtcCommand, RtcContractError
 from .scheduler import Scheduler
 from .tools import ToolRegistry
 
+MAX_CONCURRENT_CHAT_TURNS = 4
+IDLE_SOCKET_TIMEOUT_S = 30.0
 BODY_LIMIT = 1024 * 1024
 SUPPORTED_SCOPES = frozenset({"day", "week", "month", "year", "ndays", "deadline"})
 
@@ -69,6 +72,8 @@ class GatewayApp:
         self.im = ImRegistry(ledger=DbReceiptLedger(self.db), bindings=PersistentBindingStore(self.db))
         self.log_dir = config.data_dir / "conversations"
         self.log_dir.mkdir(parents=True, exist_ok=True)
+        # #341：限制同时占用模型轮次的请求数，超出直接拒绝而不新建慢线程
+        self.chat_slots = threading.BoundedSemaphore(MAX_CONCURRENT_CHAT_TURNS)
         # 安装停滞自愈：进程重启后把卡在 installing 的技能标记失败
         route_skills.cleanup_stale_installs(self.db)
         # 仅在 OP_IM_CHANNELS 显式配置时登记通道适配器，避免默认发起外呼
@@ -334,6 +339,11 @@ class GatewayHandler(BaseHTTPRequestHandler):
     def log_message(self, fmt: str, *args: Any) -> None:
         sys.stderr.write("[gateway] " + (fmt % args) + "\n")
 
+    def setup(self) -> None:
+        super().setup()
+        # #341：空闲 keep-alive 连接超时回收，避免长期占住请求线程
+        self.connection.settimeout(IDLE_SOCKET_TIMEOUT_S)
+
     def do_GET(self) -> None:
         self._dispatch("GET")
 
@@ -540,10 +550,15 @@ class GatewayHandler(BaseHTTPRequestHandler):
             text = str(body.get("text") or "").strip()
             if not cid or not text:
                 raise ApiError(400, "conversationId 与 text 必填", "INVALID_ARGUMENT")
-            engine = app._build_engine(uid)
-            if engine is None:
-                raise ApiError(400, "请先配置并激活 BYOK 模型", "MODEL_NOT_CONFIGURED")
-            result = engine.run_turn(uid, cid, text, locale=app._locale(query))
+            if not app.chat_slots.acquire(blocking=False):
+                raise ApiError(503, "对话请求繁忙，请稍后重试", "SERVER_BUSY")
+            try:
+                engine = app._build_engine(uid)
+                if engine is None:
+                    raise ApiError(400, "请先配置并激活 BYOK 模型", "MODEL_NOT_CONFIGURED")
+                result = engine.run_turn(uid, cid, text, locale=app._locale(query))
+            finally:
+                app.chat_slots.release()
             return 200, {
                 "conversationId": result.conversation_id,
                 "turnId": result.turn_id,
