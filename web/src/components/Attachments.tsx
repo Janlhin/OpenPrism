@@ -167,7 +167,7 @@ export function AttachmentTray({
     }
     onChange(next);
     if (rejected.length > 0) {
-      setBlocked(rejected);
+      setBlocked((prev) => [...prev, ...rejected]);
       const names = rejected.map((item) => item.name).join("、");
       onError(
         `「${names}」没有上传：${imageHint}。去「模型接入」勾选该模型的「支持图片识别（多模态）」，或换一个支持图片的模型；文字文件仍然可以上传。`,
