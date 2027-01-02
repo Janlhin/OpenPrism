@@ -224,7 +224,7 @@ export function Journal({ initialTab = "day", initialDate }: { initialTab?: Jour
               onChange={(e) => {
                 if (/^\d{4}-\d{2}-\d{2}$/.test(e.target.value)) setDate(e.target.value);
               }}
-              className="num rounded-lg border border-line bg-surface px-3 py-1.5 text-sm text-ink outline-none focus:border-accent"
+              className="num rounded-lg border border-line bg-surface px-3 py-1.5 text-sm text-ink focus:border-accent"
             />
             <div className="flex flex-wrap gap-1.5">
               {(index?.activeDates ?? []).slice(0, 7).map((ad) => (
@@ -317,7 +317,7 @@ export function Journal({ initialTab = "day", initialDate }: { initialTab?: Jour
                     ))}
                     {capsule.notifications.map((n) => (
                       <div key={n.seq} className="rounded-lg bg-surface2/60 px-3 py-2 text-ink2">
-                        <div className="mb-1 text-[10px] text-ink3 num">{hhmm(n.ts)} · 简报/提醒</div>
+                        <div className="mb-1 text-xs text-ink3 num">{hhmm(n.ts)} · 简报/提醒</div>
                         <div className="line-clamp-4 whitespace-pre-wrap">{n.text}</div>
                       </div>
                     ))}
@@ -332,7 +332,7 @@ export function Journal({ initialTab = "day", initialDate }: { initialTab?: Jour
                   <div className="space-y-2 text-xs">
                     {capsule.highlights.map((h, i) => (
                       <div key={`${h.cid}-${i}`} className="rounded-lg bg-surface2/50 px-3 py-2">
-                        <div className="mb-0.5 flex items-center justify-between text-[10px] text-ink3">
+                        <div className="mb-0.5 flex items-center justify-between text-xs text-ink3">
                           <span>
                             {h.role === "user" ? "我" : "助手"} · {h.convTitle}
                           </span>
@@ -371,7 +371,7 @@ export function Journal({ initialTab = "day", initialDate }: { initialTab?: Jour
             <select
               value={editionKey}
               onChange={(e) => setEditionKey(e.target.value)}
-              className="num rounded-lg border border-line bg-surface px-3 py-1.5 text-xs text-ink outline-none focus:border-accent"
+              className="num rounded-lg border border-line bg-surface px-3 py-1.5 text-xs text-ink focus:border-accent"
             >
               {(editionKind === "week" ? (index?.weeks ?? []) : (index?.months ?? [])).map((k) => (
                 <option key={k} value={k}>
@@ -386,7 +386,7 @@ export function Journal({ initialTab = "day", initialDate }: { initialTab?: Jour
           {edition && (
             <article className="space-y-5 rounded-2xl border border-line bg-surface p-6">
               <div className="border-b border-line pb-4">
-                <div className="text-[11px] uppercase tracking-widest text-accent">OPENPRISM EDITION</div>
+                <div className="text-xs uppercase tracking-widest text-accent">OPENPRISM EDITION</div>
                 <h2 className="mt-1 text-xl font-semibold text-ink">{edition.periodLabel}</h2>
                 <div className="num mt-0.5 text-xs text-ink3">
                   {edition.startDate} — {edition.endDate}
@@ -395,21 +395,21 @@ export function Journal({ initialTab = "day", initialDate }: { initialTab?: Jour
 
               <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
                 <div className="rounded-lg bg-surface2/60 p-3 text-center">
-                  <div className="text-[11px] text-ink3">活跃天数</div>
+                  <div className="text-xs text-ink3">活跃天数</div>
                   <div className="num mt-1 text-xl font-semibold text-ink">
                     {edition.summary.activeDays}/{edition.summary.totalDays}
                   </div>
                 </div>
                 <div className="rounded-lg bg-surface2/60 p-3 text-center">
-                  <div className="text-[11px] text-ink3">打卡</div>
+                  <div className="text-xs text-ink3">打卡</div>
                   <div className="num mt-1 text-xl font-semibold text-accent">{edition.summary.checkins}</div>
                 </div>
                 <div className="rounded-lg bg-surface2/60 p-3 text-center">
-                  <div className="text-[11px] text-ink3">记录</div>
+                  <div className="text-xs text-ink3">记录</div>
                   <div className="num mt-1 text-xl font-semibold text-ink">{edition.summary.flows}</div>
                 </div>
                 <div className="rounded-lg bg-surface2/60 p-3 text-center">
-                  <div className="text-[11px] text-ink3">新记忆</div>
+                  <div className="text-xs text-ink3">新记忆</div>
                   <div className="num mt-1 text-xl font-semibold text-warm">{edition.summary.memoriesAdded}</div>
                 </div>
               </div>
@@ -479,7 +479,7 @@ export function Journal({ initialTab = "day", initialDate }: { initialTab?: Jour
                   <div className="space-y-2 text-xs">
                     {edition.notableMoments.map((m, idx) => (
                       <div key={idx} className="rounded-lg border border-line bg-surface2/30 px-3 py-2">
-                        <div className="num mb-0.5 text-[10px] text-ink3">
+                        <div className="num mb-0.5 text-xs text-ink3">
                           {m.date} · {m.kind === "brief" ? "汇报" : m.kind === "memory" ? "新记忆" : "打卡里程碑"}
                         </div>
                         <p className="whitespace-pre-wrap text-ink2">{m.text}</p>
@@ -543,7 +543,7 @@ export function Journal({ initialTab = "day", initialDate }: { initialTab?: Jour
                             <span className="text-xs text-accent">{open ? "收起" : "展开指南"}</span>
                           </button>
                           {open && (
-                            <div className="mt-3 min-w-0 break-words border-t border-line pt-3 text-[13px] leading-relaxed text-ink2">
+                            <div className="mt-3 min-w-0 break-words border-t border-line pt-3 text-sm leading-relaxed text-ink2">
                               <Markdown text={g.details} />
                             </div>
                           )}

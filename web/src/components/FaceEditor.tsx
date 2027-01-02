@@ -1,4 +1,5 @@
 import { useRef } from "react";
+import { useFeedback } from "./ui";
 
 // 伙伴形象编辑器（对齐 DeepTutor FaceEditor 的 iOS-通讯录式交互）：
 // 24 预置 emoji 网格 + 8 色圆盘 + 上传图片（SVG≤100KB 直读；位图 canvas 居中裁方缩 128px WebP data URL）。
@@ -83,6 +84,7 @@ async function fileToFace(f: File): Promise<string> {
 
 export function FaceEditor({ value, onChange }: { value: FaceValue; onChange: (next: FaceValue) => void }) {
   const fileRef = useRef<HTMLInputElement>(null);
+  const { toast } = useFeedback();
 
   return (
     <div className="space-y-3">
@@ -151,7 +153,7 @@ export function FaceEditor({ value, onChange }: { value: FaceValue; onChange: (n
             try {
               onChange({ ...value, avatar: await fileToFace(f) });
             } catch (err) {
-              window.alert((err as Error).message);
+              toast((err as Error).message, "error");
             }
           }}
         />

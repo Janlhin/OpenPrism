@@ -37,7 +37,7 @@ export function RepoLinkBar() {
       href={REPO_URL}
       target="_blank"
       rel="noopener noreferrer"
-      className="mx-3 mb-2 flex items-center gap-2.5 rounded-lg border border-line bg-surface2 px-3 py-2.5 text-[13px] text-ink2 transition hover:border-accent hover:text-ink"
+      className="mx-3 mb-2 flex items-center gap-2.5 rounded-lg border border-line bg-surface2 px-3 py-2.5 text-sm text-ink2 transition hover:border-accent hover:text-ink"
       title="本应用完全开源，欢迎到 GitHub 查看源码，觉得不错点个 Star 支持一下"
     >
       <GithubIcon className="h-4 w-4 shrink-0" />

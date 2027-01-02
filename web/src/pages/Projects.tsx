@@ -206,17 +206,17 @@ export function Projects() {
     return (
       <div key={plan.planId} className="flex items-center gap-2 py-1.5">
         <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${done ? "bg-accent" : "bg-ink3/40"}`} />
-        <span className={`min-w-0 flex-1 truncate text-[13px] ${done ? "text-ink3 line-through" : "text-ink"}`}>
+        <span className={`min-w-0 flex-1 truncate text-sm ${done ? "text-ink3 line-through" : "text-ink"}`}>
           {plan.title}
         </span>
-        <span className={`num shrink-0 text-[11px] ${left !== null && left < 0 && !done ? "text-warm" : "text-ink3"}`}>
+        <span className={`num shrink-0 text-xs ${left !== null && left < 0 && !done ? "text-warm" : "text-ink3"}`}>
           {left === null ? "未排期" : left < 0 ? `逾期 ${-left} 天` : left === 0 ? "今天" : `${left} 天后`}
         </span>
         <select
           value={plan.containerId ?? ""}
           onChange={(e) => void movePlan(plan.planId, e.target.value)}
           title="移到别的清单"
-          className="max-w-[7rem] shrink-0 rounded-md border border-line bg-surface px-1 py-0.5 text-[11px] text-ink2 outline-none focus:border-accent"
+          className="max-w-[7rem] shrink-0 rounded-md border border-line bg-surface px-1 py-0.5 text-xs text-ink2 focus:border-accent"
         >
           <option value="">未分组</option>
           {containers.map((c) => (
@@ -278,7 +278,7 @@ export function Projects() {
           }}
           maxLength={32}
           placeholder="新建清单：项目名，回车就建"
-          className="min-w-0 flex-1 rounded-lg border border-line bg-surface px-3 py-2 text-sm text-ink outline-none transition placeholder:text-ink3 focus:border-accent"
+          className="min-w-0 flex-1 rounded-lg border border-line bg-surface px-3 py-2 text-sm text-ink transition placeholder:text-ink3 focus:border-accent"
         />
         <button
           type="button"
@@ -308,10 +308,10 @@ export function Projects() {
             >
               <div className="mb-1 flex items-center gap-2">
                 <span className="h-2 w-2 shrink-0 rounded-full" style={{ background: card.color }} />
-                <span className="min-w-0 flex-1 truncate text-[15px] font-medium text-ink">{card.name}</span>
-                <span className={`shrink-0 text-[11px] ${STATE_TONE[card.state]}`}>{STATE_TEXT[card.state]}</span>
+                <span className="min-w-0 flex-1 truncate text-base font-medium text-ink">{card.name}</span>
+                <span className={`shrink-0 text-xs ${STATE_TONE[card.state]}`}>{STATE_TEXT[card.state]}</span>
               </div>
-              <div className="mb-2 text-[11px] text-ink3">
+              <div className="mb-2 text-xs text-ink3">
                 {card.from !== null && card.to !== null
                   ? card.from === card.to
                     ? shortDate(card.from)
@@ -331,7 +331,7 @@ export function Projects() {
                   style={{ width: `${card.rate}%`, background: card.color }}
                 />
               </div>
-              <div className="mt-1.5 flex items-center justify-between text-[11px] text-ink3">
+              <div className="mt-1.5 flex items-center justify-between text-xs text-ink3">
                 <span>
                   {card.done}/{card.total} 条完成
                 </span>
@@ -355,12 +355,12 @@ export function Projects() {
       {ungrouped.length > 0 && (
         <div className="mt-5">
           <div className="mb-2 flex items-center gap-3">
-            <span className="text-[13px] font-semibold text-ink2">未分组</span>
+            <span className="text-sm font-semibold text-ink2">未分组</span>
             <span className="h-px flex-1 bg-line" />
-            <span className="num text-[11px] text-ink3">{ungrouped.length}</span>
+            <span className="num text-xs text-ink3">{ungrouped.length}</span>
           </div>
           <div className="rounded-xl border border-line bg-surface px-4 py-2">
-            <p className="pb-1 text-[11px] text-ink3">这些计划还没归到清单，右边下拉选一个就归过去</p>
+            <p className="pb-1 text-xs text-ink3">这些计划还没归到清单，右边下拉选一个就归过去</p>
             {ungrouped.map(planRow)}
           </div>
         </div>

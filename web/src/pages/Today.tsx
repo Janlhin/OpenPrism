@@ -21,6 +21,22 @@ import {
   type WidgetLoose,
 } from "../api";
 import { catColor } from "../catcolor";
+import {
+  Button,
+  Card,
+  Chip,
+  EmptyState,
+  Input,
+  Page,
+  PageGrid,
+  PageHeader,
+  Segmented,
+  Select,
+  Skeleton,
+  SkeletonLines,
+  Textarea,
+  useFeedback,
+} from "../components/ui";
 import { daysUntil, shiftDays, weekdayOf } from "../days";
 import { CheckSolidIcon } from "../icons";
 import { Markdown } from "../markdown";
@@ -106,7 +122,9 @@ function notificationText(n: GwNotification): string {
 function normalizeToday(data: TodayView): TodayView {
   // S4/S5 客户端零换算：date 由缝 A /api/today 给出（RTC 唯一时间判定核），不再回退本地时钟
   const date = data.date;
-  const plans: TodayPlanView[] = (data.plans ?? []).map((p) => {
+  const plans: TodayPlanView[] = (data.plans ?? []).map((raw) => {
+    // 网关对无 due/details 的计划回传 JSON null：统一折成 undefined，避免渲染层按可选字段判空后被 null 打穿
+    const p: TodayPlanView = { ...raw, due: raw.due ?? undefined, details: raw.details ?? undefined };
     const doneAt = p.doneAt ?? (typeof p.checkinTs === "number" ? p.checkinTs : undefined);
     const state =
       p.state ??
@@ -175,6 +193,7 @@ function PlanRow({
   strip?: CockpitHabitStripLoose;
   onChanged: () => void | Promise<void>;
 }) {
+  const { toast, confirm } = useFeedback();
   const state = plan.state ?? (plan.done ? "done" : "todo");
   const daysTo = plan.due !== undefined ? daysUntil(plan.due, viewDate) : null;
   // 撤销降级（评审 2026-09-29 簇 A）：无 seq（旧服务端）时完成态不可交互，不给"可取消"的假象——与计划页 MilestoneRow 同规
@@ -225,17 +244,21 @@ function PlanRow({
         ? "text-accent"
         : "text-ink3";
   const skip = async () => {
-    if (plan.seq === undefined || !window.confirm(`跳过「${plan.title}」？= 作废这条计划（留痕可审计）。`)) return;
+    if (
+      plan.seq === undefined ||
+      !(await confirm({ message: `跳过「${plan.title}」？= 作废这条计划（留痕可审计）。`, danger: true }))
+    )
+      return;
     try {
       await api.voidRecord(plan.seq);
     } catch (e) {
-      window.alert(String((e as Error).message));
+      toast(String((e as Error).message), "error");
     }
     await onChanged();
   };
   const save = async () => {
     if (titleDraft.trim() === "") {
-      window.alert("标题不能为空");
+      toast("标题不能为空", "error");
       return;
     }
     setBusy(true);
@@ -249,7 +272,7 @@ function PlanRow({
       });
       setEditing(false);
     } catch (e) {
-      window.alert(String((e as Error).message));
+      toast(String((e as Error).message), "error");
     } finally {
       setBusy(false);
     }
@@ -257,7 +280,7 @@ function PlanRow({
   };
   const backfill = async () => {
     if (backfillDate === "") {
-      window.alert("先选补卡日期");
+      toast("先选补卡日期", "error");
       return;
     }
     setBusy(true);
@@ -266,15 +289,14 @@ function PlanRow({
       setBackfilling(false);
       setBackfillDate("");
     } catch (e) {
-      window.alert(String((e as Error).message));
+      toast(String((e as Error).message), "error");
     } finally {
       setBusy(false);
     }
     await onChanged();
   };
 
-  const field =
-    "min-w-0 rounded-lg border border-line bg-surface px-2.5 py-1.5 text-sm text-ink outline-none focus:border-accent";
+  const field = "min-w-0 rounded-lg border border-line bg-surface px-2.5 py-1.5 text-sm text-ink focus:border-accent";
   if (editing) {
     return (
       <div className="rounded-xl border border-line bg-surface px-4 py-3">
@@ -315,7 +337,7 @@ function PlanRow({
           </button>
         </div>
         <textarea
-          className={`${field} mt-2 w-full resize-y text-[13px] leading-relaxed`}
+          className={`${field} mt-2 w-full resize-y text-sm leading-relaxed`}
           rows={5}
           maxLength={8000}
           value={detailsDraft}
@@ -353,9 +375,17 @@ function PlanRow({
   return (
     <>
       <div
+        role="button"
+        tabIndex={0}
+        aria-label={`${plan.title}：${done ? "点击撤销打卡" : "点击打卡"}`}
         className={`flex w-full items-center gap-3 rounded-xl border border-line bg-surface px-4 py-3 text-left transition ${
           undoable || !done ? "cursor-pointer hover:bg-surface2/60" : "opacity-90"
         }`}
+        onKeyDown={(e) => {
+          if (e.target !== e.currentTarget || (e.key !== "Enter" && e.key !== " ")) return;
+          e.preventDefault();
+          e.currentTarget.click();
+        }}
         onClick={async () => {
           if (toggling || (plan.done && !undoable)) return; // 请求在途的二击 = 在旧数据上误发撤销/重复打卡，直接忽略
           setToggling(true);
@@ -367,7 +397,10 @@ function PlanRow({
             } else if (habit && plan.scope !== "day" && plan.checkinTs !== undefined) {
               // 按天计数的习惯（每周/月/年 N 天）今天已计入：第二击 = 撤销今天的卡（不新增一天）——confirm 弹窗即反馈，不乐观翻转
               const seqs = (plan.checkins ?? []).filter((c) => localYmd(c.at) === viewDate).map((c) => c.seq);
-              if (seqs.length === 0 || !window.confirm(`今天这一卡已经算进${progressText}了。撤销今天的打卡吗？`))
+              if (
+                seqs.length === 0 ||
+                !(await confirm({ message: `今天这一卡已经算进${progressText}了。撤销今天的打卡吗？` }))
+              )
                 return;
               for (const seq of seqs) await api.voidRecord(seq);
             } else {
@@ -376,7 +409,7 @@ function PlanRow({
             }
             await onChanged(); // 等新数据落地再解锁：解锁时组件已持有新 props，后续点击才落在真状态上
           } catch (e) {
-            window.alert(String((e as Error).message));
+            toast(String((e as Error).message), "error");
             await onChanged(); // 撤销是逐条作废的循环，可能部分成功——失败也重拉一次对齐服务器真相
           } finally {
             setOptimisticDone(null);
@@ -401,7 +434,7 @@ function PlanRow({
           <span className="h-5 w-5 shrink-0 rounded-full border-2 border-line" />
         )}
         <span className="min-w-0 flex-1">
-          <span className={`block truncate text-[15px] ${done ? "text-ink3 line-through" : "text-ink"}`}>
+          <span className={`block truncate text-base ${done ? "text-ink3 line-through" : "text-ink"}`}>
             {plan.title}
           </span>
           {strip && (
@@ -424,7 +457,7 @@ function PlanRow({
                 ))}
               </span>
               {strip.currentStreak > 0 && (
-                <span className="num text-[10px] font-medium text-accent">
+                <span className="num text-xs font-medium text-accent">
                   连 {strip.currentStreak}
                   {strip.streakUnit === "day" ? "天" : "周"}
                 </span>
@@ -437,7 +470,7 @@ function PlanRow({
         {(!habit || done) && <span className={`num shrink-0 text-xs ${stateCls}`}>{stateLabel}</span>}
         {canBackfill && (
           <button
-            className="shrink-0 rounded px-1.5 py-0.5 text-[10px] text-ink3 transition hover:bg-accent/10 hover:text-accent"
+            className="shrink-0 rounded px-1.5 py-0.5 text-xs text-ink3 transition hover:bg-accent/10 hover:text-accent"
             title="之前做了忘了打：选过去的日期补卡"
             onClick={(e) => {
               e.stopPropagation();
@@ -449,7 +482,7 @@ function PlanRow({
         )}
         {plan.hasDetails && (
           <button
-            className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] transition hover:bg-accent/10 ${showDetails ? "text-accent" : "text-ink3 hover:text-accent"}`}
+            className={`shrink-0 rounded px-1.5 py-0.5 text-xs transition hover:bg-accent/10 ${showDetails ? "text-accent" : "text-ink3 hover:text-accent"}`}
             title="展开执行内容（组数×次数 / 要点）"
             onClick={(e) => {
               e.stopPropagation();
@@ -460,7 +493,7 @@ function PlanRow({
           </button>
         )}
         <button
-          className="shrink-0 rounded px-1.5 py-0.5 text-[10px] text-ink3 transition hover:bg-surface2 hover:text-ink"
+          className="shrink-0 rounded px-1.5 py-0.5 text-xs text-ink3 transition hover:bg-surface2 hover:text-ink"
           title="编辑标题/截止日/执行内容（planId 不变，历史打卡保留）"
           onClick={(e) => {
             e.stopPropagation();
@@ -473,7 +506,7 @@ function PlanRow({
         </button>
         {plan.seq !== undefined && (state === "overdue" || (state === "upcoming" && plan.scope === "deadline")) && (
           <button
-            className="shrink-0 rounded px-1.5 py-0.5 text-[10px] text-ink3 transition hover:bg-warm/10 hover:text-warm"
+            className="shrink-0 rounded px-1.5 py-0.5 text-xs text-ink3 transition hover:bg-warm/10 hover:text-warm"
             title="这事不做了：作废该计划（留痕可审计）——未来的独立待办/孤儿打卡点也可在此取消"
             onClick={(e) => {
               e.stopPropagation();
@@ -485,7 +518,7 @@ function PlanRow({
         )}
       </div>
       {showDetails && plan.details !== undefined && (
-        <div className="min-w-0 break-words rounded-xl border border-line bg-surface2/40 px-4 py-3 text-[13px] leading-relaxed text-ink2">
+        <div className="min-w-0 break-words rounded-xl border border-line bg-surface2/40 px-4 py-3 text-sm leading-relaxed text-ink2">
           <Markdown text={plan.details} />
         </div>
       )}
@@ -523,19 +556,17 @@ function Top3Card({
             onClick={() => onCheckin(item)}
             title="点击打卡"
           >
-            <span className="num flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-surface2 text-[11px] font-semibold text-ink2">
+            <span className="num flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-surface2 text-xs font-semibold text-ink2">
               {index + 1}
             </span>
             <span className="min-w-0 flex-1">
-              <span className="block truncate text-[15px] text-ink">{item.title}</span>
+              <span className="block truncate text-base text-ink">{item.title}</span>
             </span>
             {item.progress !== undefined && (
-              <span className="num shrink-0 rounded bg-surface2 px-1.5 py-0.5 text-[10px] text-ink2">
-                {item.progress}
-              </span>
+              <span className="num shrink-0 rounded bg-surface2 px-1.5 py-0.5 text-xs text-ink2">{item.progress}</span>
             )}
             <span
-              className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] ${
+              className={`shrink-0 rounded px-1.5 py-0.5 text-xs ${
                 item.kind === "overdue"
                   ? "bg-warm/10 text-warm"
                   : item.kind === "dueToday"
@@ -557,6 +588,7 @@ function Top3Card({
 function WidgetCard({ widget, onChanged }: { widget: WidgetLoose; onChanged: () => void }) {
   const [editing, setEditing] = useState(false);
   const [busy, setBusy] = useState(false);
+  const { toast, confirm } = useFeedback();
   const run = async (fn: () => Promise<unknown>) => {
     if (busy) return;
     setBusy(true);
@@ -564,7 +596,7 @@ function WidgetCard({ widget, onChanged }: { widget: WidgetLoose; onChanged: () 
       await fn();
       await onChanged();
     } catch (e) {
-      window.alert(String((e as Error).message));
+      toast(String((e as Error).message), "error");
     } finally {
       setBusy(false);
     }
@@ -578,7 +610,9 @@ function WidgetCard({ widget, onChanged }: { widget: WidgetLoose; onChanged: () 
       <button
         className="transition hover:text-warm"
         onClick={() => {
-          if (window.confirm(`删除卡片「${widget.title}」？`)) void run(() => apiW.deleteWidget(widget.id));
+          void confirm({ message: `删除卡片「${widget.title}」？`, danger: true }).then((ok) => {
+            if (ok) void run(() => apiW.deleteWidget(widget.id));
+          });
         }}
       >
         删除
@@ -606,7 +640,7 @@ function WidgetCard({ widget, onChanged }: { widget: WidgetLoose; onChanged: () 
             }
           />
         ) : (
-          <p className="mt-1.5 whitespace-pre-wrap break-words text-[15px] text-ink2">{payload.text}</p>
+          <p className="mt-1.5 whitespace-pre-wrap break-words text-base text-ink2">{payload.text}</p>
         )}
       </div>
     );
@@ -634,13 +668,15 @@ function WidgetCard({ widget, onChanged }: { widget: WidgetLoose; onChanged: () 
         <div className="flex items-center justify-between gap-2">
           <div className="min-w-0 truncate text-sm font-medium text-ink">{widget.title}</div>
           <div className="flex shrink-0 items-center gap-2 text-xs text-ink3">
-            <span className="rounded bg-surface2 px-1.5 py-0.5 text-[10px]">
+            <span className="rounded bg-surface2 px-1.5 py-0.5 text-xs">
               {periodLabel} · {payload.category}
             </span>
             <button
               className="transition hover:text-warm"
               onClick={() => {
-                if (window.confirm(`删除卡片「${widget.title}」？`)) void run(() => apiW.deleteWidget(widget.id));
+                void confirm({ message: `删除卡片「${widget.title}」？`, danger: true }).then((ok) => {
+                  if (ok) void run(() => apiW.deleteWidget(widget.id));
+                });
               }}
             >
               删除
@@ -652,7 +688,7 @@ function WidgetCard({ widget, onChanged }: { widget: WidgetLoose; onChanged: () 
             {comp?.current !== null && comp?.current !== undefined ? `${comp.current}${u ? ` ${u}` : ""}` : "—"}
           </div>
           {comp?.paceForecast !== null && comp?.paceForecast !== undefined && (
-            <span className="num text-[11px] text-ink3">
+            <span className="num text-xs text-ink3">
               预计期末 {comp.paceForecast}
               {u ? ` ${u}` : ""}
             </span>
@@ -694,7 +730,9 @@ function WidgetCard({ widget, onChanged }: { widget: WidgetLoose; onChanged: () 
           <button
             className="shrink-0 text-xs text-ink3 transition hover:text-warm"
             onClick={() => {
-              if (window.confirm(`删除卡片「${widget.title}」？`)) void run(() => apiW.deleteWidget(widget.id));
+              void confirm({ message: `删除卡片「${widget.title}」？`, danger: true }).then((ok) => {
+                if (ok) void run(() => apiW.deleteWidget(widget.id));
+              });
             }}
           >
             删除
@@ -718,14 +756,14 @@ function WidgetCard({ widget, onChanged }: { widget: WidgetLoose; onChanged: () 
                     />
                   ))}
                 </div>
-                <span className="num w-12 shrink-0 text-right text-[11px] text-ink3">
+                <span className="num w-12 shrink-0 text-right text-xs text-ink3">
                   {row.currentStreak > 0 ? `${row.currentStreak}${row.streakUnit === "day" ? "天" : "周"}` : "—"}
                 </span>
                 <button
                   type="button"
                   disabled={busy || row.doneToday}
                   onClick={() => void run(() => api.checkin(row.planId, true))}
-                  className={`shrink-0 rounded px-2 py-0.5 text-[11px] transition ${row.doneToday ? "bg-accent3 text-accent" : "bg-accent2 text-white hover:opacity-90 disabled:opacity-50"}`}
+                  className={`shrink-0 rounded px-2 py-0.5 text-xs transition ${row.doneToday ? "bg-accent3 text-accent" : "bg-accent2 text-white hover:opacity-90 disabled:opacity-50"}`}
                 >
                   {row.doneToday ? "已打" : "打卡"}
                 </button>
@@ -744,12 +782,14 @@ function WidgetCard({ widget, onChanged }: { widget: WidgetLoose; onChanged: () 
         <div className="mb-2 flex items-center justify-between gap-2">
           <div className="flex min-w-0 items-center gap-2">
             <span className="truncate text-sm font-medium text-ink">{widget.title}</span>
-            {payload.updatedTs && <span className="num text-[10px] text-ink3">更新 {hhmm(payload.updatedTs)}</span>}
+            {payload.updatedTs && <span className="num text-xs text-ink3">更新 {hhmm(payload.updatedTs)}</span>}
           </div>
           <button
             className="shrink-0 text-xs text-ink3 transition hover:text-warm"
             onClick={() => {
-              if (window.confirm(`删除卡片「${widget.title}」？`)) void run(() => apiW.deleteWidget(widget.id));
+              void confirm({ message: `删除卡片「${widget.title}」？`, danger: true }).then((ok) => {
+                if (ok) void run(() => apiW.deleteWidget(widget.id));
+              });
             }}
           >
             删除
@@ -777,7 +817,7 @@ function WidgetCard({ widget, onChanged }: { widget: WidgetLoose; onChanged: () 
                       <span className="font-medium text-ink">{it.title}</span>
                     )}
                     {it.tag && (
-                      <span className="shrink-0 rounded bg-surface px-1.5 py-0.5 text-[10px] text-ink3">{it.tag}</span>
+                      <span className="shrink-0 rounded bg-surface px-1.5 py-0.5 text-xs text-ink3">{it.tag}</span>
                     )}
                   </div>
                   {it.summary && <p className="mt-1 text-ink2">{it.summary}</p>}
@@ -799,7 +839,9 @@ function WidgetCard({ widget, onChanged }: { widget: WidgetLoose; onChanged: () 
         busy={busy}
         onUpdate={(items) => void run(() => apiW.updateWidget(widget.id, { payload: { items } }))}
         onDelete={() => {
-          if (window.confirm(`删除卡片「${widget.title}」？`)) void run(() => apiW.deleteWidget(widget.id));
+          void confirm({ message: `删除卡片「${widget.title}」？`, danger: true }).then((ok) => {
+            if (ok) void run(() => apiW.deleteWidget(widget.id));
+          });
         }}
       />
     );
@@ -873,7 +915,7 @@ function NoteEdit({ initial, busy, onSave }: { initial: string; busy: boolean; o
         onChange={(e) => setText(e.target.value)}
         rows={3}
         maxLength={2000}
-        className="w-full rounded-lg border border-line bg-surface2 px-3 py-2 text-sm text-ink outline-none focus:border-accent"
+        className="w-full rounded-lg border border-line bg-surface2 px-3 py-2 text-sm text-ink focus:border-accent"
       />
       <button
         disabled={busy || text.trim() === ""}
@@ -905,20 +947,20 @@ function ProgressEdit({
       <input
         value={value}
         onChange={(e) => setValue(e.target.value)}
-        className="num w-20 rounded-md border border-line bg-surface2 px-2 py-1 text-sm text-ink outline-none focus:border-accent"
+        className="num w-20 rounded-md border border-line bg-surface2 px-2 py-1 text-sm text-ink focus:border-accent"
       />
       <span className="text-sm text-ink3">/</span>
       <input
         value={target}
         onChange={(e) => setTarget(e.target.value)}
-        className="num w-20 rounded-md border border-line bg-surface2 px-2 py-1 text-sm text-ink outline-none focus:border-accent"
+        className="num w-20 rounded-md border border-line bg-surface2 px-2 py-1 text-sm text-ink focus:border-accent"
       />
       <input
         value={unit}
         onChange={(e) => setUnit(e.target.value)}
         placeholder="单位"
         maxLength={20}
-        className="w-16 rounded-md border border-line bg-surface2 px-2 py-1 text-sm text-ink outline-none focus:border-accent"
+        className="w-16 rounded-md border border-line bg-surface2 px-2 py-1 text-sm text-ink focus:border-accent"
       />
       <button
         disabled={busy || !valid}
@@ -961,7 +1003,7 @@ function ChecklistWidgetCard({
       <div className="flex items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-2">
           <span className="truncate text-sm font-medium text-ink">{widget.title}</span>
-          <span className="num text-[11px] text-ink3">
+          <span className="num text-xs text-ink3">
             {doneCount}/{payload.items.length}
           </span>
         </div>
@@ -1002,7 +1044,7 @@ function ChecklistWidgetCard({
             if (e.key === "Enter") addItem();
           }}
           placeholder="添加一项…"
-          className="min-w-0 flex-1 rounded-md border border-line bg-surface2 px-2 py-1 text-xs text-ink outline-none focus:border-accent"
+          className="min-w-0 flex-1 rounded-md border border-line bg-surface2 px-2 py-1 text-xs text-ink focus:border-accent"
         />
         <button
           type="button"
@@ -1019,6 +1061,7 @@ function ChecklistWidgetCard({
 
 /** 今天页：Top3 + 快速记录/新建计划 + 三统计卡 + 我的卡片 + 计划四段范围切换 */
 export function Today({ onOpenExperiments }: { onOpenExperiments?: () => void } = {}) {
+  const { toast } = useFeedback();
   const [view, setView] = useState<TodayView | null>(null);
   const [quickOpen, setQuickOpen] = useState(false);
   const [planOpen, setPlanOpen] = useState(false);
@@ -1306,9 +1349,21 @@ export function Today({ onOpenExperiments }: { onOpenExperiments?: () => void } 
 
   if (!view) {
     return (
-      <div className="mx-auto max-w-2xl px-4 py-6">
-        <p className="text-sm text-ink3">{error ?? "加载中…"}</p>
-      </div>
+      <Page>
+        <PageHeader eyebrow="今日必做 · 快速记录 · 生活流水" title="今天" />
+        {error !== null ? (
+          <EmptyState tone="error" title="今天页加载失败" hint={error} />
+        ) : (
+          <div aria-busy="true" aria-label="今天页加载中" className="space-y-5">
+            <Card>
+              <SkeletonLines lines={3} />
+            </Card>
+            <Card>
+              <Skeleton className="h-32 w-full" />
+            </Card>
+          </div>
+        )}
+      </Page>
     );
   }
 
@@ -1316,9 +1371,10 @@ export function Today({ onOpenExperiments }: { onOpenExperiments?: () => void } 
   // 避免渲染 星期undefined 与残缺日期头（weekdayOf("") 返回 -1，取不到星期名）
   if (view.date === "") {
     return (
-      <div className="mx-auto max-w-2xl px-4 py-6">
-        <p className="text-sm text-ink3">{error ?? "服务端日期缺失，请刷新页面重试"}</p>
-      </div>
+      <Page>
+        <PageHeader eyebrow="今日必做 · 快速记录 · 生活流水" title="今天" />
+        <EmptyState tone="error" title="服务端日期缺失，请刷新页面重试" hint={error ?? undefined} />
+      </Page>
     );
   }
 
@@ -1360,14 +1416,14 @@ export function Today({ onOpenExperiments }: { onOpenExperiments?: () => void } 
       plan.scope !== "day" &&
       plan.checkinTs !== undefined
     ) {
-      window.alert("今天这一卡已经算进进度了（按天计数）——明天再来，或在下面计划行里撤销今天的卡");
+      toast("今天这一卡已经算进进度了（按天计数）——明天再来，或在下面计划行里撤销今天的卡", "info");
       return;
     }
     setPendingTop(item.planId);
     try {
       await api.checkin(item.planId);
     } catch (e) {
-      window.alert(String((e as Error).message));
+      toast(String((e as Error).message), "error");
     }
     await refreshAll();
     setPendingTop(null);
@@ -1382,44 +1438,39 @@ export function Today({ onOpenExperiments }: { onOpenExperiments?: () => void } 
   ).map((t) => ({ ...t, count: view.plans.filter(TAB_PRED[t.key]).length }));
 
   return (
-    <div className="mx-auto max-w-2xl px-4 py-6">
-      {/* 头部 */}
-      <header className="mb-5 flex flex-wrap items-end justify-between gap-2">
-        <div>
-          <div className="text-xs text-ink3">
-            {view.date.slice(0, 4)} 年 {Number(view.date.slice(5, 7))} 月 {Number(view.date.slice(8))} 日 · 星期
-            {weekday}
-          </div>
-          <h1 className="text-2xl font-semibold tracking-tight text-ink">今天</h1>
-        </div>
-        <div className="flex items-center gap-2">
-          <button
-            className="rounded-lg border border-line bg-surface px-3 py-2 text-sm font-medium text-ink transition hover:border-accent hover:text-accent active:scale-[0.98]"
-            onClick={() => {
-              setPlanOpen(!planOpen);
-              setQuickOpen(false);
-            }}
-          >
-            ＋ 新建计划
-          </button>
-          <button
-            className="rounded-lg bg-accent2 px-3.5 py-2 text-sm font-semibold text-white transition hover:opacity-90 active:scale-[0.98]"
-            onClick={() => {
-              setQuickOpen(!quickOpen);
-              setPlanOpen(false);
-            }}
-          >
-            ＋ 快速记录
-          </button>
-        </div>
-      </header>
+    <Page>
+      <PageHeader
+        eyebrow={`${view.date.slice(0, 4)} 年 ${Number(view.date.slice(5, 7))} 月 ${Number(view.date.slice(8))} 日 · 星期${weekday}`}
+        title="今天"
+        actions={
+          <>
+            <Button
+              variant="secondary"
+              onClick={() => {
+                setPlanOpen(!planOpen);
+                setQuickOpen(false);
+              }}
+            >
+              ＋ 新建计划
+            </Button>
+            <Button
+              variant="primary"
+              onClick={() => {
+                setQuickOpen(!quickOpen);
+                setPlanOpen(false);
+              }}
+            >
+              ＋ 快速记录
+            </Button>
+          </>
+        }
+      />
 
       {/* 新建计划/习惯（不经模型直接落账，复用 POST /api/plans） */}
       {planOpen && (
-        <div className="mb-5 rounded-xl border border-line bg-surface p-4">
+        <Card className="mb-5">
           <div className="mb-2.5 text-sm text-ink2">新建计划 / 习惯 · 直接落账，支持 Markdown 执行步骤</div>
-          <input
-            className="w-full rounded-lg border border-line bg-surface px-3 py-2 text-[15px] text-ink outline-none transition placeholder:text-ink3 focus:border-accent focus:ring-2 focus:ring-accent3"
+          <Input
             placeholder="标题（如：每周力量训练 / 周五前交周报 / 每天背单词）"
             value={planTitle}
             onChange={(e) => setPlanTitle(e.target.value)}
@@ -1434,35 +1485,36 @@ export function Today({ onOpenExperiments }: { onOpenExperiments?: () => void } 
                 ["month", "本月一次"],
               ] as const
             ).map(([k, label]) => (
-              <button
+              <Chip
                 key={k}
-                type="button"
+                active={planKind === k}
                 onClick={() => {
                   setPlanKind(k);
                   if (k === "deadline") setPlanWeekdays([]);
                 }}
-                className={`rounded-full px-3 py-1 text-xs transition ${planKind === k ? "bg-accent2 font-medium text-white" : "border border-line text-ink2 hover:text-ink"}`}
               >
                 {label}
-              </button>
+              </Chip>
             ))}
           </div>
           {planKind === "habit" && (
             <div className="mt-2.5 flex flex-wrap items-center gap-2 text-sm text-ink2">
-              <select
-                className="rounded-lg border border-line bg-surface px-2.5 py-1.5 text-sm text-ink"
+              <Select
+                compact
+                className="w-auto px-2.5 py-1.5 text-sm"
                 value={habitScope}
                 onChange={(e) => setHabitScope(e.target.value as "day" | "week" | "month")}
               >
                 <option value="day">每天</option>
                 <option value="week">每周</option>
                 <option value="month">每月</option>
-              </select>
-              <input
+              </Select>
+              <Input
+                compact
                 type="number"
                 min={1}
                 max={habitScope === "week" ? 7 : habitScope === "month" ? 31 : 99}
-                className="num w-20 rounded-lg border border-line bg-surface px-2.5 py-1.5 text-sm text-ink outline-none focus:border-accent"
+                className="num w-20 px-2.5 py-1.5 text-sm"
                 value={habitTimes}
                 onChange={(e) => setHabitTimes(e.target.value)}
               />
@@ -1472,9 +1524,10 @@ export function Today({ onOpenExperiments }: { onOpenExperiments?: () => void } 
           {planKind === "deadline" && (
             <div className="mt-2.5 flex items-center gap-2 text-sm text-ink2">
               <span>截止日期</span>
-              <input
+              <Input
+                compact
                 type="date"
-                className="rounded-lg border border-line bg-surface px-2.5 py-1.5 text-sm text-ink outline-none focus:border-accent"
+                className="w-auto px-2.5 py-1.5 text-sm"
                 value={planDue}
                 onChange={(e) => setPlanDue(e.target.value)}
               />
@@ -1501,7 +1554,8 @@ export function Today({ onOpenExperiments }: { onOpenExperiments?: () => void } 
                     onClick={() =>
                       setPlanWeekdays((prev) => (prev.includes(day) ? prev.filter((x) => x !== day) : [...prev, day]))
                     }
-                    className={`h-6 w-6 rounded-full text-xs transition ${active ? "bg-accent text-white" : "border border-line text-ink3 hover:text-ink"}`}
+                    aria-pressed={active}
+                    className={`ui-tap h-7 w-7 rounded-full text-xs transition ${active ? "bg-accent text-white" : "border border-line text-ink3 hover:text-ink"}`}
                   >
                     {label}
                   </button>
@@ -1509,8 +1563,8 @@ export function Today({ onOpenExperiments }: { onOpenExperiments?: () => void } 
               })}
             </div>
           )}
-          <textarea
-            className="mt-2.5 w-full resize-y rounded-lg border border-line bg-surface px-3 py-2 text-[13px] leading-relaxed text-ink outline-none placeholder:text-ink3 focus:border-accent"
+          <Textarea
+            className="mt-2.5"
             rows={3}
             maxLength={8000}
             placeholder="执行内容（可选，支持 Markdown）：训练动作、步骤清单或要点"
@@ -1518,578 +1572,564 @@ export function Today({ onOpenExperiments }: { onOpenExperiments?: () => void } 
             onChange={(e) => setPlanDetails(e.target.value)}
           />
           <div className="mt-3 flex items-center gap-3">
-            <button
-              disabled={planBusy}
-              className="rounded-lg bg-accent2 px-4 py-2 text-sm font-semibold text-white transition hover:opacity-90 disabled:opacity-50"
-              onClick={() => void createPlan()}
-            >
+            <Button variant="primary" busy={planBusy} onClick={() => void createPlan()}>
               {planBusy ? "创建中…" : "创建计划"}
-            </button>
-            <button className="text-sm text-ink3 transition hover:text-ink" onClick={() => setPlanOpen(false)}>
+            </Button>
+            <Button variant="ghost" size="sm" onClick={() => setPlanOpen(false)}>
               收起
-            </button>
+            </Button>
             {planError && <span className="text-sm text-warm">{planError}</span>}
           </div>
-        </div>
+        </Card>
       )}
 
       {/* 快速记录（按钮展开；不经模型直接落账） */}
       {quickOpen && (
-        <div className="mb-5 rounded-xl border border-line bg-surface p-4">
+        <Card className="mb-5">
           <div className="mb-2 text-sm text-ink2">快速记录 · 不经模型，直接落账</div>
           <div className="grid grid-cols-2 gap-2">
-            <input
-              className="rounded-lg border border-line bg-surface px-3 py-2.5 text-[15px] text-ink outline-none transition placeholder:text-ink3 focus:border-accent focus:ring-2 focus:ring-accent3"
+            <Input
               placeholder="分类（必填，如：餐饮）"
               value={category}
               onChange={(e) => setCategory(e.target.value)}
             />
-            <input
-              className="rounded-lg border border-line bg-surface px-3 py-2.5 text-[15px] text-ink outline-none transition placeholder:text-ink3 focus:border-accent focus:ring-2 focus:ring-accent3"
-              placeholder="备注（如：午餐）"
-              value={note}
-              onChange={(e) => setNote(e.target.value)}
-            />
-            <input
-              className="rounded-lg border border-line bg-surface px-3 py-2.5 text-[15px] text-ink outline-none transition placeholder:text-ink3 focus:border-accent focus:ring-2 focus:ring-accent3"
-              placeholder="数值"
-              inputMode="decimal"
-              value={value}
-              onChange={(e) => setValue(e.target.value)}
-            />
-            <input
-              className="rounded-lg border border-line bg-surface px-3 py-2.5 text-[15px] text-ink outline-none transition placeholder:text-ink3 focus:border-accent focus:ring-2 focus:ring-accent3"
-              placeholder="单位（¥/分钟…）"
-              value={unit}
-              onChange={(e) => setUnit(e.target.value)}
-            />
+            <Input placeholder="备注（如：午餐）" value={note} onChange={(e) => setNote(e.target.value)} />
+            <Input placeholder="数值" inputMode="decimal" value={value} onChange={(e) => setValue(e.target.value)} />
+            <Input placeholder="单位（¥/分钟…）" value={unit} onChange={(e) => setUnit(e.target.value)} />
           </div>
           <div className="mt-3 flex items-center gap-3">
-            <button
-              disabled={quickBusy}
-              className="rounded-lg bg-accent2 px-4 py-2 text-sm font-semibold text-white transition hover:opacity-90 disabled:opacity-50"
-              onClick={() => void quickRecord()}
-            >
+            <Button variant="primary" busy={quickBusy} onClick={() => void quickRecord()}>
               {quickBusy ? "记录中…" : "记一笔"}
-            </button>
-            <button className="text-sm text-ink3 transition hover:text-ink" onClick={() => setQuickOpen(false)}>
+            </Button>
+            <Button variant="ghost" size="sm" onClick={() => setQuickOpen(false)}>
               收起
-            </button>
+            </Button>
             {error && <span className="text-sm text-warm">{error}</span>}
           </div>
-        </div>
+        </Card>
       )}
 
-      {/* 进行中的 7 天实验（有才显示，一键跳洞察-节律与我） */}
-      {activeExp && (
-        <button
-          type="button"
-          onClick={() => onOpenExperiments?.()}
-          className="mb-4 flex w-full items-center justify-between gap-2 rounded-xl border border-accent/30 bg-accent3/40 px-4 py-2 text-left text-xs transition hover:border-accent"
-        >
-          <span className="min-w-0 truncate text-ink">
-            <span className="mr-1.5 font-medium text-accent">
-              实验 {activeExp.elapsedDays}/{activeExp.totalDays}天
-            </span>
-            {activeExp.title}
-          </span>
-          <span className={`num shrink-0 font-medium ${activeExp.deltaAbs >= 0 ? "text-accent" : "text-warm"}`}>
-            {activeExp.current.value} {activeExp.current.unit ?? ""} ({activeExp.deltaAbs >= 0 ? "+" : ""}
-            {activeExp.deltaAbs}) →
-          </span>
-        </button>
-      )}
-
-      {/* 今日简报 / 下一提醒 */}
-      {cockpitError && (
-        <div className="mb-4 flex items-center justify-between rounded-xl border border-line bg-surface px-4 py-2.5 text-xs text-ink3">
-          <span>驾驶舱摘要加载失败{cockpitErrorMsg ? `：${cockpitErrorMsg}` : ""}</span>
-          <button type="button" className="text-accent hover:underline" onClick={() => void reloadCockpit()}>
-            重试
-          </button>
-        </div>
-      )}
-      {cockpit?.brief && (
-        <section className="mb-4 rounded-xl border border-line bg-surface px-4 py-3.5">
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex min-w-0 items-center gap-2">
-              <span className="rounded bg-accent3 px-1.5 py-0.5 text-[10px] font-medium text-accent">
-                {cockpit.brief.title}
+      <PageGrid>
+        <div className="min-w-0 space-y-5">
+          {/* 进行中的 7 天实验（有才显示，一键跳洞察-节律与我） */}
+          {activeExp && (
+            <button
+              type="button"
+              onClick={() => onOpenExperiments?.()}
+              className="mb-4 flex w-full items-center justify-between gap-2 rounded-xl border border-accent/30 bg-accent3/40 px-4 py-2 text-left text-xs transition hover:border-accent"
+            >
+              <span className="min-w-0 truncate text-ink">
+                <span className="mr-1.5 font-medium text-accent">
+                  实验 {activeExp.elapsedDays}/{activeExp.totalDays}天
+                </span>
+                {activeExp.title}
               </span>
-              <span className="num text-[11px] text-ink3">{hhmm(cockpit.brief.ts)}</span>
-              {!cockpit.brief.read && <span className="h-1.5 w-1.5 rounded-full bg-warm" title="未读" />}
-            </div>
-            <div className="flex shrink-0 items-center gap-2 text-xs text-ink3">
-              {cockpit.brief.text.length > 220 && (
-                <button type="button" className="transition hover:text-ink" onClick={() => setBriefExpanded((v) => !v)}>
-                  {briefExpanded ? "收起" : "展开"}
-                </button>
-              )}
-              {!cockpit.brief.read && (
-                <button
-                  type="button"
-                  className="text-accent transition hover:underline"
-                  onClick={async () => {
-                    try {
-                      await api3.markRead(cockpit.brief!.seq);
-                      await reloadCockpit();
-                    } catch (e) {
-                      window.alert(String((e as Error).message));
-                    }
-                  }}
-                >
-                  已读
-                </button>
-              )}
-            </div>
-          </div>
-          <div
-            className={`mt-2 min-w-0 break-words text-[13px] leading-relaxed text-ink2 ${
-              !briefExpanded && cockpit.brief.text.length > 220 ? "max-h-28 overflow-hidden" : ""
-            }`}
-          >
-            <Markdown text={cockpit.brief.text} />
-          </div>
-        </section>
-      )}
-      {!cockpit?.brief && cockpit?.nextTask && (
-        <div className="mb-4 flex items-center justify-between rounded-xl border border-line bg-surface px-4 py-2.5 text-xs text-ink2">
-          <span className="truncate">下一条提醒：{cockpit.nextTask.title}</span>
-          <span className="num shrink-0 text-ink3">
-            {new Date(cockpit.nextTask.dueTs).toLocaleString("zh-CN", {
-              month: "numeric",
-              day: "numeric",
-              hour: "2-digit",
-              minute: "2-digit",
-            })}
-          </span>
-        </div>
-      )}
-
-      {/* 30 秒待整理箱（有事项才出现） */}
-      {(() => {
-        const pendingMems = cockpit?.inbox.pendingMemories ?? [];
-        const missed = (cockpit?.inbox.yesterdayMissed ?? []).filter(
-          (m) => !dismissedMissed.includes(`${m.planId}:${m.date}`),
-        );
-        const topics = cockpit?.inbox.candidateTopics ?? [];
-        const total = pendingMems.length + missed.length + topics.length;
-        if (total === 0) return null;
-        const dismissMissed = (key: string) => {
-          const next = [...dismissedMissed, key];
-          setDismissedMissed(next);
-          try {
-            sessionStorage.setItem("op-dismiss-missed", JSON.stringify(next));
-          } catch {
-            /* ignore */
-          }
-        };
-        const runInbox = async (id: string, fn: () => Promise<unknown>) => {
-          if (inboxBusy) return;
-          setInboxBusy(id);
-          try {
-            await fn();
-            await refreshAll();
-          } catch (e) {
-            window.alert(String((e as Error).message));
-          } finally {
-            setInboxBusy(null);
-          }
-        };
-        return (
-          <section className="mb-5 rounded-xl border border-warm/30 bg-warm2/25 p-4">
-            <div className="mb-2.5 flex items-center justify-between">
-              <h2 className="text-sm font-semibold text-ink">30 秒整理箱</h2>
-              <span className="num rounded-full bg-warm2 px-2 py-0.5 text-[10px] font-medium text-warm">
-                {total} 项
+              <span className={`num shrink-0 font-medium ${activeExp.deltaAbs >= 0 ? "text-accent" : "text-warm"}`}>
+                {activeExp.current.value} {activeExp.current.unit ?? ""} ({activeExp.deltaAbs >= 0 ? "+" : ""}
+                {activeExp.deltaAbs}) →
               </span>
-            </div>
-            <div className="space-y-2 text-xs">
-              {missed.map((m) => {
-                const key = `${m.planId}:${m.date}`;
-                return (
-                  <div
-                    key={key}
-                    className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-surface px-3 py-2"
-                  >
-                    <span className="min-w-0 flex-1 truncate text-ink">
-                      <span className="mr-1.5 rounded bg-warm2 px-1.5 py-0.5 text-[10px] text-warm">昨日漏卡</span>
-                      {m.title}
-                    </span>
-                    <div className="flex shrink-0 items-center gap-2">
-                      <button
-                        type="button"
-                        disabled={inboxBusy !== null}
-                        onClick={() => void runInbox(key, () => api.checkin(m.planId, true, m.date))}
-                        className="rounded bg-accent2 px-2 py-0.5 text-white transition hover:opacity-90 disabled:opacity-50"
+            </button>
+          )}
+
+          {/* 30 秒待整理箱（有事项才出现） */}
+          {(() => {
+            const pendingMems = cockpit?.inbox.pendingMemories ?? [];
+            const missed = (cockpit?.inbox.yesterdayMissed ?? []).filter(
+              (m) => !dismissedMissed.includes(`${m.planId}:${m.date}`),
+            );
+            const topics = cockpit?.inbox.candidateTopics ?? [];
+            const total = pendingMems.length + missed.length + topics.length;
+            if (total === 0) return null;
+            const dismissMissed = (key: string) => {
+              const next = [...dismissedMissed, key];
+              setDismissedMissed(next);
+              try {
+                sessionStorage.setItem("op-dismiss-missed", JSON.stringify(next));
+              } catch {
+                /* ignore */
+              }
+            };
+            const runInbox = async (id: string, fn: () => Promise<unknown>) => {
+              if (inboxBusy) return;
+              setInboxBusy(id);
+              try {
+                await fn();
+                await refreshAll();
+              } catch (e) {
+                toast(String((e as Error).message), "error");
+              } finally {
+                setInboxBusy(null);
+              }
+            };
+            return (
+              <section className="mb-5 rounded-xl border border-warm/30 bg-warm2/25 p-4">
+                <div className="mb-2.5 flex items-center justify-between">
+                  <h2 className="text-sm font-semibold text-ink">30 秒整理箱</h2>
+                  <span className="num rounded-full bg-warm2 px-2 py-0.5 text-xs font-medium text-warm">
+                    {total} 项
+                  </span>
+                </div>
+                <div className="space-y-2 text-xs">
+                  {missed.map((m) => {
+                    const key = `${m.planId}:${m.date}`;
+                    return (
+                      <div
+                        key={key}
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-surface px-3 py-2"
                       >
-                        补卡
-                      </button>
-                      <button type="button" onClick={() => dismissMissed(key)} className="text-ink3 hover:text-ink">
-                        忽略
-                      </button>
+                        <span className="min-w-0 flex-1 truncate text-ink">
+                          <span className="mr-1.5 rounded bg-warm2 px-1.5 py-0.5 text-xs text-warm">昨日漏卡</span>
+                          {m.title}
+                        </span>
+                        <div className="flex shrink-0 items-center gap-2">
+                          <button
+                            type="button"
+                            disabled={inboxBusy !== null}
+                            onClick={() => void runInbox(key, () => api.checkin(m.planId, true, m.date))}
+                            className="rounded bg-accent2 px-2 py-0.5 text-white transition hover:opacity-90 disabled:opacity-50"
+                          >
+                            补卡
+                          </button>
+                          <button type="button" onClick={() => dismissMissed(key)} className="text-ink3 hover:text-ink">
+                            忽略
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                  {pendingMems.map((m) => (
+                    <div
+                      key={m.id}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-surface px-3 py-2"
+                    >
+                      <span className="min-w-0 flex-1 truncate text-ink" title={m.content}>
+                        <span className="mr-1.5 rounded bg-accent3 px-1.5 py-0.5 text-xs text-accent">待确认记忆</span>
+                        {m.content}
+                      </span>
+                      <div className="flex shrink-0 items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={inboxBusy !== null}
+                          onClick={() => void runInbox(`mc-${m.id}`, () => api2.confirmMemoryItem(m.id))}
+                          className="rounded bg-accent2 px-2 py-0.5 text-white transition hover:opacity-90 disabled:opacity-50"
+                        >
+                          记住
+                        </button>
+                        <button
+                          type="button"
+                          disabled={inboxBusy !== null}
+                          onClick={() => void runInbox(`mr-${m.id}`, () => api2.rejectMemoryItem(m.id))}
+                          className="text-ink3 hover:text-warm"
+                        >
+                          丢弃
+                        </button>
+                      </div>
                     </div>
-                  </div>
-                );
-              })}
-              {pendingMems.map((m) => (
-                <div
-                  key={m.id}
-                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-surface px-3 py-2"
-                >
-                  <span className="min-w-0 flex-1 truncate text-ink" title={m.content}>
-                    <span className="mr-1.5 rounded bg-accent3 px-1.5 py-0.5 text-[10px] text-accent">待确认记忆</span>
-                    {m.content}
-                  </span>
-                  <div className="flex shrink-0 items-center gap-2">
-                    <button
-                      type="button"
-                      disabled={inboxBusy !== null}
-                      onClick={() => void runInbox(`mc-${m.id}`, () => api2.confirmMemoryItem(m.id))}
-                      className="rounded bg-accent2 px-2 py-0.5 text-white transition hover:opacity-90 disabled:opacity-50"
+                  ))}
+                  {topics.map((t) => (
+                    <div
+                      key={t.key}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-surface px-3 py-2"
                     >
-                      记住
-                    </button>
-                    <button
-                      type="button"
-                      disabled={inboxBusy !== null}
-                      onClick={() => void runInbox(`mr-${m.id}`, () => api2.rejectMemoryItem(m.id))}
-                      className="text-ink3 hover:text-warm"
-                    >
-                      丢弃
-                    </button>
-                  </div>
+                      <span className="min-w-0 flex-1 truncate text-ink">
+                        <span className="mr-1.5 rounded bg-surface2 px-1.5 py-0.5 text-xs text-ink2">
+                          候选兴趣 · {t.hits}次
+                        </span>
+                        {t.topic}
+                      </span>
+                      <div className="flex shrink-0 items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={inboxBusy !== null}
+                          onClick={() => void runInbox(`tp-${t.key}`, () => api2.promoteMemoryTopic(t.key))}
+                          className="rounded bg-accent2 px-2 py-0.5 text-white transition hover:opacity-90 disabled:opacity-50"
+                        >
+                          加为兴趣
+                        </button>
+                        <button
+                          type="button"
+                          disabled={inboxBusy !== null}
+                          onClick={() => void runInbox(`tf-${t.key}`, () => api2.forgetMemoryTopic(t.key))}
+                          className="text-ink3 hover:text-warm"
+                        >
+                          忽略
+                        </button>
+                      </div>
+                    </div>
+                  ))}
                 </div>
-              ))}
-              {topics.map((t) => (
-                <div
-                  key={t.key}
-                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-surface px-3 py-2"
-                >
-                  <span className="min-w-0 flex-1 truncate text-ink">
-                    <span className="mr-1.5 rounded bg-surface2 px-1.5 py-0.5 text-[10px] text-ink2">
-                      候选兴趣 · {t.hits}次
-                    </span>
-                    {t.topic}
-                  </span>
-                  <div className="flex shrink-0 items-center gap-2">
-                    <button
-                      type="button"
-                      disabled={inboxBusy !== null}
-                      onClick={() => void runInbox(`tp-${t.key}`, () => api2.promoteMemoryTopic(t.key))}
-                      className="rounded bg-accent2 px-2 py-0.5 text-white transition hover:opacity-90 disabled:opacity-50"
-                    >
-                      加为兴趣
-                    </button>
-                    <button
-                      type="button"
-                      disabled={inboxBusy !== null}
-                      onClick={() => void runInbox(`tf-${t.key}`, () => api2.forgetMemoryTopic(t.key))}
-                      className="text-ink3 hover:text-warm"
-                    >
-                      忽略
-                    </button>
-                  </div>
+              </section>
+            );
+          })()}
+
+          {/* 今日必做：先看要做什么，再看记了什么 */}
+          <Top3Card items={view.top3 ?? []} pendingPlanId={pendingTop} onCheckin={top3Checkin} />
+
+          {/* 我的卡片（2026-10-12 工作台化一期；2026-12-26 P2 6 类活卡片 + Web 端直接创建） */}
+          <section className="mb-5">
+            <div className="mb-2 flex items-center justify-between gap-2">
+              <h2 className="text-sm font-semibold text-ink">我的卡片</h2>
+              <button
+                type="button"
+                onClick={() => setAddWidgetOpen((v) => !v)}
+                className="text-xs text-accent transition hover:underline"
+              >
+                {addWidgetOpen ? "收起" : "＋ 添加卡片"}
+              </button>
+            </div>
+            {addWidgetOpen && (
+              <div className="mb-3 rounded-xl border border-line bg-surface p-3.5 text-xs">
+                <div className="flex flex-wrap gap-1.5">
+                  {(
+                    [
+                      ["note", "便签"],
+                      ["progress", "进度"],
+                      ["metric", "账本指标"],
+                      ["habit_grid", "习惯点阵"],
+                      ["checklist", "清单"],
+                      ["feed", "简报动态"],
+                    ] as const
+                  ).map(([k, label]) => (
+                    <Chip key={k} active={wKind === k} onClick={() => setWKind(k)}>
+                      {label}
+                    </Chip>
+                  ))}
                 </div>
+                <div className="mt-2.5 grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  <Input compact placeholder="卡片标题" value={wTitle} onChange={(e) => setWTitle(e.target.value)} />
+                  {wKind === "metric" && (
+                    <>
+                      <Input
+                        compact
+                        value={wCategory}
+                        onChange={(e) => setWCategory(e.target.value)}
+                        placeholder="账本分类（如：餐饮）"
+                      />
+                      <Select
+                        compact
+                        value={wPeriod}
+                        onChange={(e) => setWPeriod(e.target.value as "today" | "week" | "month" | "year")}
+                      >
+                        <option value="today">今日</option>
+                        <option value="week">本周</option>
+                        <option value="month">本月</option>
+                        <option value="year">今年</option>
+                      </Select>
+                    </>
+                  )}
+                  {(wKind === "progress" || wKind === "metric") && (
+                    <div className="flex gap-2">
+                      <Input
+                        compact
+                        value={wTarget}
+                        onChange={(e) => setWTarget(e.target.value)}
+                        placeholder={wKind === "metric" ? "目标/预算（可选）" : "目标值"}
+                        inputMode="decimal"
+                        className="num min-w-0 flex-1"
+                      />
+                      <Input
+                        compact
+                        value={wUnit}
+                        onChange={(e) => setWUnit(e.target.value)}
+                        placeholder="单位"
+                        className="w-20"
+                      />
+                    </div>
+                  )}
+                  {(wKind === "note" || wKind === "checklist") && (
+                    <Input
+                      compact
+                      value={wText}
+                      onChange={(e) => setWText(e.target.value)}
+                      placeholder={wKind === "note" ? "正文内容" : "第一项待办（可选）"}
+                      className="sm:col-span-2"
+                    />
+                  )}
+                </div>
+                <div className="mt-2.5 flex items-center gap-3">
+                  <Button size="sm" variant="primary" busy={wBusy} onClick={() => void createWidget()}>
+                    {wBusy ? "创建中…" : "创建卡片"}
+                  </Button>
+                  {wErr && <span className="text-warm">{wErr}</span>}
+                </div>
+              </div>
+            )}
+            {widgetsError ? (
+              <EmptyState tone="error" title="卡片加载失败，稍后重试" hint={widgetsErrorMsg ?? undefined} />
+            ) : widgets.length > 0 ? (
+              <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                {widgets.map((w) => (
+                  <WidgetCard
+                    key={w.id}
+                    widget={w}
+                    onChanged={() => {
+                      reloadWidgets();
+                      void reload();
+                      void reloadCockpit();
+                    }}
+                  />
+                ))}
+              </div>
+            ) : (
+              <EmptyState title="还没有自定义卡片" hint="点右上角「＋ 添加卡片」，或在对话里让助手帮你创建活卡片。" />
+            )}
+          </section>
+
+          {/* 计划四段范围切换（2026-09-29 B4）：今天=今日应做（未来项移出）｜本周=+截止≤周日｜全部=+远期｜已完成=近 30 天存档 */}
+          <section className="mb-6">
+            <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-sm font-semibold text-ink">计划</h2>
+              <Segmented<typeof planTab>
+                size="sm"
+                className="w-auto shrink-0"
+                value={planTab}
+                onChange={setPlanTab}
+                ariaLabel="计划范围"
+                options={PLAN_TABS.map((t) => ({
+                  value: t.key,
+                  label: t.count > 0 ? `${t.label} ${t.count}` : t.label,
+                }))}
+              />
+            </div>
+            <div className="space-y-1.5">
+              {tabPlans.length === 0 && planTab === "today" && (
+                <EmptyState
+                  title="今天还没有计划"
+                  hint="直接建一条，或在微信 / 对话里随口说一句，助手会帮你落成计划。"
+                  action={
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      onClick={() => {
+                        setPlanOpen(true);
+                        setQuickOpen(false);
+                      }}
+                    >
+                      ＋ 新建计划
+                    </Button>
+                  }
+                />
+              )}
+              {tabPlans.length === 0 && planTab !== "today" && (
+                <EmptyState
+                  title={planTab === "done" ? "最近 30 天还没有完成的计划" : "这个范围没有计划"}
+                  hint={
+                    planTab === "done"
+                      ? "完成一次打卡后，已完成计划会在这里保留 30 天。"
+                      : "换个范围看看，或新建一条计划。"
+                  }
+                />
+              )}
+              {tabPlans.map((plan) => (
+                <PlanRow
+                  key={plan.planId}
+                  plan={plan}
+                  viewDate={view.date}
+                  strip={cockpit?.habitStrips.find((s) => s.planId === plan.planId)}
+                  onChanged={refreshAll}
+                />
               ))}
             </div>
           </section>
-        );
-      })()}
 
-      {/* 今日必做：先看要做什么，再看记了什么 */}
-      <Top3Card items={view.top3 ?? []} pendingPlanId={pendingTop} onCheckin={top3Checkin} />
-
-      {/* 三统计卡（窄屏两列，第三张跨满行） */}
-      <div className="mb-5 grid grid-cols-2 gap-3 md:grid-cols-3">
-        <div className="rounded-xl border border-line bg-surface px-4 py-3">
-          <div className="text-xs text-ink2">今日笔数</div>
-          <div className="num mt-1 text-xl font-semibold text-ink">{view.flows.length}</div>
-        </div>
-        <div className="rounded-xl border border-line bg-surface px-4 py-3">
-          <div className="text-xs text-ink2">计划完成</div>
-          <div className="num mt-1 text-xl font-semibold text-ink">
-            {doneCount}
-            <span className="text-sm font-normal text-ink3">/{todayPlans.length}</span>
-          </div>
-        </div>
-        <div className="col-span-2 rounded-xl border border-line bg-surface px-4 py-3 md:col-span-1">
-          <div className="text-xs text-ink2">连续活跃</div>
-          <div className="num mt-1 text-xl font-semibold text-warm">{view.streakDays} 天</div>
-          {(view.checkinStreakDays ?? 0) > 0 && (
-            <div className="num mt-0.5 text-[11px] text-ink3">其中打卡连胜 {view.checkinStreakDays} 天</div>
-          )}
-        </div>
-      </div>
-
-      {/* 我的卡片（2026-10-12 工作台化一期；2026-12-26 P2 6 类活卡片 + Web 端直接创建） */}
-      <section className="mb-5">
-        <div className="mb-2 flex items-center justify-between gap-2">
-          <h2 className="text-sm font-semibold text-ink">我的卡片</h2>
-          <button
-            type="button"
-            onClick={() => setAddWidgetOpen((v) => !v)}
-            className="text-xs text-accent transition hover:underline"
-          >
-            {addWidgetOpen ? "收起" : "＋ 添加卡片"}
-          </button>
-        </div>
-        {addWidgetOpen && (
-          <div className="mb-3 rounded-xl border border-line bg-surface p-3.5 text-xs">
-            <div className="flex flex-wrap gap-1.5">
-              {(
-                [
-                  ["note", "便签"],
-                  ["progress", "进度"],
-                  ["metric", "账本指标"],
-                  ["habit_grid", "习惯点阵"],
-                  ["checklist", "清单"],
-                  ["feed", "简报动态"],
-                ] as const
-              ).map(([k, label]) => (
-                <button
-                  key={k}
-                  type="button"
-                  onClick={() => setWKind(k)}
-                  className={`rounded-full px-2.5 py-1 transition ${wKind === k ? "bg-accent2 font-medium text-white" : "border border-line text-ink2"}`}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-            <div className="mt-2.5 grid grid-cols-1 gap-2 sm:grid-cols-2">
-              <input
-                value={wTitle}
-                onChange={(e) => setWTitle(e.target.value)}
-                placeholder="卡片标题"
-                className="rounded-lg border border-line bg-surface2 px-2.5 py-1.5 text-sm text-ink outline-none focus:border-accent"
+          {/* 今日记录 */}
+          <section>
+            <h2 className="mb-2 text-sm font-semibold text-ink">今日记录</h2>
+            {view.flows.length === 0 && (
+              <EmptyState
+                title="今天还没有记录"
+                hint="记第一笔，哪怕只是一句心情；也可以直接跟助手说一句，让它帮你落账。"
+                action={
+                  <Button size="sm" variant="primary" onClick={() => setQuickOpen(true)}>
+                    ＋ 快速记录
+                  </Button>
+                }
               />
-              {wKind === "metric" && (
-                <>
-                  <input
-                    value={wCategory}
-                    onChange={(e) => setWCategory(e.target.value)}
-                    placeholder="账本分类（如：餐饮）"
-                    className="rounded-lg border border-line bg-surface2 px-2.5 py-1.5 text-sm text-ink outline-none focus:border-accent"
-                  />
-                  <select
-                    value={wPeriod}
-                    onChange={(e) => setWPeriod(e.target.value as "today" | "week" | "month" | "year")}
-                    className="rounded-lg border border-line bg-surface2 px-2.5 py-1.5 text-sm text-ink"
-                  >
-                    <option value="today">今日</option>
-                    <option value="week">本周</option>
-                    <option value="month">本月</option>
-                    <option value="year">今年</option>
-                  </select>
-                </>
-              )}
-              {(wKind === "progress" || wKind === "metric") && (
-                <div className="flex gap-2">
-                  <input
-                    value={wTarget}
-                    onChange={(e) => setWTarget(e.target.value)}
-                    placeholder={wKind === "metric" ? "目标/预算（可选）" : "目标值"}
-                    inputMode="decimal"
-                    className="num min-w-0 flex-1 rounded-lg border border-line bg-surface2 px-2.5 py-1.5 text-sm text-ink outline-none focus:border-accent"
-                  />
-                  <input
-                    value={wUnit}
-                    onChange={(e) => setWUnit(e.target.value)}
-                    placeholder="单位"
-                    className="w-20 rounded-lg border border-line bg-surface2 px-2.5 py-1.5 text-sm text-ink outline-none focus:border-accent"
-                  />
-                </div>
-              )}
-              {(wKind === "note" || wKind === "checklist") && (
-                <input
-                  value={wText}
-                  onChange={(e) => setWText(e.target.value)}
-                  placeholder={wKind === "note" ? "正文内容" : "第一项待办（可选）"}
-                  className="rounded-lg border border-line bg-surface2 px-2.5 py-1.5 text-sm text-ink outline-none focus:border-accent sm:col-span-2"
-                />
-              )}
-            </div>
-            <div className="mt-2.5 flex items-center gap-3">
-              <button
-                type="button"
-                disabled={wBusy}
-                onClick={() => void createWidget()}
-                className="rounded-lg bg-accent2 px-3 py-1.5 font-medium text-white disabled:opacity-50"
-              >
-                {wBusy ? "创建中…" : "创建卡片"}
-              </button>
-              {wErr && <span className="text-warm">{wErr}</span>}
-            </div>
-          </div>
-        )}
-        {widgetsError ? (
-          <div className="rounded-xl border border-line bg-surface px-4 py-3 text-sm text-ink3">
-            卡片加载失败，稍后重试{widgetsErrorMsg ? `：${widgetsErrorMsg}` : ""}
-          </div>
-        ) : widgets.length > 0 ? (
-          <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-            {widgets.map((w) => (
-              <WidgetCard
-                key={w.id}
-                widget={w}
-                onChanged={() => {
-                  reloadWidgets();
-                  void reload();
-                  void reloadCockpit();
-                }}
-              />
-            ))}
-          </div>
-        ) : (
-          <div className="rounded-xl border border-dashed border-line bg-surface px-4 py-3 text-sm text-ink3">
-            还没有自定义卡片——点右上角「＋ 添加卡片」，或在对话里让助手帮你创建活卡片
-          </div>
-        )}
-      </section>
-
-      {/* 计划四段范围切换（2026-09-29 B4）：今天=今日应做（未来项移出）｜本周=+截止≤周日｜全部=+远期｜已完成=近 30 天存档 */}
-      <section className="mb-6">
-        <div className="mb-2 flex items-center justify-between">
-          <h2 className="text-sm font-semibold text-ink">计划</h2>
-          <div className="flex gap-1">
-            {PLAN_TABS.map((t) => (
-              <button
-                key={t.key}
-                className={`rounded-full px-2.5 py-1 text-xs transition ${planTab === t.key ? "bg-accent2 font-medium text-white" : "text-ink3 transition hover:text-ink"}`}
-                onClick={() => setPlanTab(t.key)}
-              >
-                {t.label}
-                {t.count > 0 && <span className="num ml-0.5 opacity-70">{t.count}</span>}
-              </button>
-            ))}
-          </div>
-        </div>
-        <div className="space-y-1.5">
-          {tabPlans.length === 0 && planTab === "today" && (
-            <button
-              type="button"
-              onClick={() => {
-                setPlanOpen(true);
-                setQuickOpen(false);
-              }}
-              className="w-full rounded-xl border border-dashed border-line bg-surface px-4 py-3.5 text-left text-sm text-accent transition hover:border-accent hover:text-accent2"
-            >
-              ＋ 今天还没有计划——点这里直接建一条，或在微信/对话里随口说一句
-            </button>
-          )}
-          {tabPlans.length === 0 && planTab !== "today" && (
-            <div className="rounded-xl border border-dashed border-line bg-surface px-4 py-3.5 text-sm text-ink3">
-              {planTab === "done" ? "最近 30 天还没有完成的计划" : "这个范围没有计划"}
-            </div>
-          )}
-          {tabPlans.map((plan) => (
-            <PlanRow
-              key={plan.planId}
-              plan={plan}
-              viewDate={view.date}
-              strip={cockpit?.habitStrips.find((s) => s.planId === plan.planId)}
-              onChanged={refreshAll}
-            />
-          ))}
-        </div>
-      </section>
-
-      {/* 今日记录 */}
-      <section>
-        <h2 className="mb-2 text-sm font-semibold text-ink">今日记录</h2>
-        <div className="divide-y divide-line rounded-xl border border-line bg-surface">
-          {view.flows.length === 0 && (
-            <button
-              className="w-full px-4 py-3.5 text-left text-sm text-accent transition hover:text-accent2"
-              onClick={() => setQuickOpen(true)}
-            >
-              今天还没有记录——记第一笔，哪怕只是一句心情
-            </button>
-          )}
-          {view.flows.map((flow) => (
-            <div key={flow.seq} className="group flex items-center gap-3 px-4 py-3">
-              <span
-                className="h-2.5 w-2.5 shrink-0 rounded-full"
-                style={{ background: catColor(flow.category) }}
-                title={flow.category}
-              />
-              <div className="min-w-0 flex-1">
-                <div className="whitespace-pre-wrap break-words text-[15px] text-ink">{flow.note ?? flow.category}</div>
-                <div className="text-xs text-ink3">
-                  {flow.category} · {hhmm(flow.time)}
-                </div>
-              </div>
-              {flow.value !== undefined && (
-                <span className="num text-[15px] font-medium text-ink">
-                  {flow.value}
-                  {flow.unit ?? ""}
-                </span>
-              )}
-              <button
-                disabled={voidingSeq === flow.seq}
-                className="shrink-0 text-xs text-ink3 opacity-0 transition group-hover:opacity-100 hover:text-warm disabled:opacity-50"
-                title="作废这一笔（留痕可审计）"
-                onClick={async () => {
-                  if (voidingSeq !== null) return;
-                  setVoidingSeq(flow.seq);
-                  try {
-                    await api.voidRecord(flow.seq);
-                    await refreshAll();
-                  } catch (e) {
-                    window.alert(String((e as Error).message));
-                  } finally {
-                    setVoidingSeq(null);
-                  }
-                }}
-              >
-                作废
-              </button>
-            </div>
-          ))}
-        </div>
-        {view.totalByCategory.length > 0 && (
-          <div className="mt-3 flex flex-wrap gap-2 text-xs text-ink3">
-            {view.totalByCategory.map((c) => (
-              <span key={c.category} className="rounded-md bg-surface2 px-2 py-1">
-                {c.category} 合计 <b className="num">{c.total}</b> · {c.count} 笔
-              </span>
-            ))}
-          </div>
-        )}
-      </section>
-
-      {/* 往日回声（7 / 30 / 90 / 365 天前有痕迹才出现） */}
-      {cockpit && cockpit.onThisDay.length > 0 && (
-        <section className="mt-6">
-          <h2 className="mb-2 text-sm font-semibold text-ink">往日回声</h2>
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            {cockpit.onThisDay.map((echo) => (
-              <div key={echo.daysAgo} className="rounded-xl border border-line bg-surface px-4 py-3 text-xs">
-                <div className="flex items-center justify-between text-ink3">
-                  <span className="font-medium text-ink2">{echo.label}</span>
-                  <span className="num">{echo.date}</span>
-                </div>
-                {echo.checkins.length > 0 && <div className="mt-2 text-ink2">完成：{echo.checkins.join("、")}</div>}
-                {echo.flows.length > 0 && (
-                  <div className="mt-1.5 space-y-1 text-ink2">
-                    {echo.flows.map((f, idx) => (
-                      <div key={idx} className="truncate">
-                        {f.category}
-                        {f.note ? ` · ${f.note}` : ""}
-                        {f.value !== undefined ? ` ${f.value}${f.unit ?? ""}` : ""}
+            )}
+            {view.flows.length > 0 && (
+              <div className="divide-y divide-line rounded-xl border border-line bg-surface">
+                {view.flows.map((flow) => (
+                  <div key={flow.seq} className="group flex items-center gap-3 px-4 py-3">
+                    <span
+                      className="h-2.5 w-2.5 shrink-0 rounded-full"
+                      style={{ background: catColor(flow.category) }}
+                      title={flow.category}
+                    />
+                    <div className="min-w-0 flex-1">
+                      <div className="whitespace-pre-wrap break-words text-base text-ink">
+                        {flow.note ?? flow.category}
                       </div>
-                    ))}
+                      <div className="text-xs text-ink3">
+                        {flow.category} · {hhmm(flow.time)}
+                      </div>
+                    </div>
+                    {flow.value !== undefined && (
+                      <span className="num text-base font-medium text-ink">
+                        {flow.value}
+                        {flow.unit ?? ""}
+                      </span>
+                    )}
+                    <button
+                      disabled={voidingSeq === flow.seq}
+                      className="shrink-0 text-xs text-ink3 opacity-0 transition group-hover:opacity-100 hover:text-warm disabled:opacity-50"
+                      title="作废这一笔（留痕可审计）"
+                      onClick={async () => {
+                        if (voidingSeq !== null) return;
+                        setVoidingSeq(flow.seq);
+                        try {
+                          await api.voidRecord(flow.seq);
+                          await refreshAll();
+                        } catch (e) {
+                          toast(String((e as Error).message), "error");
+                        } finally {
+                          setVoidingSeq(null);
+                        }
+                      }}
+                    >
+                      作废
+                    </button>
                   </div>
-                )}
-                {echo.memoryNote && (
-                  <div className="mt-2 rounded-md bg-surface2/70 px-2.5 py-1.5 text-ink3">“{echo.memoryNote}”</div>
-                )}
+                ))}
               </div>
-            ))}
+            )}
+            {view.totalByCategory.length > 0 && (
+              <div className="mt-3 flex flex-wrap gap-2 text-xs text-ink3">
+                {view.totalByCategory.map((c) => (
+                  <span key={c.category} className="rounded-md bg-surface2 px-2 py-1">
+                    {c.category} 合计 <b className="num">{c.total}</b> · {c.count} 笔
+                  </span>
+                ))}
+              </div>
+            )}
+          </section>
+        </div>
+
+        <aside className="min-w-0 space-y-5">
+          {/* 今日简报 / 下一提醒 */}
+          {cockpitError && (
+            <div className="mb-4 flex items-center justify-between rounded-xl border border-line bg-surface px-4 py-2.5 text-xs text-ink3">
+              <span>驾驶舱摘要加载失败{cockpitErrorMsg ? `：${cockpitErrorMsg}` : ""}</span>
+              <button type="button" className="text-accent hover:underline" onClick={() => void reloadCockpit()}>
+                重试
+              </button>
+            </div>
+          )}
+          {cockpit?.brief && (
+            <section className="mb-4 rounded-xl border border-line bg-surface px-4 py-3.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex min-w-0 items-center gap-2">
+                  <span className="rounded bg-accent3 px-1.5 py-0.5 text-xs font-medium text-accent">
+                    {cockpit.brief.title}
+                  </span>
+                  <span className="num text-xs text-ink3">{hhmm(cockpit.brief.ts)}</span>
+                  {!cockpit.brief.read && <span className="h-1.5 w-1.5 rounded-full bg-warm" title="未读" />}
+                </div>
+                <div className="flex shrink-0 items-center gap-2 text-xs text-ink3">
+                  {cockpit.brief.text.length > 220 && (
+                    <button
+                      type="button"
+                      className="transition hover:text-ink"
+                      onClick={() => setBriefExpanded((v) => !v)}
+                    >
+                      {briefExpanded ? "收起" : "展开"}
+                    </button>
+                  )}
+                  {!cockpit.brief.read && (
+                    <button
+                      type="button"
+                      className="text-accent transition hover:underline"
+                      onClick={async () => {
+                        try {
+                          await api3.markRead(cockpit.brief!.seq);
+                          await reloadCockpit();
+                        } catch (e) {
+                          toast(String((e as Error).message), "error");
+                        }
+                      }}
+                    >
+                      已读
+                    </button>
+                  )}
+                </div>
+              </div>
+              <div
+                className={`mt-2 min-w-0 break-words text-sm leading-relaxed text-ink2 ${
+                  !briefExpanded && cockpit.brief.text.length > 220 ? "max-h-28 overflow-hidden" : ""
+                }`}
+              >
+                <Markdown text={cockpit.brief.text} />
+              </div>
+            </section>
+          )}
+          {!cockpit?.brief && cockpit?.nextTask && (
+            <div className="mb-4 flex items-center justify-between rounded-xl border border-line bg-surface px-4 py-2.5 text-xs text-ink2">
+              <span className="truncate">下一条提醒：{cockpit.nextTask.title}</span>
+              <span className="num shrink-0 text-ink3">
+                {new Date(cockpit.nextTask.dueTs).toLocaleString("zh-CN", {
+                  month: "numeric",
+                  day: "numeric",
+                  hour: "2-digit",
+                  minute: "2-digit",
+                })}
+              </span>
+            </div>
+          )}
+
+          {/* 今日概览：三统计卡（桌面右侧栏纵向、窄屏三列） */}
+          <div className="grid grid-cols-3 gap-3 lg:grid-cols-1">
+            <Card padded={false} className="px-4 py-3">
+              <div className="text-xs text-ink2">今日笔数</div>
+              <div className="num mt-1 text-xl font-semibold text-ink">{view.flows.length}</div>
+            </Card>
+            <Card padded={false} className="px-4 py-3">
+              <div className="text-xs text-ink2">计划完成</div>
+              <div className="num mt-1 text-xl font-semibold text-ink">
+                {doneCount}
+                <span className="text-sm font-normal text-ink3">/{todayPlans.length}</span>
+              </div>
+            </Card>
+            <Card padded={false} className="px-4 py-3">
+              <div className="text-xs text-ink2">连续活跃</div>
+              <div className="num mt-1 text-xl font-semibold text-warm">{view.streakDays} 天</div>
+              {(view.checkinStreakDays ?? 0) > 0 && (
+                <div className="num mt-0.5 text-xs text-ink3">其中打卡连胜 {view.checkinStreakDays} 天</div>
+              )}
+            </Card>
           </div>
-        </section>
-      )}
-    </div>
+
+          {/* 往日回声（7 / 30 / 90 / 365 天前有痕迹才出现） */}
+          {cockpit && cockpit.onThisDay.length > 0 && (
+            <section className="mt-6">
+              <h2 className="mb-2 text-sm font-semibold text-ink">往日回声</h2>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                {cockpit.onThisDay.map((echo) => (
+                  <div key={echo.daysAgo} className="rounded-xl border border-line bg-surface px-4 py-3 text-xs">
+                    <div className="flex items-center justify-between text-ink3">
+                      <span className="font-medium text-ink2">{echo.label}</span>
+                      <span className="num">{echo.date}</span>
+                    </div>
+                    {echo.checkins.length > 0 && <div className="mt-2 text-ink2">完成：{echo.checkins.join("、")}</div>}
+                    {echo.flows.length > 0 && (
+                      <div className="mt-1.5 space-y-1 text-ink2">
+                        {echo.flows.map((f, idx) => (
+                          <div key={idx} className="truncate">
+                            {f.category}
+                            {f.note ? ` · ${f.note}` : ""}
+                            {f.value !== undefined ? ` ${f.value}${f.unit ?? ""}` : ""}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                    {echo.memoryNote && (
+                      <div className="mt-2 rounded-md bg-surface2/70 px-2.5 py-1.5 text-ink3">“{echo.memoryNote}”</div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
+        </aside>
+      </PageGrid>
+    </Page>
   );
 }

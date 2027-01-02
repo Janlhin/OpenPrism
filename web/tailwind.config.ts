@@ -18,6 +18,18 @@ const config: Config = {
         accent3: "var(--accent-3)",
         warm: "var(--warm)",
         warm2: "var(--warm-2)",
+        danger: "var(--danger)",
+        danger2: "var(--danger-2)",
+        line2: "var(--line-strong)",
+        surface3: "var(--surface-3)",
+      },
+      borderRadius: {
+        control: "10px",
+        card: "14px",
+      },
+      boxShadow: {
+        card: "var(--shadow-card)",
+        pop: "var(--shadow-pop)",
       },
       fontFamily: {
         sans: [

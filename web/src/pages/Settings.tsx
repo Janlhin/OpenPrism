@@ -1,10 +1,11 @@
 import { useEffect, useState } from "react";
 import { api, api2, type ModelProvider, type RtcIcsReconcile, type TzInfo } from "../api";
 import { InfoIcon } from "../icons";
+import { useFeedback } from "../components/ui";
 import { SyncPanel } from "./SyncPanel";
 
 const inputCls =
-  "w-full rounded-lg border border-line bg-surface px-3 py-2.5 font-mono text-[15px] text-ink outline-none transition focus:border-accent focus:ring-2 focus:ring-accent3";
+  "w-full rounded-lg border border-line bg-surface px-3 py-2.5 font-mono text-base text-ink transition focus:border-accent focus:ring-2 focus:ring-accent3";
 
 /** baseURL → 平台显示名（与服务端 platformFromBaseURL 同表的本地预览；落库以服务端推导为准） */
 const PLATFORM_PATTERNS: [RegExp, string][] = [
@@ -199,6 +200,7 @@ const EMPTY_FORM: FormState = {
 
 /** 模型接入页：BYOK 横幅 + 多供应商平级列表（测试/编辑/删除）+ 预置新增表单；用哪个模型在会话里选 */
 export function Settings() {
+  const { confirm } = useFeedback();
   const [providers, setProviders] = useState<ModelProvider[]>([]);
   const [form, setForm] = useState<FormState>(EMPTY_FORM);
   const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
@@ -335,7 +337,10 @@ export function Settings() {
   };
 
   const remove = async (provider: ModelProvider) => {
-    if (!window.confirm(`删除 ${provider.platform || provider.baseURL} · ${provider.model}？`)) return;
+    if (
+      !(await confirm({ message: `删除 ${provider.platform || provider.baseURL} · ${provider.model}？`, danger: true }))
+    )
+      return;
     setBusy(true);
     try {
       await api.deleteModel(provider.id);
@@ -413,7 +418,7 @@ export function Settings() {
           <div className="flex items-center justify-between gap-3">
             <div className="text-sm font-semibold text-ink">时区</div>
             {tzInfo.calibrated === false && (
-              <span className="rounded-full bg-warm/15 px-2 py-0.5 text-[11px] font-medium text-warm">未校准</span>
+              <span className="rounded-full bg-warm/15 px-2 py-0.5 text-xs font-medium text-warm">未校准</span>
             )}
           </div>
           <p className="mt-1.5 font-mono text-sm text-ink">
@@ -438,7 +443,7 @@ export function Settings() {
           <div className="flex items-center justify-between gap-3">
             <div className="text-sm font-semibold text-ink">ICS 同步对账</div>
             {icsReconcile.available && icsReconcile.drift && icsReconcile.drift.length > 0 && (
-              <span className="rounded-full bg-warm/15 px-2 py-0.5 text-[11px] font-medium text-warm">对账不一致</span>
+              <span className="rounded-full bg-warm/15 px-2 py-0.5 text-xs font-medium text-warm">对账不一致</span>
             )}
           </div>
           <p className="mt-1.5 font-mono text-sm text-ink">
@@ -502,12 +507,12 @@ export function Settings() {
               <div className="truncate text-sm font-semibold text-ink">
                 {providerLine(p)}
                 {p.kind === "embedding" && (
-                  <span className="ml-2 rounded-full bg-accent3 px-1.5 py-0.5 text-[11px] font-normal text-accent">
+                  <span className="ml-2 rounded-full bg-accent3 px-1.5 py-0.5 text-xs font-normal text-accent">
                     向量
                   </span>
                 )}
                 {p.kind === "chat" && p.multimodal && (
-                  <span className="ml-2 rounded-full bg-accent3 px-1.5 py-0.5 text-[11px] font-normal text-accent">
+                  <span className="ml-2 rounded-full bg-accent3 px-1.5 py-0.5 text-xs font-normal text-accent">
                     图片
                   </span>
                 )}
@@ -731,14 +736,14 @@ export function Settings() {
             <button
               type="submit"
               disabled={busy}
-              className="rounded-lg bg-accent2 px-4 py-2.5 text-[15px] font-semibold text-white transition hover:opacity-90 active:scale-[0.99] disabled:opacity-60"
+              className="rounded-lg bg-accent2 px-4 py-2.5 text-base font-semibold text-white transition hover:opacity-90 active:scale-[0.99] disabled:opacity-60"
             >
               {form.editingId !== null ? "保存修改" : "保存"}
             </button>
             <button
               type="button"
               disabled={formTesting || form.baseURL.trim() === "" || form.model.trim() === ""}
-              className="rounded-lg border border-accent px-4 py-2.5 text-[15px] font-medium text-accent transition hover:bg-accent3 disabled:opacity-60"
+              className="rounded-lg border border-accent px-4 py-2.5 text-base font-medium text-accent transition hover:bg-accent3 disabled:opacity-60"
               onClick={() => void testDraft()}
             >
               {formTesting ? "测试中…" : "测试连接"}
@@ -746,7 +751,7 @@ export function Settings() {
             <button
               type="button"
               disabled={busy}
-              className="rounded-lg border border-line bg-surface px-4 py-2.5 text-[15px] font-medium text-ink transition hover:bg-surface2 disabled:opacity-60"
+              className="rounded-lg border border-line bg-surface px-4 py-2.5 text-base font-medium text-ink transition hover:bg-surface2 disabled:opacity-60"
               onClick={closeForm}
             >
               取消

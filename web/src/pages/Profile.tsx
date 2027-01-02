@@ -57,7 +57,7 @@ export function Profile({ me, onSaved }: { me: MeLoose; onSaved: (next: MeLoose)
         <div className="flex items-center gap-3">
           <FaceAvatar name={me.username} face={{ ...face }} size={56} />
           <div className="min-w-0">
-            <div className="truncate text-[15px] font-semibold text-ink">{me.username}</div>
+            <div className="truncate text-base font-semibold text-ink">{me.username}</div>
             <div className="text-xs text-ink3">用户名与口令在注册时确定，这里只改形象</div>
           </div>
         </div>
@@ -75,14 +75,14 @@ export function Profile({ me, onSaved }: { me: MeLoose; onSaved: (next: MeLoose)
       </section>
 
       <section className="mb-5 rounded-xl border border-line bg-surface p-4">
-        <div className="text-[15px] font-semibold text-ink">时区</div>
+        <div className="text-base font-semibold text-ink">时区</div>
         <p className="mt-1 text-xs leading-relaxed text-ink3">
           助手算「今天 / 本周 / 流水日期」都按这个钟面——网页端会自动同步浏览器时区，微信对话、定时提醒也用它；
           出差换时区了就在这里手动改。
         </p>
         <div className="mt-3 flex flex-wrap items-center gap-3">
           <select
-            className="rounded-lg border border-line bg-surface px-3 py-2 text-sm text-ink outline-none focus:border-accent"
+            className="rounded-lg border border-line bg-surface px-3 py-2 text-sm text-ink focus:border-accent"
             value={tz}
             onChange={(e) => setTz(Number(e.target.value))}
           >

@@ -33,7 +33,7 @@ export function PunchcardMatrix({ cells }: { cells: PunchcardDatum[] }) {
 
   return (
     <div ref={ref} className="min-w-0">
-      <div className="mb-2 flex items-center justify-between gap-2 text-[11px] text-[var(--ink-3)]">
+      <div className="mb-2 flex items-center justify-between gap-2 text-xs text-[var(--ink-3)]">
         <span>星期 × 2 小时时段活跃分布</span>
         <span className="tabular-nums">
           {selected
@@ -49,7 +49,7 @@ export function PunchcardMatrix({ cells }: { cells: PunchcardDatum[] }) {
               x={labelW + slot * colW + colW / 2}
               y={14}
               textAnchor="middle"
-              fontSize="10"
+              fontSize="12"
               fill="var(--ink-3)"
               className="tabular-nums"
             >
@@ -62,7 +62,7 @@ export function PunchcardMatrix({ cells }: { cells: PunchcardDatum[] }) {
                 x={labelW - 6}
                 y={topH + wi * rowH + rowH / 2 + 3}
                 textAnchor="end"
-                fontSize="10"
+                fontSize="12"
                 fill="var(--ink-2)"
               >
                 {label}

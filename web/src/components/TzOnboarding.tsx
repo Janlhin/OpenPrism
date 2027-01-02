@@ -161,7 +161,7 @@ export function TzOnboarding({ me, onMe }: { me: MeLoose; onMe: (m: MeLoose) => 
         aria-modal="true"
         aria-labelledby="tz-onboarding-title"
         tabIndex={-1}
-        className="w-full max-w-md rounded-2xl border border-line bg-surface p-5 shadow-xl outline-none"
+        className="w-full max-w-md rounded-2xl border border-line bg-surface p-5 shadow-xl"
         onClick={(e) => e.stopPropagation()}
       >
         <h2 id="tz-onboarding-title" className="text-lg font-semibold text-ink">
@@ -212,7 +212,7 @@ export function TzOnboarding({ me, onMe }: { me: MeLoose; onMe: (m: MeLoose) => 
                 value={choice}
                 disabled={busy}
                 onChange={(e) => setChoice(e.target.value)}
-                className="w-full rounded-lg border border-line bg-surface px-3 py-2.5 font-mono text-sm text-ink outline-none transition focus:border-accent focus:ring-2 focus:ring-accent3"
+                className="w-full rounded-lg border border-line bg-surface px-3 py-2.5 font-mono text-sm text-ink transition focus:border-accent focus:ring-2 focus:ring-accent3"
               >
                 {timezoneChoices().map((tz) => (
                   <option key={tz} value={tz}>

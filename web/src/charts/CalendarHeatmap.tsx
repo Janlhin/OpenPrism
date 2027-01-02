@@ -69,7 +69,7 @@ export function CalendarHeatmap({ days, onDayClick }: { days: CalendarCell[]; on
   return (
     <div className="min-w-0">
       <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
-        <div className="inline-flex rounded-full bg-[var(--surface-2)] p-0.5 text-[11px]">
+        <div className="inline-flex rounded-full bg-[var(--surface-2)] p-0.5 text-xs">
           {(
             [
               ["total", "全部活跃"],
@@ -91,7 +91,7 @@ export function CalendarHeatmap({ days, onDayClick }: { days: CalendarCell[]; on
             </button>
           ))}
         </div>
-        <div className="text-[11px] tabular-nums text-[var(--ink-3)]">
+        <div className="text-xs tabular-nums text-[var(--ink-3)]">
           {selected ? (
             <span>
               <span className="font-medium text-[var(--ink)]">{selected.date}</span> · 打卡 {selected.checkins} · 记录{" "}
@@ -105,7 +105,7 @@ export function CalendarHeatmap({ days, onDayClick }: { days: CalendarCell[]; on
 
       <div className="overflow-x-auto pb-1">
         <div className="inline-flex flex-col gap-1">
-          <div className="flex pl-5 text-[10px] text-[var(--ink-3)]">
+          <div className="flex pl-5 text-xs text-[var(--ink-3)]">
             {monthMarkers.map((label, wi) => (
               <div key={wi} className="w-[15px] shrink-0 overflow-visible whitespace-nowrap">
                 {label}
@@ -113,7 +113,7 @@ export function CalendarHeatmap({ days, onDayClick }: { days: CalendarCell[]; on
             ))}
           </div>
           <div className="flex gap-1">
-            <div className="flex w-4 flex-col justify-between py-0.5 text-[9px] text-[var(--ink-3)]">
+            <div className="flex w-4 flex-col justify-between py-0.5 text-xs text-[var(--ink-3)]">
               {WEEK_LABELS.map((l, i) => (
                 <span key={i} className="h-[11px] leading-[11px]">
                   {l}
@@ -152,7 +152,7 @@ export function CalendarHeatmap({ days, onDayClick }: { days: CalendarCell[]; on
         </div>
       </div>
 
-      <div className="mt-2 flex items-center justify-end gap-1 text-[10px] text-[var(--ink-3)]">
+      <div className="mt-2 flex items-center justify-end gap-1 text-xs text-[var(--ink-3)]">
         <span>少</span>
         {[0, 0.25, 0.5, 0.75, 1].map((r) => (
           <span

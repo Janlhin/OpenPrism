@@ -2,6 +2,7 @@ import { useState } from "react";
 import { api, type PlanStatusLoose, type PlanViewV2, type TodayView } from "../api";
 import { daysUntil } from "../days";
 import { CheckSolidIcon } from "../icons";
+import { useFeedback } from "../components/ui";
 
 // ── 缝 A 统一错误与网关投影归一化（供业务页共用，不另建文件） ──────────
 
@@ -140,8 +141,7 @@ const localYmd = (ts: number): string => {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 };
 
-const field =
-  "min-w-0 rounded-lg border border-line bg-surface px-2.5 py-1.5 text-sm text-ink outline-none focus:border-accent";
+const field = "min-w-0 rounded-lg border border-line bg-surface px-2.5 py-1.5 text-sm text-ink focus:border-accent";
 
 // ── 任务模型 v2 第 6 片 · 投影面分支 ─────────────────────────────────────
 // 账本折叠面（plansSource=ledger）走下面的旧 PlanRow，一行不动；投影面走 ProjectionPlanRow。
@@ -226,6 +226,7 @@ function ProjectionPlanRow({
   viewDate: string;
   onChanged: () => void | Promise<void>;
 }) {
+  const { toast, prompt } = useFeedback();
   const [busy, setBusy] = useState(false);
   const [timeEditing, setTimeEditing] = useState(false);
   const [schedDate, setSchedDate] = useState(plan.scheduledDate ?? "");
@@ -246,7 +247,7 @@ function ProjectionPlanRow({
       await api.setPlanStatus(plan.planId, { status });
       await onChanged();
     } catch (e) {
-      window.alert(seamErrorText(e));
+      toast(seamErrorText(e), "error");
     } finally {
       setBusy(false);
     }
@@ -254,18 +255,14 @@ function ProjectionPlanRow({
 
   const drop = async () => {
     if (busy || terminal) return;
-    const reason = window.prompt("放弃这件事的原因（必填）");
+    const reason = await prompt({ title: "放弃计划", message: "放弃这件事的原因（必填）", required: true });
     if (reason === null) return;
-    if (reason.trim() === "") {
-      window.alert("放弃要写明原因");
-      return;
-    }
     setBusy(true);
     try {
       await api.setPlanStatus(plan.planId, { status: DROPPED_STATUS, dropped: true, dropReason: reason.trim() });
       await onChanged();
     } catch (e) {
-      window.alert(seamErrorText(e));
+      toast(seamErrorText(e), "error");
     } finally {
       setBusy(false);
     }
@@ -281,32 +278,32 @@ function ProjectionPlanRow({
       if (schedDate !== "") patch.start = schedTime !== "" ? `${schedDate}T${schedTime}` : schedDate;
       if (dueDateDraft !== "") patch.end = dueTime !== "" ? `${dueDateDraft}T${dueTime}` : dueDateDraft;
       if (Object.keys(patch).length === 0) {
-        window.alert("至少填写计划日或截止日");
+        toast("至少填写计划日或截止日", "error");
         return;
       }
       await api.updatePlanTimes(plan.planId, patch);
       setTimeEditing(false);
       await onChanged();
     } catch (e) {
-      window.alert(seamErrorText(e));
+      toast(seamErrorText(e), "error");
     } finally {
       setBusy(false);
     }
   };
 
-  const action = "shrink-0 rounded px-1.5 py-0.5 text-[10px] transition";
+  const action = "shrink-0 rounded px-1.5 py-0.5 text-xs transition";
 
   return (
     <div className={`nt-row ${terminal ? "opacity-90" : "hover:bg-surface2/60"}`}>
       <div className="min-w-0 flex-1">
         <div className="flex items-center gap-2">
-          <div className={`truncate text-[15px] ${terminal ? "text-ink3 line-through" : "text-ink"}`}>{plan.title}</div>
+          <div className={`truncate text-base ${terminal ? "text-ink3 line-through" : "text-ink"}`}>{plan.title}</div>
           {/* hard 前置未完成：仍留在列表，标一句等前置（不进「现在做」） */}
           {plan.blocked === true && plan.blockedReason !== undefined && (
             <span className="shrink-0 text-xs text-warm">{plan.blockedReason}</span>
           )}
         </div>
-        <div className="mt-0.5 flex items-center gap-2 text-[13px]">
+        <div className="mt-0.5 flex items-center gap-2 text-sm">
           {time.text !== "" && <span className={`num ${toneClass(time.tone)}`}>{time.text}</span>}
           {plan.containerName !== undefined && (
             <span className="shrink-0 rounded bg-surface2 px-1.5 py-0.5 text-xs text-ink2">{plan.containerName}</span>
@@ -358,7 +355,7 @@ function ProjectionPlanRow({
             <button className="text-xs text-ink3 transition hover:text-ink" onClick={() => setTimeEditing(false)}>
               取消
             </button>
-            <p className="w-full text-[11px] text-ink3">网关仅同步计划日与截止日；等待日暂不落库。</p>
+            <p className="w-full text-xs text-ink3">网关仅同步计划日与截止日；等待日暂不落库。</p>
           </div>
         )}
       </div>
@@ -391,6 +388,7 @@ export function PlanRow({
   const [showDetails, setShowDetails] = useState(false);
   const [backfilling, setBackfilling] = useState(false);
   const [backfillDate, setBackfillDate] = useState("");
+  const { toast, confirm } = useFeedback();
   const [busy, setBusy] = useState(false);
   // 打卡即显：先乐观翻转，等新数据落地再解锁——慢网下双击不会误发撤销/重复打卡
   const [toggling, setToggling] = useState(false);
@@ -406,19 +404,19 @@ export function PlanRow({
   }
 
   const skip = async () => {
-    if (!window.confirm(`跳过「${plan.title}」？= 作废这条计划（留痕可审计）。`)) return;
+    if (!(await confirm({ message: `跳过「${plan.title}」？= 作废这条计划（留痕可审计）。`, danger: true }))) return;
     try {
       if (plan.seq !== undefined) await api.voidRecord(plan.seq);
       else await api.setPlanStatus(plan.planId, { status: DROPPED_STATUS, dropped: true, dropReason: "跳过" });
     } catch (e) {
-      window.alert(seamErrorText(e));
+      toast(seamErrorText(e), "error");
     }
     void onChanged();
   };
 
   const save = async () => {
     if (titleDraft.trim() === "") {
-      window.alert("标题不能为空");
+      toast("标题不能为空", "error");
       return;
     }
     setBusy(true);
@@ -432,7 +430,7 @@ export function PlanRow({
       });
       setEditing(false);
     } catch (e) {
-      window.alert(seamErrorText(e));
+      toast(seamErrorText(e), "error");
     } finally {
       setBusy(false);
     }
@@ -441,7 +439,7 @@ export function PlanRow({
 
   const backfill = async () => {
     if (backfillDate === "") {
-      window.alert("先选补卡日期");
+      toast("先选补卡日期", "error");
       return;
     }
     setBusy(true);
@@ -450,7 +448,7 @@ export function PlanRow({
       setBackfilling(false);
       setBackfillDate("");
     } catch (e) {
-      window.alert(seamErrorText(e));
+      toast(seamErrorText(e), "error");
     } finally {
       setBusy(false);
     }
@@ -497,7 +495,7 @@ export function PlanRow({
           </button>
         </div>
         <textarea
-          className={`${field} mt-2 w-full resize-y text-[13px] leading-relaxed`}
+          className={`${field} mt-2 w-full resize-y text-sm leading-relaxed`}
           rows={4}
           maxLength={8000}
           value={detailsDraft}
@@ -533,7 +531,7 @@ export function PlanRow({
     );
   }
 
-  const action = "shrink-0 rounded px-1.5 py-0.5 text-[10px] transition";
+  const action = "shrink-0 rounded px-1.5 py-0.5 text-xs transition";
   return (
     <>
       <div
@@ -550,9 +548,9 @@ export function PlanRow({
               const seqs = (plan.checkins ?? []).filter((c) => localYmd(c.at) === viewDate).map((c) => c.seq);
               if (
                 seqs.length === 0 ||
-                !window.confirm(
-                  `今天这一卡已经算进 ${plan.periodCount ?? 0}/${plan.timesPerPeriod} 了。撤销今天的打卡吗？`,
-                )
+                !(await confirm({
+                  message: `今天这一卡已经算进 ${plan.periodCount ?? 0}/${plan.timesPerPeriod} 了。撤销今天的打卡吗？`,
+                }))
               )
                 return;
               for (const seq of seqs) await api.voidRecord(seq);
@@ -563,7 +561,7 @@ export function PlanRow({
             }
             await onChanged();
           } catch (e) {
-            window.alert(seamErrorText(e));
+            toast(seamErrorText(e), "error");
             await onChanged(); // 撤销是逐条作废的循环，可能部分成功——失败也重拉一次对齐真相
           } finally {
             setOptimisticDone(null);
@@ -586,9 +584,9 @@ export function PlanRow({
           {done && <CheckSolidIcon className="h-3.5 w-3.5" />}
         </button>
         <div className="min-w-0 flex-1">
-          <div className={`truncate text-[15px] ${done ? "text-ink3 line-through" : "text-ink"}`}>{plan.title}</div>
+          <div className={`truncate text-base ${done ? "text-ink3 line-through" : "text-ink"}`}>{plan.title}</div>
           {/* 第二行：左边只放"什么时候"或"做了几次"，右边才是行内操作 */}
-          <div className="mt-0.5 flex items-center gap-2 text-[13px]">
+          <div className="mt-0.5 flex items-center gap-2 text-sm">
             {due.text !== "" && (
               <span className={`num ${toneClass(due.tone)} ${done ? "line-through opacity-70" : ""}`}>{due.text}</span>
             )}
@@ -655,7 +653,7 @@ export function PlanRow({
         </div>
       </div>
       {showDetails && plan.details !== undefined && (
-        <div className="whitespace-pre-wrap border-t border-line px-4 py-3 text-[13px] leading-relaxed text-ink2">
+        <div className="whitespace-pre-wrap border-t border-line px-4 py-3 text-sm leading-relaxed text-ink2">
           {plan.details}
         </div>
       )}

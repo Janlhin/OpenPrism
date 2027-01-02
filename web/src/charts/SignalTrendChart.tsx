@@ -60,7 +60,7 @@ export function SignalTrendChart({
 
   return (
     <div ref={ref} className="min-w-0">
-      <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-[11px] tabular-nums">
+      <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs tabular-nums">
         <div className="flex flex-wrap items-center gap-3">
           <span className="font-medium text-[var(--ink)]">{active.date}</span>
           <span className="text-[var(--ink-2)]">{active.count === 0 ? "无记录" : fmtValue(active.value, u)}</span>
@@ -71,7 +71,7 @@ export function SignalTrendChart({
             </span>
           )}
           {active.isOutlier && (
-            <span className="rounded-full bg-[var(--warm-2)] px-2 py-0.5 text-[10px] font-medium text-[var(--warm)]">
+            <span className="rounded-full bg-[var(--warm-2)] px-2 py-0.5 text-xs font-medium text-[var(--warm)]">
               峰值异常
             </span>
           )}
@@ -98,7 +98,7 @@ export function SignalTrendChart({
                 x={pad.left - 6}
                 y={y + 3}
                 textAnchor="end"
-                fontSize="10"
+                fontSize="12"
                 fill="var(--ink-3)"
                 className="tabular-nums"
               >
@@ -163,7 +163,7 @@ export function SignalTrendChart({
                   x={x}
                   y={height - 8}
                   textAnchor="middle"
-                  fontSize="10"
+                  fontSize="12"
                   fill="var(--ink-3)"
                   className="tabular-nums"
                 >

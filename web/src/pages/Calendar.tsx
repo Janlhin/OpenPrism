@@ -70,7 +70,7 @@ export function Calendar() {
           <div className="text-xs text-ink3">哪天有什么，摊开看</div>
           <h1 className="text-2xl font-semibold tracking-tight text-ink">日历</h1>
         </div>
-        <div className="num text-[13px] text-ink3">本月 {monthPlans.length} 件</div>
+        <div className="num text-sm text-ink3">本月 {monthPlans.length} 件</div>
       </header>
 
       <div className="mb-2 flex items-center justify-between px-1">
@@ -80,7 +80,7 @@ export function Calendar() {
         >
           ‹ 上个月
         </button>
-        <div className="num text-[15px] font-medium text-ink">
+        <div className="num text-base font-medium text-ink">
           {Number(year)} 年 {Number(month)} 月
         </div>
         <button
@@ -92,7 +92,7 @@ export function Calendar() {
       </div>
 
       <div className="rounded-2xl border border-line bg-surface p-3">
-        <div className="mb-1 grid grid-cols-7 gap-1 text-center text-[11px] text-ink3">
+        <div className="mb-1 grid grid-cols-7 gap-1 text-center text-xs text-ink3">
           {WEEK.map((w) => (
             <div key={w}>周{w}</div>
           ))}
@@ -118,7 +118,7 @@ export function Calendar() {
                         : "text-ink3 opacity-40"
                 }`}
               >
-                <span className={`num text-[13px] ${isToday && !isSel ? "font-semibold" : ""}`}>{cell.day}</span>
+                <span className={`num text-sm ${isToday && !isSel ? "font-semibold" : ""}`}>{cell.day}</span>
                 <span className="mt-1 flex h-2 items-center gap-1">
                   {Array.from({ length: Math.min(pending, 3) }, (_, i) => (
                     <span
@@ -134,7 +134,7 @@ export function Calendar() {
       </div>
 
       <section className="mt-6">
-        <div className="mb-2 flex items-center justify-between px-1 text-[13px] font-semibold text-ink2">
+        <div className="mb-2 flex items-center justify-between px-1 text-sm font-semibold text-ink2">
           <span className="num">
             {Number(sel.slice(5, 7))} 月 {Number(sel.slice(8))} 日
             {sel === view.date && <span className="ml-2 font-normal text-accent">今天</span>}

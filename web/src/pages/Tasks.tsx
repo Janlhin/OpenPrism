@@ -112,7 +112,7 @@ const TPL_ICONS: [string, string][] = [
 ];
 
 const inputCls =
-  "rounded-lg border border-line bg-surface px-3 py-2.5 text-[15px] text-ink outline-none transition placeholder:text-ink3 focus:border-accent focus:ring-2 focus:ring-accent3";
+  "rounded-lg border border-line bg-surface px-3 py-2.5 text-base text-ink transition placeholder:text-ink3 focus:border-accent focus:ring-2 focus:ring-accent3";
 const selectCls = `${inputCls} w-auto`;
 
 // ── 调度选择器（创建/编辑共用，2026-09-30 任务编辑入口） ──────────────
@@ -461,7 +461,7 @@ function ScheduleFields({
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between">
-              <h3 className="text-[15px] font-semibold text-ink">自定义重复</h3>
+              <h3 className="text-base font-semibold text-ink">自定义重复</h3>
               <button
                 className="text-lg leading-none text-ink3 transition hover:text-ink"
                 onClick={() => setCustomOpen(false)}
@@ -596,7 +596,7 @@ function TaskEditPanel({
         <input className={inputCls} value={title} onChange={(e) => setTitle(e.target.value)} aria-label="标题" />
         <div className="flex items-center gap-2 text-xs text-ink3">
           {task.builtin !== undefined && task.customized === true && (
-            <span className="rounded bg-warm/10 px-1.5 py-0.5 text-[10px] text-warm">文案已自定义</span>
+            <span className="rounded bg-warm/10 px-1.5 py-0.5 text-xs text-warm">文案已自定义</span>
           )}
           {task.builtin !== undefined && <span className="text-ink3">内置任务：改过文案后不再被启动同步覆盖</span>}
         </div>
@@ -773,10 +773,10 @@ export function Tasks({ unread, onUnreadChange }: { unread: number; onUnreadChan
         </span>
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-1.5">
-            <span className="truncate text-[15px] text-ink">{task.title}</span>
+            <span className="truncate text-base text-ink">{task.title}</span>
             {task.builtin !== undefined && (
               <span
-                className="shrink-0 rounded bg-accent/15 px-1.5 py-0.5 text-[10px] font-medium text-accent"
+                className="shrink-0 rounded bg-accent/15 px-1.5 py-0.5 text-xs font-medium text-accent"
                 title="内置任务：注册时自动创建，可改可关，删除后可用模板重建"
               >
                 内置
@@ -784,7 +784,7 @@ export function Tasks({ unread, onUnreadChange }: { unread: number; onUnreadChan
             )}
             {task.builtin !== undefined && task.customized === true && (
               <span
-                className="shrink-0 rounded bg-warm/10 px-1.5 py-0.5 text-[10px] text-warm"
+                className="shrink-0 rounded bg-warm/10 px-1.5 py-0.5 text-xs text-warm"
                 title="指令文案已被你改过：启动时的默认文案同步会跳过这条任务"
               >
                 已自定义
@@ -792,7 +792,7 @@ export function Tasks({ unread, onUnreadChange }: { unread: number; onUnreadChan
             )}
             {task.lastRun?.status === "failed" && (
               <span
-                className="shrink-0 cursor-help rounded bg-warm/10 px-1.5 py-0.5 text-[10px] font-medium text-warm"
+                className="shrink-0 cursor-help rounded bg-warm/10 px-1.5 py-0.5 text-xs font-medium text-warm"
                 title={task.lastRun.detail ?? "最近一次运行失败（悬停看原因；点「历史」看全部记录）"}
               >
                 上次失败
@@ -1049,9 +1049,7 @@ export function Tasks({ unread, onUnreadChange }: { unread: number; onUnreadChan
           <h2 className="text-sm font-semibold text-ink">
             最近通知{" "}
             {unread > 0 && (
-              <span className="ml-1 rounded-full bg-warm px-2 py-0.5 text-[11px] font-semibold text-white">
-                {unread} 未读
-              </span>
+              <span className="ml-1 rounded-full bg-warm px-2 py-0.5 text-xs font-semibold text-bg">{unread} 未读</span>
             )}
           </h2>
           <button
@@ -1073,7 +1071,7 @@ export function Tasks({ unread, onUnreadChange }: { unread: number; onUnreadChan
             .map((n) => (
               <div key={n.seq} className="px-4 py-3 text-sm" style={{ opacity: n.readTs ? 0.6 : 1 }}>
                 <div className="whitespace-pre-wrap leading-relaxed text-ink">{n.text}</div>
-                <div className="mt-1 text-[11px] text-ink3">
+                <div className="mt-1 text-xs text-ink3">
                   {new Date(n.ts).toLocaleString()}
                   {n.readTs ? "" : " · 未读"}
                 </div>
