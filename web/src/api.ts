@@ -181,6 +181,14 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return (await res.json()) as T;
 }
 
+/** 桌面壳设置（仅桌面壳 OP_DESKTOP_SHELL=1 时 desktop=true） */
+export interface DesktopSettingsLoose {
+  desktop: boolean;
+  trayIcon: boolean;
+  minimizeToTray: boolean;
+  keepGatewayOnClose: boolean;
+}
+
 export interface MeLoose {
   username: string;
   face: FaceLoose;
@@ -386,6 +394,12 @@ export const api = {
 
   // ── ICS 导出对账（S10，Rules_Todo_Cron#184） ─────────────
   getIcsReconcile: () => request<RtcIcsReconcile>("/api/rtc/ics-reconcile"),
+
+  // ── 桌面壳设置与网关控制（#278） ─────────────────────────
+  getDesktopSettings: () => request<DesktopSettingsLoose>("/api/desktop/settings"),
+  putDesktopSettings: (settings: Omit<DesktopSettingsLoose, "desktop">) =>
+    request<DesktopSettingsLoose>("/api/desktop/settings", { method: "PUT", body: JSON.stringify(settings) }),
+  stopGateway: () => request<{ ok: boolean }>("/api/desktop/gateway/stop", { method: "POST" }),
 
   // ── 模型接入（BYOK 多供应商） ──────────────────────────
   getModels: () => request<{ activeId: string | null; providers: ModelProvider[] }>("/api/models"),

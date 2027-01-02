@@ -11,13 +11,15 @@ import os
 import select
 import socket
 import sys
+import threading
+import time
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Mapping
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from . import auth, i18n
+from . import auth, desktop_settings, i18n
 from .conversation.engine import ConversationEngine
 from .conversation.llm import LLMClient, LLMConfig
 from .conversation.memory import MemoryStore
@@ -85,6 +87,7 @@ class GatewayApp:
         self.scheduler = Scheduler(self.db)
         if os.environ.get("OP_SCHEDULER_DISABLED") != "1":
             self.scheduler.start()
+        self.server: ThreadingHTTPServer | None = None
 
     def make_server(self) -> ThreadingHTTPServer:
         app = self
@@ -94,6 +97,7 @@ class GatewayApp:
 
         server = ThreadingHTTPServer((self.config.host, self.config.port), Handler)
         server.daemon_threads = True
+        self.server = server
         return server
 
     # ── 缝 B 异常归一 ───────────────────────────────────────
@@ -468,6 +472,36 @@ class GatewayHandler(BaseHTTPRequestHandler):
         uid = app.sessions.verify(auth.cookie_token(self.headers))
         if uid is None or app.db.get_user_by_uid(uid) is None:
             raise auth.AuthError("unauthorized", 401, "UNAUTHORIZED")
+
+        # ── 桌面壳设置与网关停止：非桌面壳（含远程浏览器）一律拒绝，防止关闭本机网关或改设置 ──
+        if path in ("/api/desktop/settings", "/api/desktop/gateway/stop") and not desktop_settings.is_desktop_shell():
+            raise ApiError(403, "仅桌面壳可访问", "DESKTOP_ONLY")
+        if path == "/api/desktop/settings":
+            if method == "GET":
+                return {
+                    "desktop": desktop_settings.is_desktop_shell(),
+                    **desktop_settings.load(app.config.data_dir).as_dict(),
+                }
+            if method == "PUT":
+                try:
+                    updated = desktop_settings.patch(app.config.data_dir, self._read_json())
+                except ValueError as exc:
+                    raise ApiError(400, str(exc), "INVALID_ARGUMENT") from exc
+                return {
+                    "desktop": desktop_settings.is_desktop_shell(),
+                    **updated.as_dict(),
+                }
+        if method == "POST" and path == "/api/desktop/gateway/stop":
+            server = app.server
+            if server is None:
+                raise ApiError(409, "本地网关未在运行", "NOT_RUNNING")
+            # 先返回响应再优雅停服，避免把正在回包的连接直接掐断
+            def shutdown_later() -> None:
+                time.sleep(0.2)
+                server.shutdown()
+
+            threading.Thread(target=shutdown_later, daemon=True).start()
+            return {"ok": True}
 
         if method == "GET" and path == "/api/auth/me":
             return auth.user_me(app.db, uid)
