@@ -19,11 +19,14 @@ import {
   type TodayView,
   type TopItemLoose,
   type WidgetLoose,
+  type WidgetRefLoose,
 } from "../api";
 import { catColor } from "../catcolor";
+import { WidgetCard as SharedWidgetCard } from "../components/WidgetCard";
 import { daysUntil, shiftDays, weekdayOf } from "../days";
 import { CheckSolidIcon } from "../icons";
 import { Markdown } from "../markdown";
+import { planRefsFromToday } from "./PlanRow";
 
 function hhmm(ts: number): string {
   const d = new Date(ts);
@@ -1040,6 +1043,7 @@ export function Today({ onOpenExperiments }: { onOpenExperiments?: () => void } 
   const [planTab, setPlanTab] = useState<"today" | "week" | "all" | "done">("today");
   const [pendingTop, setPendingTop] = useState<string | null>(null); // Top3 打卡在途的 planId（防二击重复落账）
   const [widgets, setWidgets] = useState<WidgetLoose[]>([]);
+  const [planRefs, setPlanRefs] = useState<Record<string, WidgetRefLoose>>({});
   const [widgetsError, setWidgetsError] = useState(false);
   const [widgetsErrorMsg, setWidgetsErrorMsg] = useState<string | null>(null);
   const [addWidgetOpen, setAddWidgetOpen] = useState(false);
@@ -1078,9 +1082,12 @@ export function Today({ onOpenExperiments }: { onOpenExperiments?: () => void } 
     const reqId = ++todayReqRef.current;
     lastRefreshRef.current = Date.now(); // eslint-disable-line no-restricted-syntax -- 非日期语义：刷新节流计时
     try {
-      const next = normalizeToday(await api.today());
+      const raw = await api.today();
+      const next = normalizeToday(raw);
       if (reqId === todayReqRef.current) {
         setView(next);
+        // 同一次 /api/today 派生 plan 卡引用面映射，避免卡片各自重复请求（issue #374）
+        setPlanRefs(planRefsFromToday(raw));
         setError(null);
       }
     } catch (e) {
@@ -1929,17 +1936,18 @@ export function Today({ onOpenExperiments }: { onOpenExperiments?: () => void } 
           </div>
         ) : widgets.length > 0 ? (
           <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-            {widgets.map((w) => (
-              <WidgetCard
-                key={w.id}
-                widget={w}
-                onChanged={() => {
-                  reloadWidgets();
-                  void reload();
-                  void reloadCockpit();
-                }}
-              />
-            ))}
+            {widgets.map((w) => {
+              const changed = () => {
+                reloadWidgets();
+                void reload();
+                void reloadCockpit();
+              };
+              return w.kind === "plan" ? (
+                <SharedWidgetCard key={w.id} widget={w} planRefs={planRefs} onChanged={changed} />
+              ) : (
+                <WidgetCard key={w.id} widget={w} onChanged={changed} />
+              );
+            })}
           </div>
         ) : (
           <div className="rounded-xl border border-dashed border-line bg-surface px-4 py-3 text-sm text-ink3">

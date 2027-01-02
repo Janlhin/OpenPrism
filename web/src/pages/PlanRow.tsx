@@ -1,5 +1,13 @@
 import { useState } from "react";
-import { api, type PlanStatusLoose, type PlanViewV2, type TodayView } from "../api";
+import {
+  api,
+  type PlanPayloadLoose,
+  type PlanStatusLoose,
+  type PlanViewV2,
+  type TodayView,
+  type WidgetLoose,
+  type WidgetRefLoose,
+} from "../api";
 import { daysUntil } from "../days";
 import { CheckSolidIcon } from "../icons";
 
@@ -95,6 +103,33 @@ export function normalizeGatewayPlan(raw: unknown, date: string): PlanViewV2 {
 export async function readGatewayToday(): Promise<Omit<TodayView, "plans"> & { plans: PlanViewV2[] }> {
   const raw = await api.today();
   return { ...raw, plans: (raw.plans ?? []).map((p) => normalizeGatewayPlan(p, raw.date)) };
+}
+
+/** 从父页已取的一次 /api/today 投影构造 planId → 卡片引用面映射（issue #374：N 张卡不各打一次全量接口） */
+export function planRefsFromToday(today: { date: string; plans: readonly unknown[] }): Record<string, WidgetRefLoose> {
+  const refs: Record<string, WidgetRefLoose> = {};
+  for (const raw of today.plans ?? []) {
+    const p = normalizeGatewayPlan(raw, today.date);
+    if (p.planId === "") continue;
+    refs[p.planId] = {
+      planId: p.planId,
+      title: p.title,
+      status: (p.status ?? "todo") as PlanStatusLoose,
+      dropped: p.dropped === true,
+      ...(p.dueDate !== undefined ? { dueDate: p.dueDate } : {}),
+    };
+  }
+  return refs;
+}
+
+/** plan 卡引用面解析：显式 ref 优先，无 ref 时同步读父页映射，不发请求 */
+export function resolveWidgetPlanRef(
+  widget: WidgetLoose,
+  planRefs?: Readonly<Record<string, WidgetRefLoose>>,
+): WidgetRefLoose | null {
+  if (widget.ref !== undefined) return widget.ref;
+  if (widget.kind !== "plan") return null;
+  return planRefs?.[(widget.payload as PlanPayloadLoose).planId] ?? null;
 }
 
 /** 距今天还有几天：负数=过期，0=今天，正数=未来（S4/S5：单源走 days.ts 纯日历算术，due/today 均为服务端日期） */

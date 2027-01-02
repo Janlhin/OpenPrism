@@ -1,14 +1,16 @@
 import { useCallback, useEffect, useState } from "react";
-import { apiW, type WidgetLoose } from "../api";
+import { api, apiW, type WidgetLoose, type WidgetRefLoose } from "../api";
 import { ArrowLeftIcon } from "../icons";
 import { WidgetCard } from "../components/WidgetCard";
 import { useI18n } from "../i18n";
+import { planRefsFromToday } from "./PlanRow";
 
 /** 「我的卡片」二级页（2026-12-12 issue #13 收敛）：便签 / 进度 / 引用卡归此页，
  *  今天页只留一个入口；卡片编辑/删除能力与原位一致，plan 卡仍只读、不写状态。 */
 export function Widgets({ onBack }: { onBack: () => void }) {
   const { t } = useI18n();
   const [widgets, setWidgets] = useState<WidgetLoose[]>([]);
+  const [planRefs, setPlanRefs] = useState<Record<string, WidgetRefLoose>>({});
   const [error, setError] = useState(false);
 
   const reload = useCallback(() => {
@@ -18,6 +20,13 @@ export function Widgets({ onBack }: { onBack: () => void }) {
       .then((list) => {
         setWidgets(list);
         setError(false);
+        // 父页一次取 /api/today 下传映射，卡片自身不再逐张请求（issue #374）
+        if (list.some((w) => w.kind === "plan" && w.ref === undefined)) {
+          void api
+            .today()
+            .then((today) => setPlanRefs(planRefsFromToday(today)))
+            .catch(() => setPlanRefs({}));
+        }
       })
       .catch(() => setError(true));
   }, []);
@@ -41,7 +50,7 @@ export function Widgets({ onBack }: { onBack: () => void }) {
       ) : widgets.length > 0 ? (
         <section className="grid grid-cols-1 gap-3 md:grid-cols-2">
           {widgets.map((w) => (
-            <WidgetCard key={w.id} widget={w} onChanged={reload} />
+            <WidgetCard key={w.id} widget={w} onChanged={reload} planRefs={planRefs} />
           ))}
         </section>
       ) : (
