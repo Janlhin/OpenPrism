@@ -335,3 +335,15 @@
   - 新增根目录顶层目录（如 `datalog/`）：撞 D-01 根目录白名单，且既有数据目录足以承载。
 - **影响范围**：`gateway/routes/sync.py`、`gateway/routes/registry.py`、`gateway/routes/store.py`、前端同步面板与设置页；D-18 保留为历史决策并指向本条。
 - **复审条件**：若设备账本与 Git 仓库需要独立备份策略或独立访问控制，重评是否拆回不同路径前缀；届时仍不新增根目录顶层条目。
+
+## D-27 停用「合成」提交：#270~#274 式多 PR 堆叠合并改为标准 merge / squash
+
+- **日期**：2027-01-02
+- **决策**：停用「合成」提交模式——禁止把多个 PR 的改动手工堆进一个提交（如 `ca5ac06 chore(gateway): 合成 #270~#273 与 #274 的 …`）来一次合完；后续每个 PR 用标准 merge 或 squash 落到 main，保证单个 PR 可独立 revert；提交类型必须与内容一致，一条提交只做一件事。`commitlint.config.js` 新增本地规则 `no-synthesis-commit` 拦截标题含「合成」的提交，CI commitlint 门禁（#386）同步兜底；`AGENTS.md` 禁止事项第 7 条写明该约束。
+- **背景**：#270~#274 于 2026-12-31 半小时内串行合并，每次都靠 `合成` 提交把多个 PR 的改动手工堆进同一批共享文件：单次约 4000+ 行、20+ 文件；同一段 `gateway/.../handlers.py` 改动在多个合成提交里重复出现 3 次；内容实为 feat/fix 却标 chore。后果是 revert 任一 PR 都要手工从共享文件拆解、bisect 命中的是「合成大块」而非真实改动、历史无法按 PR 还原；另外还有少数提交一条打包多个不相关修复（如 `e09af3d`）。
+- **采纳方案**：一次合并只承载一个 PR 自己的提交，共享文件冲突用标准 merge 解决（或由平台 squash 成单个提交），冲突修改留在 merge commit 里；发现多个意图混进一条提交就拆开提交；用 commitlint 规则把「合成」字样挡在本地提交钩子与 CI 两道关口，防止旧习惯回流。
+- **被否决的替代方案与理由**：
+  - 只在代码评审时口头提醒：口头约束一忙就漏，且 CI 无法回溯拦截，等于没约束。
+  - 把多个 PR 的改动 cherry-pick 叠到集成分支再整体合并：本质仍是手工堆叠，revert 时仍需拆解，还丢掉图上的 PR 编号关联。
+- **影响范围**：`AGENTS.md` 禁止事项、`DECISIONS.md` 本条、`commitlint.config.js`（`no-synthesis-commit` 规则）、`.github/workflows/verify.yml` 的 PR commitlint 门禁、后续所有 PR 的合并方式。
+- **复审条件**：若平台合并策略调整（如强制 squash-only）或出现无法用标准 merge/squash 独立落地的跨仓发布流程，再回头重评本条是否补充例外通道。

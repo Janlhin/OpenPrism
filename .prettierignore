@@ -14,3 +14,4 @@ mydocs/
 .claude/
 pnpm-lock.yaml
 CHANGELOG.md
+*.md
