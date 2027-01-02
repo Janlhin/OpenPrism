@@ -216,6 +216,8 @@ export function Chat({
   const loadingOlderRef = useRef(false);
   const keepScrollRef = useRef(false);
   const pendingHeightRef = useRef(0);
+  // 距底部像素：滚动时记录，用于判断新内容到达时是否应跟随滚到底（阅读历史时不打断）
+  const bottomGapRef = useRef(0);
   const [historyEnd, setHistoryEnd] = useState(true);
 
   const loadEvents = useCallback(
@@ -332,6 +334,7 @@ export function Chat({
   const deliver = async (text: string, outgoing: PendingAttachment[]): Promise<boolean> => {
     if (!activeConvId) return false;
     const localKey = `local-${Date.now()}`; // eslint-disable-line no-restricted-syntax -- 非日期语义：乐观气泡的本地唯一 key
+    bottomGapRef.current = 0; // 自己发消息时强制跟随到底部
     setItems((prev) => [
       ...prev,
       {
@@ -446,6 +449,7 @@ export function Chat({
     // 队列是原会话的待发内容，不能带去新会话，也不能挂在无会话的空界面上
     setStream(null);
     setGenerating(false);
+    bottomGapRef.current = 0; // 换会话后从新会话底部开始阅读
     queueRef.current = [];
     setQueue([]);
     if (!activeConvId) return;
@@ -529,9 +533,14 @@ export function Chat({
       // 续取了更早一段：回补 prepend 增加的高度，视口停在原阅读处
       keepScrollRef.current = false;
       el.scrollTop = el.scrollHeight - pendingHeightRef.current;
+      bottomGapRef.current = el.scrollHeight - el.scrollTop - el.clientHeight;
       return;
     }
-    el.scrollTo({ top: el.scrollHeight });
+    // 仅在原本就在底部附近（或自己发消息）时跟随；阅读历史时保持当前滚动位置
+    if (bottomGapRef.current < 80) {
+      el.scrollTo({ top: el.scrollHeight });
+      bottomGapRef.current = 0;
+    }
   }, [items, stream]);
 
   // 点外部收起伙伴/模型下拉
@@ -817,7 +826,9 @@ export function Chat({
           ref={scrollRef}
           onScroll={() => {
             const el = scrollRef.current;
-            if (el && el.scrollTop < 80 && activeConvId) void loadOlder(activeConvId);
+            if (!el) return;
+            bottomGapRef.current = el.scrollHeight - el.scrollTop - el.clientHeight;
+            if (el.scrollTop < 80 && activeConvId) void loadOlder(activeConvId);
           }}
         >
           {!historyEnd && <div className="py-1 text-center text-xs text-ink3">上滑加载更早的消息…</div>}
