@@ -13,6 +13,8 @@ from pathlib import Path
 from typing import Any
 
 from gateway.app import GatewayApp
+from gateway.im import DeliveryReceipt, DeliveryState
+from gateway.im.channels import _hmac_sha256_hex
 from gateway.config import GatewayConfig
 from gateway.tests.helpers import MockRtcServer
 
@@ -181,6 +183,27 @@ class SeamAApiTest(unittest.TestCase):
         self.assertEqual(status, 502)
         self.assertEqual(body["code"], "TIME_AMBIGUOUS")
         self.assertNotIn("raw", body["error"])
+
+
+class WhatsAppStatusCallbackTest(SeamAApiTest):
+    def test_delivery_status_consumed_and_receipt_updated(self) -> None:
+        # #356：回调路径即时消费 statuses 并落回执，adapter 缓存不增长
+        status, _ = self.req("POST", "/api/auth/register", {"username": "wa-user", "password": "password123"})
+        self.assertEqual(status, 200)
+        adapter = self.app.im.register_default("whatsapp", app_secret="wa-sec")
+        self.app.im.ledger.record(
+            DeliveryReceipt(channel="whatsapp", uid="wa-user", state=DeliveryState.SENT, msg_id="wamid.1")
+        )
+        payload = {"entry": [{"changes": [{"value": {"statuses": [
+            {"id": "wamid.1", "status": "read"},
+        ]}}]}]}
+        raw = json.dumps(payload).encode("utf-8")
+        sig = "sha256=" + _hmac_sha256_hex("wa-sec", raw)
+        status, _ = self.req("POST", "/api/im/whatsapp/callback", body=payload, headers={"X-Hub-Signature-256": sig})
+        self.assertEqual(status, 200)
+        self.assertEqual(adapter.delivery_updates, [])
+        receipts = self.app.im.ledger.list_receipts(channel="whatsapp")
+        self.assertEqual([r["state"] for r in receipts], ["delivered"])
 
 
 if __name__ == "__main__":

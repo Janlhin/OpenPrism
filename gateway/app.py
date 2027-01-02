@@ -526,13 +526,19 @@ class GatewayHandler(BaseHTTPRequestHandler):
                 raise ApiError(400, "请求体不是合法 JSON", "INVALID_JSON") from exc
             res = app.im.dispatch_callback(
                 channel, body, headers=self.headers, raw_body=raw,
-                on_message=app._on_im_message, locale=app._locale(query),
+                on_message=app._on_im_message, locale=self._locale(query),
             )
-            return 200, res
+            # #356：回调里消费投递状态并落回执，避免 delivery_updates 只增不清
+            app.im.process_delivery_statuses(channel)
+            return 200, {
+                "error": res.error,
+                "message": res.message.to_dict() if res.message else None,
+                "reply": res.reply.to_dict() if res.reply else None,
+            }
         if method == "POST" and path.startswith("/api/im/") and path.endswith("/poll"):
             channel = path[len("/api/im/"):-len("/poll")]
             return 200, {"processed": app.im.poll_once(
-                channel, on_message=app._on_im_message, locale=app._locale(query)
+                channel, on_message=app._on_im_message, locale=self._locale(query)
             )}
         if method == "POST" and path == "/api/chat/turn":
             body = self._read_json()
@@ -543,7 +549,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
             engine = app._build_engine(uid)
             if engine is None:
                 raise ApiError(400, "请先配置并激活 BYOK 模型", "MODEL_NOT_CONFIGURED")
-            result = engine.run_turn(uid, cid, text, locale=app._locale(query))
+            result = engine.run_turn(uid, cid, text, locale=self._locale(query))
             return 200, {
                 "conversationId": result.conversation_id,
                 "turnId": result.turn_id,
