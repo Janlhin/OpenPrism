@@ -19,3 +19,9 @@ tauri-build = { version = "3.0.0-alpha.4" }
 tauri = { version = "3.0.0-alpha.6" }
 tauri-runtime-wry = { version = "3.0.0-alpha.6" }
 url = "2"
+
+# #352：发行档收紧体积（thin LTO + 单代码生成单元 + strip），保留默认 panic=unwind 以兼容 Tauri 运行时
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
