@@ -1,5 +1,5 @@
 use std::fs::{self, File, OpenOptions};
-use std::io::Write;
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::net::{Ipv4Addr, SocketAddrV4, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -113,15 +113,47 @@ fn choose_port() -> Option<u16> {
   Some(port)
 }
 
-fn wait_until_ready(port: u16, deadline: Instant) -> bool {
+fn log_tail(path: &Path) -> String {
+  let Ok(mut file) = File::open(path) else {
+    return String::new();
+  };
+  let Ok(len) = file.metadata().map(|meta| meta.len()) else {
+    return String::new();
+  };
+  if file.seek(SeekFrom::Start(len.saturating_sub(2048))).is_err() {
+    return String::new();
+  }
+  let mut buf = Vec::new();
+  if file.read_to_end(&mut buf).is_err() {
+    return String::new();
+  }
+  String::from_utf8_lossy(&buf).trim().chars().rev().take(500).collect::<String>().chars().rev().collect()
+}
+
+fn wait_until_ready(
+  port: u16,
+  deadline: Instant,
+  child: &mut Child,
+  log: &Option<File>,
+  log_path: &Path,
+) -> Result<(), String> {
   let address: std::net::SocketAddr = SocketAddrV4::new(Ipv4Addr::LOCALHOST, port).into();
   while Instant::now() < deadline {
+    // #346：子进程提前退出时立即失败，不再空等满 60 秒
+    match child.try_wait() {
+      Ok(Some(status)) => {
+        log_line(log, &format!("[shell] gateway exited early: {status}; log tail: {}", log_tail(log_path)));
+        return Err("server-exited".to_string());
+      }
+      Ok(None) => {}
+      Err(err) => return Err(format!("child-wait-failed: {err}")),
+    }
     if TcpStream::connect_timeout(&address, Duration::from_millis(300)).is_ok() {
-      return true;
+      return Ok(());
     }
     thread::sleep(Duration::from_millis(250));
   }
-  false
+  Err("server-timeout".to_string())
 }
 
 /// Python 解释器候选顺序：OPENPRISM_PYTHON 优先；Windows 优先 python，其余平台优先 python3。
@@ -209,10 +241,16 @@ fn start_local_server(log: &Option<File>) -> Result<(Url, Child), String> {
   let mut child = spawn_local_server(&root, &data_dir, port, log)?;
   log_line(&log, &format!("[shell] server port: {port}"));
 
-  if !wait_until_ready(port, Instant::now() + STARTUP_TIMEOUT) {
+  if let Err(reason) = wait_until_ready(
+    port,
+    Instant::now() + STARTUP_TIMEOUT,
+    &mut child,
+    log,
+    &base.join("desktop-server.log"),
+  ) {
     let _ = child.kill();
     let _ = child.wait();
-    return Err("server-timeout".to_string());
+    return Err(reason);
   }
 
   let url = match Url::parse(&format!("http://127.0.0.1:{port}/")) {
