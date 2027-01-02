@@ -639,7 +639,9 @@ def _queue_after_extract(ctx: Context, *, data: bytes, source_note: str) -> tupl
     try:
         unpack_archive(data, dest_root)
         root = _locate_skill_root(dest_root)
-        meta, _ = parse_frontmatter((root / "SKILL.md").read_text(encoding="utf-8", errors="replace"))
+        # #361：SKILL.md 只读一次，frontmatter 与正文共用
+        skill_md = (root / "SKILL.md").read_text(encoding="utf-8", errors="replace")
+        meta, _ = parse_frontmatter(skill_md)
         name = meta.get("name") or ""
         if not name:
             raise ArchiveError("SKILL.md 缺少 name")
@@ -653,7 +655,7 @@ def _queue_after_extract(ctx: Context, *, data: bytes, source_note: str) -> tupl
         sid = _create_skill_row(ctx.deps.db, ctx.uid, name=name[:200],
                                 description=meta.get("description", "")[:1024],
                                 when_to_use=meta.get("when_to_use", "")[:1024],
-                                body=(root / "SKILL.md").read_text(encoding="utf-8", errors="replace")[:MAX_PASTE_BYTES * 4],
+                                body=skill_md[:MAX_PASTE_BYTES * 4],
                                 status="installing", install_mode="local")
         skill_root = skill_dir(ctx.deps.config.data_dir, ctx.uid, sid)
         if skill_root.exists():
