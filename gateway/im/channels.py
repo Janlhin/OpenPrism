@@ -438,9 +438,11 @@ class TelegramAdapter(ImChannelAdapter):
     def fetch_batch(self) -> tuple[list[dict[str, Any]], Any]:
         if self._pending:
             return super().fetch_batch()
+        # getUpdates 会在服务端最长挂起 poll_timeout 秒，读超时需覆盖它并留出余量（#344）
         status, body = self.http_json(
             f"{self.api_base}/bot{self.token}/getUpdates",
             payload={"offset": self.offset, "timeout": self.poll_timeout, "allowed_updates": ["message"]},
+            timeout=float(self.poll_timeout) + 10.0,
         )
         if status >= 400 or body.get("ok") is False:
             desc = str(body.get("description") or "")
