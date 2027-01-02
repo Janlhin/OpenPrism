@@ -500,5 +500,24 @@ class MigrationTest(unittest.TestCase):
         self.assertEqual(list(self.data.rglob("rtc.db")), [])
 
 
+class SearchScanBudgetTest(RoutesBaseTest):
+    def test_search_source_bounds_scanned_rows(self) -> None:
+        # #355：扫描预算外的最旧行不再被冷门词全分区 LIKE 扫到
+        from gateway.routes.store import RouteStore
+
+        store = RouteStore(self.db)
+        with self.db.transaction() as conn:
+            conn.executemany(
+                "INSERT INTO ledger (uid, kind, source, ts, payload_json) VALUES (?, 'event', 'ui', ?, ?)",
+                [
+                    (UID1, 1000 + i, json.dumps({"category": "冷门标记" if i == 0 else f"普通{i}"}, ensure_ascii=False))
+                    for i in range(500)
+                ],
+            )
+        self.assertEqual(store.search_source(UID1, "ledger", "冷门标记", limit=50, scan_budget=50), [])
+        self.assertEqual(len(store.search_source(UID1, "ledger", "冷门标记", limit=50, scan_budget=500)), 1)
+        self.assertEqual(len(store.search_source(UID1, "ledger", "普通499", limit=50, scan_budget=50)), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

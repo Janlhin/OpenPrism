@@ -1210,9 +1210,14 @@ class RouteStore:
             ).fetchall()
         return [(str(r["date"]), int(r["n"])) for r in rows]
     def search_source(
-        self, uid: str, source: str, needle: str, *, limit: int = MAX_SEARCH_SCAN
+        self, uid: str, source: str, needle: str, *, limit: int = MAX_SEARCH_SCAN,
+        scan_budget: int = MAX_SEARCH_SCAN,
     ) -> list[dict[str, Any]]:
-        """SQL LIKE 预筛（强制 uid 归属 + 扫描上限），再由调用方做精确匹配。"""
+        """SQL LIKE 预筛（强制 uid 归属 + 扫描预算），再由调用方做精确匹配。
+
+        #355：先在子查询里按用户分区取最近 scan_budget 行，再在这些行上做 LIKE，
+        避免冷门词触发 10 万行全分区逐行 LIKE 扫描。
+        """
         spec = _SEARCH_SOURCES.get(source)
         if spec is None:
             raise ValueError(f"unknown search source: {source}")
@@ -1220,10 +1225,11 @@ class RouteStore:
         pattern = _like_pattern(needle)
         like_sql = " OR ".join(f"{col} LIKE ? ESCAPE '\\'" for col in cols)
         sql = (
-            f"SELECT * FROM {table} WHERE uid = ? AND ({like_sql}) {extra_where} "
-            f"ORDER BY {order_col} DESC LIMIT ?"
+            f"SELECT * FROM (SELECT * FROM {table} WHERE uid = ? {extra_where} "
+            f"ORDER BY {order_col} DESC LIMIT ?) "
+            f"WHERE ({like_sql}) ORDER BY {order_col} DESC LIMIT ?"
         )
-        args: list[Any] = [uid, *([pattern] * len(cols)), limit]
+        args: list[Any] = [uid, scan_budget, *([pattern] * len(cols)), limit]
         with self.transaction() as conn:
             rows = conn.execute(sql, args).fetchall()
         if source == "memory":
