@@ -140,16 +140,19 @@ def _load_flows_with_truncation(
 
 
 def _load_checkins(
-    ctx: Context, tz: int, *, start: str | None = None, end: str | None = None
+    ctx: Context, tz: int, *, start: str | None = None, end: str | None = None,
+    plans: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
-    return _load_checkins_with_truncation(ctx, tz, start=start, end=end)[0]
+    return _load_checkins_with_truncation(ctx, tz, start=start, end=end, plans=plans)[0]
 
 
 def _load_checkins_with_truncation(
-    ctx: Context, tz: int, *, start: str | None = None, end: str | None = None
+    ctx: Context, tz: int, *, start: str | None = None, end: str | None = None,
+    plans: list[dict[str, Any]] | None = None,
 ) -> tuple[list[dict[str, Any]], bool]:
     lo, hi = _date_bounds(start, end, tz) if start and end else (None, None)
-    titles = {p["planId"]: p["title"] for p in ctx.deps.db.list_plans(ctx.uid)}
+    rows_plans = plans if plans is not None else ctx.deps.db.list_plans(ctx.uid)
+    titles = {p["planId"]: p["title"] for p in rows_plans}
     rows = ctx.deps.db.list_ledger(
         ctx.uid, limit=MAX_SCAN_ROWS + 1, kind="checkin", ts_from=lo, ts_to=hi
     )
@@ -362,8 +365,9 @@ def get_journal_edition(ctx: Context) -> tuple[int, dict[str, Any]]:
     start, end, label = _parse_edition(kind, key)
     total_days = (datetime.strptime(end, "%Y-%m-%d") - datetime.strptime(start, "%Y-%m-%d")).days + 1
 
+    plans = ctx.deps.db.list_plans(ctx.uid)
     flows = _load_flows(ctx, tz, start=start, end=end)
-    checkins = _load_checkins(ctx, tz, start=start, end=end)
+    checkins = _load_checkins(ctx, tz, start=start, end=end, plans=plans)
     memories = _load_memories(ctx, tz=tz, start=start, end=end)
     entries_in, _ = ctx.store.list_journal(
         ctx.uid, date_from=start, date_to=end, limit=MAX_SCAN_ROWS
@@ -390,8 +394,8 @@ def get_journal_edition(ctx: Context) -> tuple[int, dict[str, Any]]:
     done_dates: dict[str, set[str]] = {}
     for c in checkins:
         done_dates.setdefault(c["planId"], set()).add(c["date"])
-    plan_titles = {p["planId"]: p["title"] for p in ctx.deps.db.list_plans(ctx.uid)}
-    plan_scopes = {p["planId"]: p["scope"] for p in ctx.deps.db.list_plans(ctx.uid)}
+    plan_titles = {p["planId"]: p["title"] for p in plans}
+    plan_scopes = {p["planId"]: p["scope"] for p in plans}
     habit_summary = [
         {"planId": pid, "title": plan_titles.get(pid, pid), "doneDays": len(dates),
          "scope": plan_scopes.get(pid, "day")}
