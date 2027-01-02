@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import io
 import json
+import threading
 import unittest
 import urllib.error
 from typing import Any, Callable
@@ -520,6 +521,95 @@ class ImChannelTest(unittest.TestCase):
         self.assertEqual(handled, 2)
         self.assertEqual(adapter._pending, [])
         self.assertEqual(adapter._cursor, 2)
+
+    # ── 16. #342：同通道并发 poll 单飞，10 并发只处理一次 ────────
+    def test_concurrent_poll_single_flight_per_channel(self) -> None:
+        reg = self._fresh_registry()
+        updates = [_tg_update(100, "第一条"), _tg_update(101, "第二条")]
+        http = FakeHttp(lambda url, body, headers: (
+            (200, {"ok": True, "result": updates}) if url.endswith("/getUpdates")
+            else (200, {"ok": True, "result": {"message_id": "out-1"}})
+        ))
+        reg.register_default("telegram", token="123456:ABC-def", urlopen=http)
+        reg.bind("telegram", "1", "u-carol")
+
+        ready = threading.Barrier(2, timeout=10)
+        release = threading.Event()
+        results: list[int | None] = [None] * 10
+        replies: list[str] = []
+        tool_writes: list[str] = []
+        errors: list[BaseException] = []
+
+        def on_message(message: Any) -> str:
+            if message.msg_id == "100":
+                ready.wait()
+                self.assertTrue(release.wait(10))
+            tool_writes.append(message.msg_id)
+            replies.append(message.text)
+            return f"reply:{message.msg_id}"
+
+        def poll(index: int) -> None:
+            try:
+                results[index] = reg.poll_once("telegram", on_message=on_message)
+            except BaseException as exc:  # 线程内异常不在主测试自动失败
+                errors.append(exc)
+
+        leader = threading.Thread(target=poll, args=(0,))
+        leader.start()
+        try:
+            ready.wait()  # 首轮 poll 已持锁并停在首条消息处理中
+        except threading.BrokenBarrierError:
+            self.assertEqual(errors, [])
+            raise
+        followers = [threading.Thread(target=poll, args=(i,)) for i in range(1, 10)]
+        for t in followers:
+            t.start()
+        for t in followers:
+            t.join(timeout=10)
+        self.assertFalse(any(t.is_alive() for t in followers))
+        release.set()
+        leader.join(timeout=10)
+        self.assertFalse(leader.is_alive())
+        self.assertEqual(errors, [])
+
+        self.assertEqual(results, [2] + [0] * 9)
+        self.assertEqual(tool_writes, ["100", "101"])
+        self.assertEqual(replies, ["第一条", "第二条"])
+        self.assertEqual([r["url"].rsplit("/", 1)[-1] for r in http.requests],
+                         ["getUpdates", "sendMessage", "sendMessage"])
+        self.assertEqual(len(reg.ledger.list_receipts()), 2)
+
+    # ── 17. #342：单飞锁按通道隔离，不同通道可同时外呼 ────────────
+    def test_poll_lock_is_per_channel(self) -> None:
+        reg = self._fresh_registry()
+        both = threading.Barrier(2, timeout=10)
+
+        def handler(url: str, body: dict, headers: dict) -> tuple[int, Any]:
+            both.wait()
+            return 200, {"ok": True, "result": []}
+
+        http = FakeHttp(handler)
+        reg.register_default("telegram", token="123456:ABC-def", urlopen=http)
+        reg.register_default("wechat", bot_token="bot-t", urlopen=http)
+        reg.bind("telegram", "1", "u-carol")
+        reg.bind("wechat", "wx-user-1", "u-alice")
+        results: dict[str, int] = {}
+        errors: list[BaseException] = []
+
+        def poll(channel: str) -> None:
+            try:
+                results[channel] = reg.poll_once(channel, on_message=lambda m: "ok")
+            except BaseException as exc:
+                errors.append(exc)
+
+        threads = [threading.Thread(target=poll, args=(ch,)) for ch in ("telegram", "wechat")]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=10)
+        self.assertFalse(any(t.is_alive() for t in threads))
+        self.assertEqual(errors, [])
+        self.assertEqual(results, {"telegram": 0, "wechat": 0})
 
 
 if __name__ == "__main__":

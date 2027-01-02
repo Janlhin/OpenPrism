@@ -240,24 +240,27 @@ class WeChatILinkAdapter(ImChannelAdapter):
         }
 
     def fetch_batch(self) -> tuple[list[dict[str, Any]], Any]:
-        if self._pending:
-            return super().fetch_batch()
+        with self._state_lock:
+            if self._pending:
+                return super().fetch_batch()
+            buf = self.get_updates_buf
         status, body = self.http_json(
             f"{self.base_url}/ilink/bot/getupdates",
-            payload={"get_updates_buf": self.get_updates_buf},
+            payload={"get_updates_buf": buf},
             headers=self._auth_headers(),
         )
         self._check_business_error(status, body)
         msgs = [m for m in (body.get("msgs") or []) if isinstance(m, Mapping)]
-        cursor = str(body.get("next_cursor") or body.get("get_updates_buf") or self.get_updates_buf)
+        cursor = str(body.get("next_cursor") or body.get("get_updates_buf") or buf)
         return msgs, cursor
 
     def commit_cursor(self, cursor: Any) -> None:
-        if isinstance(cursor, int):
-            super().commit_cursor(cursor)
-        else:
-            self.get_updates_buf = str(cursor)
-            self._cursor = cursor
+        with self._state_lock:
+            if isinstance(cursor, int):
+                super().commit_cursor(cursor)
+            else:
+                self.get_updates_buf = str(cursor)
+                self._cursor = cursor
 
     def _send_chunk(self, binding: BindingRecord, text: str) -> ChunkAck:
         body = {
@@ -367,10 +370,12 @@ class QQAdapter(ImChannelAdapter):
             url = f"{self.api_base}/v2/groups/{group_id}/messages"
         else:
             url = f"{self.api_base}/v2/users/{binding.bind_key}/messages"
-        self._msg_seq += 1
+        with self._state_lock:
+            self._msg_seq += 1
+            msg_seq = self._msg_seq
         status, body = self.http_json(
             url,
-            payload={"content": text, "msg_seq": self._msg_seq},
+            payload={"content": text, "msg_seq": msg_seq},
             headers={"Authorization": self._bot_auth(), "Content-Type": "application/json"},
         )
         if status >= 400:
@@ -436,11 +441,13 @@ class TelegramAdapter(ImChannelAdapter):
         }
 
     def fetch_batch(self) -> tuple[list[dict[str, Any]], Any]:
-        if self._pending:
-            return super().fetch_batch()
+        with self._state_lock:
+            if self._pending:
+                return super().fetch_batch()
+            offset = self.offset
         status, body = self.http_json(
             f"{self.api_base}/bot{self.token}/getUpdates",
-            payload={"offset": self.offset, "timeout": self.poll_timeout, "allowed_updates": ["message"]},
+            payload={"offset": offset, "timeout": self.poll_timeout, "allowed_updates": ["message"]},
         )
         if status >= 400 or body.get("ok") is False:
             desc = str(body.get("description") or "")
@@ -448,15 +455,16 @@ class TelegramAdapter(ImChannelAdapter):
             raise ImAdapterError(code, desc, status=status, retryable=status >= 500)
         updates = [u for u in (body.get("result") or []) if isinstance(u, Mapping)]
         # 仅计算候选游标，绝不在此推进 self.offset
-        next_offset = max((int(u.get("update_id") or 0) + 1 for u in updates), default=self.offset)
+        next_offset = max((int(u.get("update_id") or 0) + 1 for u in updates), default=offset)
         return updates, next_offset
 
     def commit_cursor(self, cursor: Any) -> None:
-        if isinstance(cursor, int):
-            self.offset = max(self.offset, cursor)
-            self._cursor = self.offset
-        else:
-            super().commit_cursor(cursor)
+        with self._state_lock:
+            if isinstance(cursor, int):
+                self.offset = max(self.offset, cursor)
+                self._cursor = self.offset
+            else:
+                super().commit_cursor(cursor)
 
     def _send_chunk(self, binding: BindingRecord, text: str) -> ChunkAck:
         chat_id = binding.extra.get("chat_id") or binding.bind_key
@@ -619,7 +627,8 @@ class WhatsAppAdapter(ImChannelAdapter):
                     continue
                 for status in value.get("statuses") or []:
                     if isinstance(status, Mapping):
-                        self.delivery_updates.append(dict(status))
+                        with self._state_lock:
+                            self.delivery_updates.append(dict(status))
                 for message in value.get("messages") or []:
                     if not isinstance(message, Mapping) or message.get("type") != "text":
                         continue
@@ -637,8 +646,9 @@ class WhatsAppAdapter(ImChannelAdapter):
         return None
 
     def pop_delivery_updates(self) -> list[dict[str, Any]]:
-        updates = list(self.delivery_updates)
-        self.delivery_updates.clear()
+        with self._state_lock:
+            updates = list(self.delivery_updates)
+            self.delivery_updates.clear()
         return updates
 
     def _send_chunk(self, binding: BindingRecord, text: str) -> ChunkAck:

@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import re
 import secrets
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -500,6 +501,8 @@ class ImChannelAdapter(ABC):
         self._seen_order: deque[str] = deque()
         self._seen_store = seen_store
         self._pending: list[dict[str, Any]] = []
+        self._state_lock = threading.RLock()  # #342：保护适配器可变状态
+        self._poll_lock = threading.Lock()  # #342：每通道 poll 非阻塞单飞
         self.last_bind_error: str | None = None
 
     # ── HTTP 传输（仅标准库；不手动设置 Content-Length） ─────────
@@ -699,17 +702,20 @@ class ImChannelAdapter(ABC):
     ) -> None:
         """回调通道入口：先验签再入队，由 drain_inbound 保证处理后确认。"""
         self.verify_inbound(payload, headers or {}, raw_body)
-        self._pending.append({"payload": dict(payload), "headers": dict(headers or {}), "raw_body": raw_body})
+        with self._state_lock:
+            self._pending.append({"payload": dict(payload), "headers": dict(headers or {}), "raw_body": raw_body})
 
     def fetch_batch(self) -> tuple[list[dict[str, Any]], Any]:
         """返回 (本批原始项, 新游标)；回调通道使用待处理队列，长轮询子类覆盖。"""
-        return list(self._pending), len(self._pending)
+        with self._state_lock:
+            return list(self._pending), len(self._pending)
 
     def commit_cursor(self, cursor: Any) -> None:
         """仅在整批处理成功后被调用；回调通道此时才出队。"""
-        if cursor:
-            del self._pending[: int(cursor)]
-        self._cursor = (self._cursor or 0) + int(cursor or 0)
+        with self._state_lock:
+            if cursor:
+                del self._pending[: int(cursor)]
+            self._cursor = (self._cursor or 0) + int(cursor or 0)
 
     def _message_key(self, raw: Mapping[str, Any]) -> str:
         value = raw.get("payload") if "payload" in raw else raw
@@ -723,24 +729,43 @@ class ImChannelAdapter(ABC):
     def _seen_has(self, key: str) -> bool:
         if self._seen_store is not None and self._seen_store.contains(key):
             return True
-        return key in self._seen
+        with self._state_lock:
+            return key in self._seen
+
+    def _seen_claim(self, key: str) -> bool:
+        """#342：处理前原子登记去重键；首次见到返回 True。"""
+        if not key:
+            return True
+        if self._seen_store is not None and self._seen_store.contains(key):
+            return False
+        with self._state_lock:
+            if key in self._seen:
+                return False
+            self._seen.add(key)
+            return True
+
+    def _seen_release(self, keys: list[str]) -> None:
+        """#121/#145：处理失败时回滚本批已登记的去重键，留待重试。"""
+        with self._state_lock:
+            self._seen.difference_update(keys)
 
     def _seen_remember(self, keys: list[str]) -> None:
         valid = [key for key in keys if key]
         if not valid:
             return
-        for key in valid:
-            self._seen.add(key)
-            self._seen_order.append(key)
-        while len(self._seen_order) > SEEN_MEM_LIMIT:
-            self._seen.discard(self._seen_order.popleft())
-        if self._seen_store is not None:
-            add_many = getattr(self._seen_store, "add_many", None)
-            if callable(add_many):
-                add_many(valid)
-            else:
-                for key in valid:
-                    self._seen_store.add(key)
+        with self._state_lock:
+            for key in valid:
+                self._seen.add(key)
+                self._seen_order.append(key)
+            while len(self._seen_order) > SEEN_MEM_LIMIT:
+                self._seen.discard(self._seen_order.popleft())
+            if self._seen_store is not None:
+                add_many = getattr(self._seen_store, "add_many", None)
+                if callable(add_many):
+                    add_many(valid)
+                else:
+                    for key in valid:
+                        self._seen_store.add(key)
 
     def drain_inbound(
         self,
@@ -748,30 +773,42 @@ class ImChannelAdapter(ABC):
         *,
         max_batches: int = 1,
     ) -> int:
-        """#121/#145：逐条处理，全部成功后才推进游标/offset；异常不推进、不入 seen。"""
-        handled = 0
-        for _ in range(max(1, max_batches)):
-            batch, cursor = self.fetch_batch()
-            if not batch:
-                continue
-            pending_seen: list[str] = []
-            for raw in batch:
-                key = self._message_key(raw) if isinstance(raw, Mapping) else ""
-                if key and self._seen_has(key):
+        """#121/#145：逐条处理，全部成功后才推进游标/offset；异常不推进、不入 seen；#342 单飞。"""
+        if not self._poll_lock.acquire(blocking=False):
+            return 0
+        try:
+            handled = 0
+            for _ in range(max(1, max_batches)):
+                batch, cursor = self.fetch_batch()
+                if not batch:
                     continue
-                payload = raw.get("payload") if isinstance(raw, Mapping) and "payload" in raw else raw
-                headers = raw.get("headers") if isinstance(raw, Mapping) and "headers" in raw else {}
-                raw_body = raw.get("raw_body") if isinstance(raw, Mapping) else None
-                inbound = self.parse_inbound(payload, headers=headers, raw_body=raw_body)
-                if inbound is not None and inbound.uid:
-                    on_message(inbound)
-                    handled += 1
-                if key:
-                    pending_seen.append(key)
-            # 只有循环完整结束才标记 seen 并推进游标
-            self._seen_remember(pending_seen)
-            self.commit_cursor(cursor)
-        return handled
+                pending_seen: list[str] = []
+                claimed: list[str] = []
+                try:
+                    for raw in batch:
+                        key = self._message_key(raw) if isinstance(raw, Mapping) else ""
+                        if key and not self._seen_claim(key):
+                            continue
+                        if key:
+                            claimed.append(key)
+                        payload = raw.get("payload") if isinstance(raw, Mapping) and "payload" in raw else raw
+                        headers = raw.get("headers") if isinstance(raw, Mapping) and "headers" in raw else {}
+                        raw_body = raw.get("raw_body") if isinstance(raw, Mapping) else None
+                        inbound = self.parse_inbound(payload, headers=headers, raw_body=raw_body)
+                        if inbound is not None and inbound.uid:
+                            on_message(inbound)
+                            handled += 1
+                        if key:
+                            pending_seen.append(key)
+                    # 只有循环完整结束才标记 seen 并推进游标
+                    self._seen_remember(pending_seen)
+                    self.commit_cursor(cursor)
+                except BaseException:
+                    self._seen_release(claimed)
+                    raise
+            return handled
+        finally:
+            self._poll_lock.release()
 
 
 def safe_equals(left: str | None, right: str | None) -> bool:
