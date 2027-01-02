@@ -137,6 +137,9 @@ class GatewayDB:
         conn = sqlite3.connect(str(self.path), timeout=15.0)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA foreign_keys = ON")
+        # #331：WAL 下 synchronous=NORMAL（1）即可保证进程异常退出后已提交写入可读回，
+        # 避免每次提交 FULL 刷盘
+        conn.execute("PRAGMA synchronous = NORMAL")
         return conn
 
     @contextmanager

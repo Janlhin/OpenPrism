@@ -437,5 +437,18 @@ class MigrationTest(unittest.TestCase):
         self.assertEqual(list(self.data.rglob("rtc.db")), [])
 
 
+class GatewayDbPragmaTest(RoutesBaseTest):
+    def test_connect_uses_wal_and_normal_synchronous(self) -> None:
+        # #331：WAL + synchronous=NORMAL（1），进程异常退出后已提交写入仍可读回
+        conn = self.db.connect()
+        try:
+            self.assertEqual(conn.execute("PRAGMA synchronous").fetchone()[0], 1)
+            self.assertEqual(conn.execute("PRAGMA journal_mode").fetchone()[0].lower(), "wal")
+        finally:
+            conn.close()
+        self.db.append_ledger(UID1, "event", {"category": "餐饮"})
+        self.assertEqual(len(self.db.list_ledger(UID1, limit=10)), 1)
+
+
 if __name__ == "__main__":
     unittest.main()
