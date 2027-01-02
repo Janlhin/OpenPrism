@@ -1114,6 +1114,60 @@ class ProgressHubBoundsTest(SyncRoutesBaseTest):
                 hub.emit("u/s", {"phase": "copyin", "percent": i})
             self.assertEqual(len(entry.subscribers), 0)  # 消费慢的订阅者全部注销
 
+    def test_evicted_subscriber_receives_terminate(self) -> None:
+        hub = SK.ProgressHub()
+        with mock.patch.object(SK, "MAX_SUBSCRIBERS_PER_ENTRY", 2):
+            subs = [hub.subscribe("u/cap") for _ in range(3)]
+        self.assertIs(subs[0].get_nowait(), SK._TERMINATE)  # 超量淘汰最早订阅者
+        self.assertTrue(subs[1].empty() and subs[2].empty())
+        with mock.patch.object(SK, "MAX_SUBSCRIBER_QUEUE", 2):
+            slow = hub.subscribe("u/slow")
+        for i in range(4):
+            hub.emit("u/slow", {"phase": "copyin", "percent": i})
+        items = []
+        while not slow.empty():
+            items.append(slow.get_nowait())
+        self.assertEqual([e.get("percent") if isinstance(e, dict) else e for e in items], [1, SK._TERMINATE])  # 满队列挤出旧事件腾位给终态
+
+    def test_ttl_and_lru_eviction_terminate_subscribers(self) -> None:
+        hub = SK.ProgressHub()
+        with mock.patch.object(SK, "MAX_HUB_ENTRIES", 1), mock.patch.object(SK, "HUB_ENTRY_TTL_S", 0.02):
+            lru_sub = hub.subscribe("u/lru")
+            ttl_sub = hub.subscribe("u/ttl")  # 插入挤掉 LRU 条目 u/lru
+            self.assertIs(lru_sub.get_nowait(), SK._TERMINATE)
+            self.assertTrue(ttl_sub.empty())
+            time.sleep(0.04)
+            hub.snapshot("u/fresh")  # 触发 TTL 淘汰
+        self.assertIs(ttl_sub.get_nowait(), SK._TERMINATE)
+
+    def test_progress_stream_closes_when_subscriber_evicted(self) -> None:
+        sid = SK._create_skill_row(self.db, UID1, name="sse-evict", description="",
+                                   when_to_use="", body="x", status="installing", install_mode="local")
+        key = f"{UID1}/{sid}"
+        orig = SK.HUB.subscribe
+        other: list[Any] = []
+
+        def evicting_subscribe(k: str) -> Any:
+            sub = orig(k)
+            other.append(SK.ProgressHub.subscribe(SK.HUB, k))  # 第二路订阅触发上限淘汰第一路
+            return sub
+
+        with mock.patch.object(SK, "MAX_SUBSCRIBERS_PER_ENTRY", 1), \
+                mock.patch.object(SK.HUB, "subscribe", evicting_subscribe):
+            chunks = list(SK.progress_stream(UID1, sid, self.db) or [])
+        self.assertEqual(chunks, [])  # 收到终态立即结束，不进入心跳循环
+        self.assertTrue(other[0].empty())
+        self.assertEqual(SK.HUB._entries[key].subscribers, other)
+        SK.HUB.unsubscribe(key, other[0])
+
+    def test_terminal_emit_still_delivers_event_then_terminate(self) -> None:
+        hub = SK.ProgressHub()
+        sub = hub.subscribe("u/done")
+        hub.emit("u/done", {"phase": "done", "percent": 100})
+        self.assertEqual(sub.get_nowait().get("phase"), "done")
+        self.assertIs(sub.get_nowait(), SK._TERMINATE)
+        self.assertTrue(sub.empty())
+
     def test_pipeline_exception_converges_to_readable_summary(self) -> None:
         sid = SK._create_skill_row(self.db, UID1, name="boom-skill", description="",
                                    when_to_use="", body="x", status="installing", install_mode="local")
