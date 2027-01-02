@@ -260,8 +260,7 @@ export function Chat({
   const loadOlder = useCallback(
     async (cid: string) => {
       if (loadingOlderRef.current || historyEndRef.current || loadedCidRef.current !== cid) return;
-      const loaded = loadedRef.current;
-      const before = loaded.length > 0 ? (loaded[0]!.seq ?? 0) : 0;
+      const before = loadedRef.current[0]?.seq ?? 0;
       if (before <= 0) {
         historyEndRef.current = true;
         setHistoryEnd(true);
@@ -270,19 +269,28 @@ export function Chat({
       loadingOlderRef.current = true;
       try {
         const older = await api.conversationEvents(cid, { before, limit: EVENTS_PAGE_SIZE });
+        if (loadedCidRef.current !== cid) return; // 等待期间切走会话：丢弃旧请求结果
         if (older.length === 0) {
           historyEndRef.current = true;
           setHistoryEnd(true);
           return;
         }
+        // await 期间 loadEvents 可能已刷新尾部事件：重读最新 loaded 并按 seq 去重合并
+        const tail = loadedRef.current;
+        const olderSeqs = new Set(older.map((e) => e.seq));
+        const merged = older.concat(tail.filter((e) => e.seq === undefined || !olderSeqs.has(e.seq)));
         if (scrollRef.current) pendingHeightRef.current = scrollRef.current.scrollHeight;
         keepScrollRef.current = true;
-        loadedRef.current = older.concat(loaded);
-        setItems(foldEvents(loadedRef.current, switchesRef.current, agentName, agentIdAtRef.current));
+        loadedRef.current = merged;
+        setItems(foldEvents(merged, switchesRef.current, agentName, agentIdAtRef.current));
         if (older.length < EVENTS_PAGE_SIZE) {
           historyEndRef.current = true;
           setHistoryEnd(true);
         }
+      } catch (error) {
+        // 请求失败时标记尚未生效，仍复位以防遗留的保持标记误导下次滚动
+        keepScrollRef.current = false;
+        throw error;
       } finally {
         loadingOlderRef.current = false;
       }
@@ -817,7 +825,7 @@ export function Chat({
           ref={scrollRef}
           onScroll={() => {
             const el = scrollRef.current;
-            if (el && el.scrollTop < 80 && activeConvId) void loadOlder(activeConvId);
+            if (el && el.scrollTop < 80 && activeConvId) void loadOlder(activeConvId).catch(() => undefined);
           }}
         >
           {!historyEnd && <div className="py-1 text-center text-xs text-ink3">上滑加载更早的消息…</div>}
