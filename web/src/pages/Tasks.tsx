@@ -144,7 +144,7 @@ function reverseMapTrigger(t: TaskTriggerLoose | undefined): SchedState {
     minuteOfHour: 0,
     weekdays: WORKDAYS,
     monthDay: 1,
-    // eslint-disable-next-line no-restricted-syntax -- 壳内本地定时提醒的默认触发时刻（明天 09:00），属本地提醒调度链路，非 today/日差语义
+    // oxlint-disable-next-line zero-clock/no-client-clock -- 壳内本地定时提醒的默认触发时刻（明天 09:00），属本地提醒调度链路，非 today/日差语义
     onceDate: localDateStr(new Date(Date.now() + 86400000)),
     onceHour: 9,
     onceMinute: 0,
@@ -169,7 +169,7 @@ function reverseMapTrigger(t: TaskTriggerLoose | undefined): SchedState {
     case "monthly":
       return { ...base, kind: "monthly", monthDay: t.day ?? 1, hour, minuteOfHour };
     case "once": {
-      // eslint-disable-next-line no-restricted-syntax -- 壳内本地定时提醒：缺省触发时刻回退，属本地提醒调度链路
+      // oxlint-disable-next-line zero-clock/no-client-clock -- 壳内本地定时提醒：缺省触发时刻回退，属本地提醒调度链路
       const d = new Date(t.at ?? Date.now() + 86400000);
       return {
         ...base,
@@ -216,7 +216,7 @@ function buildSchedTrigger(s: SchedState): TaskTriggerLoose | null {
       return { kind: "monthly", day: s.monthDay, time: createTime };
     case "once": {
       const at = new Date(`${s.onceDate}T${pad(s.onceHour)}:${pad(s.onceMinute)}:${pad(s.onceSecond)}`).getTime();
-      // eslint-disable-next-line no-restricted-syntax -- 过去时刻校验（本地提醒不可设在过去），相对时长语义
+      // oxlint-disable-next-line zero-clock/no-client-clock -- 过去时刻校验（本地提醒不可设在过去），相对时长语义
       if (s.onceDate === "" || !Number.isFinite(at) || at <= Date.now()) return null;
       return { kind: "once", at };
     }
@@ -224,7 +224,7 @@ function buildSchedTrigger(s: SchedState): TaskTriggerLoose | null {
       if (s.customEnd === "date" && s.customEndDate === "") return null;
       const every = Math.max(1, Math.floor(s.customEvery) || 1);
       const timed = isTimedUnit(s.customUnit);
-      // eslint-disable-next-line no-restricted-syntax -- 壳内本地提醒「从现在起算」的锚点，属本地提醒调度链路，非 today/日差语义
+      // oxlint-disable-next-line zero-clock/no-client-clock -- 壳内本地提醒「从现在起算」的锚点，属本地提醒调度链路，非 today/日差语义
       const start = new Date();
       if (timed) start.setHours(s.hour, s.minuteOfHour, 0, 0); // 天及以上锚今天 HH:mm；分钟/小时从现在起算
       const endTs = s.customEnd === "date" ? new Date(`${s.customEndDate}T23:59:59`).getTime() : undefined; // 含结束日当天
@@ -842,7 +842,7 @@ export function Tasks({ unread, onUnreadChange }: { unread: number; onUnreadChan
               await api3.runTask(task.id);
               setMessage("已触发，执行中…（跑完在这里报结果，回复落「定时提醒」会话）");
               if (pollRef.current !== null) window.clearInterval(pollRef.current);
-              const startedAt = Date.now(); // eslint-disable-line no-restricted-syntax -- 非日期语义：轮询超时计时（90 秒）
+              const startedAt = Date.now(); // oxlint-disable-line zero-clock/no-client-clock -- 非日期语义：轮询超时计时（90 秒）
               pollRef.current = window.setInterval(async () => {
                 const runs = await api3.taskRuns(task.id).catch(() => null);
                 if (runs === null) return; // 网络抖动：等下一轮
@@ -855,7 +855,7 @@ export function Tasks({ unread, onUnreadChange }: { unread: number; onUnreadChan
                   else setMessage("✅ 已完成——回复在「定时提醒」会话和通知里");
                   void reload(); // 刷新任务行的「上次失败」徽标
                 } else {
-                  const elapsed = Date.now() - startedAt; // eslint-disable-line no-restricted-syntax -- 非日期语义：轮询超时判断（90 秒）
+                  const elapsed = Date.now() - startedAt; // oxlint-disable-line zero-clock/no-client-clock -- 非日期语义：轮询超时判断（90 秒）
                   if (elapsed > 90_000) {
                     if (pollRef.current !== null) window.clearInterval(pollRef.current);
                     pollRef.current = null;

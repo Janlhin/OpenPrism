@@ -444,7 +444,7 @@ export function IM() {
 
   const bound = state?.bound === true && state.state === "active";
   const expired = state?.bound === true && state.state === "expired";
-  // eslint-disable-next-line no-restricted-syntax -- 非日期语义：会话健康度的相对时长（距今多久没消息），today/日差仍来自服务端
+  // oxlint-disable-next-line zero-clock/no-client-clock -- 非日期语义：会话健康度的相对时长（距今多久没消息），today/日差仍来自服务端
   const health = bound && state !== null ? contextHealth(state.lastMsgTs, Date.now()) : null;
 
   return (

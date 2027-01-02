@@ -952,7 +952,7 @@ function ChecklistWidgetCard({
     const newId =
       typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
         ? crypto.randomUUID().slice(0, 8)
-        : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`; // eslint-disable-line no-restricted-syntax -- 非日期语义：本地清单项的兜底唯一 key，不做日期计算
+        : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`; // oxlint-disable-line zero-clock/no-client-clock -- 非日期语义：本地清单项的兜底唯一 key，不做日期计算
     onUpdate([...payload.items, { id: newId, text, done: false }]);
     setDraft("");
   };
@@ -1076,7 +1076,7 @@ export function Today({ onOpenExperiments }: { onOpenExperiments?: () => void } 
   // 返回 Promise（2026-10-01 打卡即显）：行内乐观翻转后要等新数据落地再解锁，避免解锁瞬间仍在旧 props 上吃到二击
   const reload = useCallback(async () => {
     const reqId = ++todayReqRef.current;
-    lastRefreshRef.current = Date.now(); // eslint-disable-line no-restricted-syntax -- 非日期语义：刷新节流计时
+    lastRefreshRef.current = Date.now(); // oxlint-disable-line zero-clock/no-client-clock -- 非日期语义：刷新节流计时
     try {
       const next = normalizeToday(await api.today());
       if (reqId === todayReqRef.current) {
@@ -1167,7 +1167,7 @@ export function Today({ onOpenExperiments }: { onOpenExperiments?: () => void } 
   // 切回标签页静默刷新（>15s 节流，保证微信端打卡后回到网页即刻同步）
   useEffect(() => {
     const onVis = () => {
-      // eslint-disable-next-line no-restricted-syntax -- 非日期语义：>15s 静默刷新节流
+      // oxlint-disable-next-line zero-clock/no-client-clock -- 非日期语义：>15s 静默刷新节流
       if (document.visibilityState === "visible" && Date.now() - lastRefreshRef.current > 15000) {
         void refreshAll();
       }
@@ -1335,7 +1335,7 @@ export function Today({ onOpenExperiments }: { onOpenExperiments?: () => void } 
   const done30d = (p: TodayView["plans"][number]): boolean =>
     p.state === "done" &&
     p.doneAt !== undefined &&
-    // eslint-disable-next-line no-restricted-syntax -- 非日期语义：已完成列表的 30 天滚动窗口（时长），today/日差仍来自服务端
+    // oxlint-disable-next-line zero-clock/no-client-clock -- 非日期语义：已完成列表的 30 天滚动窗口（时长），today/日差仍来自服务端
     p.doneAt >= Date.now() - 30 * 86400000;
   // 谓词表 = 角标计数与列表过滤的唯一来源（评审 M1：双份维护必漂移）
   const TAB_PRED: Record<typeof planTab, (p: TodayView["plans"][number]) => boolean> = {
