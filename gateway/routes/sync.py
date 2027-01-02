@@ -24,10 +24,11 @@ import sqlite3
 import subprocess
 import sys
 import threading
+import time
 import urllib.parse
 import uuid
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Callable, Iterable
 
 from ..db import GatewayDB, now_ms
 from . import crypto, netguard
@@ -45,6 +46,17 @@ APPLY_PRIMARY_KEYS = {"plans": "plan_id", "containers": "container_id"}
 
 _INGEST_LOCKS: dict[str, threading.Lock] = {}
 _INGEST_LOCKS_GUARD = threading.Lock()
+
+# #360：overview 短 TTL 缓存；写操作经 registry.dispatch 统一失效
+OVERVIEW_TTL_SECONDS = 8.0
+_OVERVIEW_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
+_OVERVIEW_LOCK = threading.Lock()
+_overview_clock: Callable[[], float] = time.monotonic
+
+
+def invalidate_overview(uid: str) -> None:
+    with _OVERVIEW_LOCK:
+        _OVERVIEW_CACHE.pop(uid, None)
 
 
 def _uid_lock(uid: str) -> threading.Lock:  # #83：按 uid 串行化
@@ -428,6 +440,11 @@ def _with_remote_state(row: dict[str, Any], repo: Path) -> dict[str, Any]:
 
 
 def get_sync_overview(ctx: Context) -> tuple[int, dict[str, Any]]:
+    now = _overview_clock()
+    with _OVERVIEW_LOCK:
+        hit = _OVERVIEW_CACHE.get(ctx.uid)
+        if hit is not None and now - hit[0] < OVERVIEW_TTL_SECONDS:
+            return 200, hit[1]
     settings = _settings_row(ctx.deps.db, ctx.uid)
     with ctx.deps.db.transaction() as conn:
         rows = [dict(r) for r in conn.execute(
@@ -443,14 +460,13 @@ def get_sync_overview(ctx: Context) -> tuple[int, dict[str, Any]]:
     dirty = False
     if repo is not None:
         try:
-            _git(["rev-parse", "--git-dir"], cwd=repo, timeout=10)
             dirty = _git(["status", "--porcelain"], cwd=repo, timeout=10).strip() != ""
             remotes = [_with_remote_state(row, repo) for row in rows]
         except _GitFailure:
             remotes = [_remote_view(row) for row in rows]
     else:
         remotes = [_remote_view(row) for row in rows]
-    return 200, {
+    body = {
         "enabled": bool(settings["enabled"]),
         "repoDir": settings["repo_dir"],
         "branch": branch,
@@ -460,6 +476,9 @@ def get_sync_overview(ctx: Context) -> tuple[int, dict[str, Any]]:
         "authorEmail": settings["author_email"],
         "remotes": remotes,
     }
+    with _OVERVIEW_LOCK:
+        _OVERVIEW_CACHE[ctx.uid] = (_overview_clock(), body)
+    return 200, body
 
 
 def put_sync_settings(ctx: Context) -> tuple[int, dict[str, Any]]:

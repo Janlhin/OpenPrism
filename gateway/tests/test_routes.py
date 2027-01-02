@@ -437,5 +437,44 @@ class MigrationTest(unittest.TestCase):
         self.assertEqual(list(self.data.rglob("rtc.db")), [])
 
 
+class SyncOverviewCacheTest(RoutesBaseTest):
+    def test_overview_ttl_cache_write_invalidation_and_expiry(self) -> None:
+        # #360：TTL 内命中缓存不启动 git，写操作后与 TTL 到期后重新探测
+        from unittest import mock
+        from gateway.routes import sync as SYNC
+        from gateway.routes.store import RouteStore
+
+        RouteStore(self.db)
+        self.addCleanup(SYNC.invalidate_overview, UID1)
+        SYNC.invalidate_overview(UID1)
+        repo = SYNC._allowed_repo_root(self.data, UID1) / "demo"
+        repo.mkdir(parents=True)
+        SYNC._save_settings(self.db, UID1, {"repo_dir": str(repo)})
+        calls: list[list[str]] = []
+
+        def fake_git(args: list[str], **kwargs: Any) -> str:
+            calls.append(args)
+            return ""
+
+        now = [100.0]
+        with mock.patch.object(SYNC, "_git", fake_git), mock.patch.object(SYNC, "_overview_clock", lambda: now[0]):
+            status, first = self.call("GET", "/api/sync/overview")
+            self.assertEqual(status, 200)
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(calls[0][:2], ["status", "--porcelain"])
+            status, second = self.call("GET", "/api/sync/overview")
+            self.assertEqual((status, second), (200, first))
+            self.assertEqual(len(calls), 1)
+
+            status, _ = self.call("PUT", "/api/sync/settings", {"repoDir": str(repo)})
+            self.assertEqual(status, 200)
+            self.call("GET", "/api/sync/overview")
+            self.assertEqual(len(calls), 2)
+
+            now[0] = 200.0
+            self.call("GET", "/api/sync/overview")
+            self.assertEqual(len(calls), 3)
+
+
 if __name__ == "__main__":
     unittest.main()

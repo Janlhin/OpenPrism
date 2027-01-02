@@ -224,7 +224,10 @@ def dispatch(
             deps=resolved,
             store=store,
         )
-        return route.handler(ctx)
+        result = route.handler(ctx)
+        if route.name.startswith("sync.") and route.name != "sync.overview":
+            SYNC.invalidate_overview(uid)
+        return result
     except H.RouteError as exc:
         return exc.status, {"error": exc.message, "code": exc.code}
     except RtcContractError as exc:
