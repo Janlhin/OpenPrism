@@ -11,7 +11,10 @@ import os
 import select
 import socket
 import sys
+import threading
+import time
 import uuid
+from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Mapping
@@ -69,6 +72,12 @@ class GatewayApp:
         self.im = ImRegistry(ledger=DbReceiptLedger(self.db), bindings=PersistentBindingStore(self.db))
         self.log_dir = config.data_dir / "conversations"
         self.log_dir.mkdir(parents=True, exist_ok=True)
+        # #350：进程内轻量性能观测（有界采样，不落盘、不含用户数据）
+        self.started_at = time.monotonic()
+        self._metrics_lock = threading.Lock()
+        self._request_count = 0
+        self._error_count = 0
+        self._latencies: deque[float] = deque(maxlen=1000)
         # 安装停滞自愈：进程重启后把卡在 installing 的技能标记失败
         route_skills.cleanup_stale_installs(self.db)
         # 仅在 OP_IM_CHANNELS 显式配置时登记通道适配器，避免默认发起外呼
@@ -102,6 +111,29 @@ class GatewayApp:
         return ApiError(502, i18n.render_error(exc.code, exc.message), exc.code)
 
     # ── 路由实现 ─────────────────────────────────────────────
+    def record_request(self, elapsed_s: float, *, is_error: bool) -> None:
+        with self._metrics_lock:
+            self._request_count += 1
+            if is_error:
+                self._error_count += 1
+            self._latencies.append(elapsed_s * 1000)
+
+    def observability(self) -> dict[str, Any]:
+        with self._metrics_lock:
+            samples = sorted(self._latencies)
+            count = self._request_count
+            errors = self._error_count
+        avg = (sum(samples) / len(samples)) if samples else 0.0
+        p95 = samples[min(len(samples) - 1, int(len(samples) * 0.95))] if samples else 0.0
+        return {
+            "ok": True,
+            "uptimeSeconds": round(time.monotonic() - self.started_at, 3),
+            "requestCount": count,
+            "errorCount": errors,
+            "activeThreads": threading.active_count(),
+            "latencyMs": {"samples": len(samples), "avg": round(avg, 3), "p95": round(p95, 3)},
+        }
+
     def health(self, query: Mapping[str, list[str]]) -> dict[str, Any]:
         result: dict[str, Any] = {
             "ok": True,
@@ -408,6 +440,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
         split = urlsplit(self.path)
         path = unquote(split.path).rstrip("/") or "/"
         query = parse_qs(split.query, keep_blank_values=True)
+        started = time.monotonic()
         try:
             if method in ("POST", "PUT", "DELETE", "PATCH") and path.startswith("/api"):
                 if not auth.same_origin_ok(self.headers):
@@ -416,6 +449,9 @@ class GatewayHandler(BaseHTTPRequestHandler):
                 self._serve_static(method, path)
                 return
             result = self._route(method, path, query)
+            # 在写响应前记采样，避免观测请求读不到自身计数
+            if path.startswith("/api"):
+                self.gateway.record_request(time.monotonic() - started, is_error=False)
             if isinstance(result, Download):
                 self._send_download(result)
                 return
@@ -429,14 +465,23 @@ class GatewayHandler(BaseHTTPRequestHandler):
                 status, body, cookie = 200, result, None
             self._send_json(status, body, cookie)
         except auth.AuthError as exc:
+            if path.startswith("/api"):
+                self.gateway.record_request(time.monotonic() - started, is_error=True)
             self._send_json(exc.status, {"error": exc.message, "code": exc.code})
         except ApiError as exc:
+            if path.startswith("/api"):
+                self.gateway.record_request(time.monotonic() - started, is_error=True)
             self._send_json(exc.status, {"error": exc.message, "code": exc.code})
         except RouteError as exc:  # 预分发端点（install-zip 等）直接抛 RouteError：归一状态码
+            if path.startswith("/api"):
+                self.gateway.record_request(time.monotonic() - started, is_error=True)
             self._send_json(exc.status, {"error": exc.message, "code": exc.code})
         except SseCompleted:
-            pass  # SSE 已写完并关闭
+            if path.startswith("/api"):
+                self.gateway.record_request(time.monotonic() - started, is_error=False)
         except Exception as exc:  # noqa: BLE001 - 兜底不泄漏栈
+            if path.startswith("/api"):
+                self.gateway.record_request(time.monotonic() - started, is_error=True)
             sys.stderr.write(f"[gateway] unhandled error: {exc!r}\n")
             self._send_json(500, {"error": "internal server error", "code": "INTERNAL_ERROR"})
 
@@ -448,6 +493,8 @@ class GatewayHandler(BaseHTTPRequestHandler):
         # ── 免鉴权 ───────────────────────────────────────────
         if method == "GET" and path == "/api/health":
             return app.health(query)
+        if method == "GET" and path == "/api/observability":
+            return app.observability()
         if method == "POST" and path == "/api/auth/register":
             body = self._read_json()
             uid, username = auth.register_user(app.db, str(body.get("username") or ""), str(body.get("password") or ""))
