@@ -1049,7 +1049,7 @@ export function Tasks({ unread, onUnreadChange }: { unread: number; onUnreadChan
           <h2 className="text-sm font-semibold text-ink">
             最近通知{" "}
             {unread > 0 && (
-              <span className="ml-1 rounded-full bg-warm px-2 py-0.5 text-[11px] font-semibold text-white">
+              <span className="ml-1 rounded-full bg-warm3 px-2 py-0.5 text-[11px] font-semibold text-white">
                 {unread} 未读
               </span>
             )}

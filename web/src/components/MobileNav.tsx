@@ -33,7 +33,7 @@ export function BottomTabs({
       <span className="relative">
         <Icon className="h-5 w-5" />
         {badge !== undefined && badge > 0 && (
-          <span className="num absolute -right-2.5 -top-1.5 rounded-full bg-warm px-1.5 py-0.5 text-[10px] font-semibold leading-none text-white">
+          <span className="num absolute -right-2.5 -top-1.5 rounded-full bg-warm3 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-white">
             {badge}
           </span>
         )}

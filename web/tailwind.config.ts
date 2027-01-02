@@ -18,6 +18,7 @@ const config: Config = {
         accent3: "var(--accent-3)",
         warm: "var(--warm)",
         warm2: "var(--warm-2)",
+        warm3: "var(--warm-3)",
       },
       fontFamily: {
         sans: [
