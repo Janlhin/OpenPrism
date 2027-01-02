@@ -25,7 +25,7 @@ from ..auth import AuthError, validate_timezone
 from ..conversation.log import log_path_for, stream_events
 from ..db import GatewayDB, now_ms
 from ..i18n import render_error
-from ..rtc_client import RtcClient, RtcCommand, RtcContractError
+from ..rtc_client import RtcClient, RtcCommand, RtcContractError, client_idempotency_key
 from . import crypto
 from .store import RouteStore
 
@@ -123,7 +123,8 @@ class Context:
                 self.uid, command, rtc_params, idempotency_key=idempotency_key
             )
         except RtcContractError as exc:
-            raise RouteError(502, render_error(exc.code, locale=self.deps.locale), exc.code) from exc
+            status = 409 if exc.status == 409 else 502
+            raise RouteError(status, render_error(exc.code, locale=self.deps.locale), exc.code) from exc
 
 
 # ── 校验工具 ────────────────────────────────────────────────
@@ -170,6 +171,13 @@ def _require_dict(value: Any, name: str) -> dict[str, Any]:
     if not isinstance(value, dict):
         raise RouteError(400, f"{name} 必须是 JSON 对象", "INVALID_ARGUMENT")
     return value
+
+
+def _idem_key(body: Mapping[str, Any]) -> str | None:
+    try:
+        return client_idempotency_key(body)
+    except ValueError as exc:
+        raise RouteError(400, str(exc), "INVALID_IDEMPOTENCY_KEY") from exc
 
 
 def _require_url(value: str) -> str:
@@ -742,19 +750,23 @@ def put_plan_status(ctx: Context) -> tuple[int, dict[str, Any]]:
         meta.pop("dropped", None)
         meta.pop("dropReason", None)
 
+    key = _idem_key(ctx.body)
+    idem_key: str | None = None
     if status == "done":
         resp = ctx.rtc_call(
             RtcCommand.ACK,
             {"windowId": plan_id, "source": "gateway"},
-            idempotency_key=uuid.uuid4().hex,
+            idempotency_key=key,
         )
+        idem_key = resp.idempotency_key or key
         meta.update({"ackKey": resp.rev, "rtcCode": resp.code, "rtcRev": resp.rev, "rtcSeq": resp.seq})
     elif status == "dropped":
         resp = ctx.rtc_call(
             RtcCommand.CANCEL,
             {"windowId": plan_id},
-            idempotency_key=uuid.uuid4().hex,
+            idempotency_key=key,
         )
+        idem_key = resp.idempotency_key or key
         meta.update({"cancelKey": resp.rev, "rtcCode": resp.code, "rtcRev": resp.rev, "rtcSeq": resp.seq})
 
     ctx.deps.db.upsert_plan(
@@ -766,7 +778,10 @@ def put_plan_status(ctx: Context) -> tuple[int, dict[str, Any]]:
             "meta": meta,
         },
     )
-    return _ok()
+    body = _ok()[1]
+    if idem_key:
+        body["idempotencyKey"] = idem_key
+    return 200, body
 
 
 def put_plan_times(ctx: Context) -> tuple[int, dict[str, Any]]:
@@ -774,7 +789,8 @@ def put_plan_times(ctx: Context) -> tuple[int, dict[str, Any]]:
     plan = ctx.store.get_plan(ctx.uid, plan_id)
     if plan is None:
         raise RouteError(404, "planId 不存在", "NOT_FOUND")
-    patch = _require_dict(ctx.body, "body")
+    patch = dict(_require_dict(ctx.body, "body"))
+    patch.pop("idempotencyKey", None)  # 缝 A 幂等键不下发缝 B
     if not patch:
         raise RouteError(400, "时间/提醒更新不能为空", "INVALID_ARGUMENT")
     unknown = set(patch) - _PLAN_TIME_KEYS
@@ -799,13 +815,14 @@ def put_plan_times(ctx: Context) -> tuple[int, dict[str, Any]]:
     else:
         command = RtcCommand.EDIT
         rtc_params = {"planId": plan_id, **rtc_patch}
-    key = uuid.uuid4().hex
+    key = _idem_key(ctx.body)
     resp = ctx.rtc_call(command, rtc_params, idempotency_key=key)
+    idem_key = resp.idempotency_key or key or ""
 
     meta = dict(plan.get("meta") or {})
-    meta.update({"timesEditKey": key, "rtcCode": resp.code, "rtcRev": resp.rev, "rtcSeq": resp.seq})
+    meta.update({"timesEditKey": idem_key, "rtcCode": resp.code, "rtcRev": resp.rev, "rtcSeq": resp.seq})
     ctx.deps.db.upsert_plan(ctx.uid, plan_id, {"meta": meta})
-    return 200, {"ok": True, "code": resp.code, "rev": resp.rev}
+    return 200, {"ok": True, "code": resp.code, "rev": resp.rev, "idempotencyKey": idem_key}
 
 
 def post_plan_container(ctx: Context) -> tuple[int, dict[str, Any]]:
