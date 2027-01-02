@@ -396,14 +396,96 @@ class DeviceSyncTest(SyncRoutesBaseTest):
         self.assertEqual(status, 200)
         self.assertGreaterEqual(body["skipped"], 2)
 
+    def test_append_after_interrupted_line_preserves_bytes_and_next_rows(self) -> None:
+        ledger = SYNC.ledger_dir(self.data, UID1)
+        ledger.mkdir(parents=True)
+        log = ledger / "d1.jsonl"
+        rows = [self.entry(dev="d1", seq=i, ts=i, op="append", plan_id=str(i),
+                           patch={"title": f"任务\u2028{i}"}) for i in range(3)]
+        first = json.dumps(rows[0], ensure_ascii=False).encode()
+        for tail, skipped in [(b"", 0), (b"\r", 0), (b'\n{"broken":', 1), (b'\n{"title":"\xe4\xb8', 1)]:
+            with self.subTest(tail=tail):
+                log.write_bytes(first + tail)
+                for row in rows[1:]:
+                    status, result = self.call("POST", "/api/sync/ingest", {"dev": "d1", "entries": [row]})
+                    self.assertEqual(status, 200)
+                    self.assertEqual(result["skipped"], skipped)
+                self.assertTrue(log.read_bytes().startswith(first + tail + b"\n"))
+                self.assertEqual(result["plans"], 3)
+                plans = self.call("GET", "/api/sync/plans")[1]["plans"]
+                self.assertEqual([p["title"] for p in plans], [r["patch"]["title"] for r in rows])
+
+    def test_partial_batch_retry_does_not_duplicate_complete_prefix(self) -> None:
+        ledger = SYNC.ledger_dir(self.data, UID1)
+        ledger.mkdir(parents=True)
+        log = ledger / "d1.jsonl"
+        rows = [self.entry(dev="d1", seq=i, ts=i, op="append", plan_id=str(i)) for i in range(3)]
+        log.write_bytes(json.dumps(rows[0], sort_keys=True).encode() + b'\n{"dev":')
+        batch = {"dev": "d1", "entries": [*rows, rows[-1]]}
+        for expected in (2, 0):
+            status, result = self.call("POST", "/api/sync/ingest", batch)
+            self.assertEqual(status, 200)
+            self.assertEqual(result["applied"], expected)
+            self.assertEqual(result["plans"], 3)
+            self.assertEqual(result["skipped"], 1)
+            self.assertEqual(len(log.read_bytes().splitlines()), 4)
+
+    def test_conflicting_retry_does_not_append_any_of_the_batch(self) -> None:
+        row = self.entry(dev="d1", seq=1, ts=1, op="append")
+        self.call("POST", "/api/sync/ingest", {"dev": "d1", "entries": [row]})
+        log = SYNC.ledger_dir(self.data, UID1) / "d1.jsonl"
+        before = log.read_bytes()
+        new = {**row, "seq": 2}
+        for conflict in (row, new):
+            batch = {"dev": "d1", "entries": [new, {**conflict, "plan_id": "different"}]}
+            self.assertEqual(self.call("POST", "/api/sync/ingest", batch)[0], 409)
+            self.assertEqual(log.read_bytes(), before)
+
+    def test_restart_after_append_before_projection_recovers_on_first_read(self) -> None:
+        row = self.entry(dev="d1", seq=1, ts=1, op="append")
+        batch = {"dev": "d1", "entries": [row]}
+        with mock.patch.object(SYNC, "_rebuild_projection", side_effect=sqlite3.OperationalError("interrupted")):
+            self.assertEqual(self.call("POST", "/api/sync/ingest", batch)[0], 500)
+        log = SYNC.ledger_dir(self.data, UID1) / "d1.jsonl"
+        before = log.read_bytes()
+        self.deps["db"] = GatewayDB(self.config.db_path)
+        self.assertEqual(self.call("GET", "/api/sync/plans", uid=UID2)[1]["plans"], [])
+        self.assertEqual(len(self.call("GET", "/api/sync/plans")[1]["plans"]), 1)
+        self.assertEqual(self.call("POST", "/api/sync/ingest", batch)[1]["applied"], 0)
+        self.assertEqual(log.read_bytes(), before)
+
+    def test_failed_sync_must_be_retried_before_acknowledging_cached_bytes(self) -> None:
+        batch = {"dev": "d1", "entries": [self.entry(dev="d1", seq=1, ts=1, op="append")]}
+        with mock.patch.object(SYNC.os, "fsync", side_effect=OSError("failed to sync")):
+            self.assertEqual(self.call("POST", "/api/sync/ingest", batch)[0], 500)
+            self.assertEqual(self.call("GET", "/api/sync/plans")[0], 500)
+            self.assertEqual(self.call("POST", "/api/sync/ingest", batch)[0], 500)
+        with mock.patch.object(SYNC.os, "fsync", wraps=os.fsync) as sync:
+            status, result = self.call("POST", "/api/sync/ingest", batch)
+            self.assertEqual((status, result["applied"], result["plans"]), (200, 0, 1))
+            sync.assert_called()
+
+    def test_retry_preserves_updated_time_and_only_changes_modified_plans(self) -> None:
+        rows = [self.entry(dev="d1", seq=i, ts=i, plan_id=str(i), op="append") for i in (1, 2)]
+        with mock.patch.object(SYNC, "now_ms", return_value=100):
+            self.assertEqual(self.call("POST", "/api/sync/ingest", {"dev": "d1", "entries": rows})[0], 200)
+        before = self.call("GET", "/api/sync/plans")[1]["plans"]
+        with mock.patch.object(SYNC, "now_ms", return_value=200):
+            self.assertEqual(self.call("POST", "/api/sync/ingest", {"dev": "d1", "entries": rows})[0], 200)
+            self.assertEqual(self.call("GET", "/api/sync/plans")[1]["plans"], before)
+            change = self.entry(dev="d1", seq=3, ts=3, plan_id="2", patch={"title": "改名"})
+            self.assertEqual(self.call("POST", "/api/sync/ingest", {"dev": "d1", "entries": [change]})[0], 200)
+        plans = self.call("GET", "/api/sync/plans")[1]["plans"]
+        self.assertEqual([p["updatedTs"] for p in plans], [100, 200])
+
     def test_ingest_serialized_by_lock(self) -> None:  # #83
         seen: list[int] = []
 
         orig = SYNC._rebuild_projection
 
-        def counting(db: Any, uid: str, data_dir: Path) -> dict[str, int]:
+        def counting(db: Any, uid: str, entries: list[dict[str, Any]]) -> int:
             seen.append(1)
-            return orig(db, uid, data_dir)
+            return orig(db, uid, entries)
 
         SYNC._rebuild_projection = counting  # type: ignore[assignment]
         try:
@@ -414,13 +496,16 @@ class DeviceSyncTest(SyncRoutesBaseTest):
             def worker(entries: list[dict[str, Any]]) -> None:
                 results.append(self.call("POST", "/api/sync/ingest", {"dev": "d1", "entries": entries}))
 
-            threads = [_threading.Thread(target=worker, args=([self.entry(dev="d1", seq=i, ts=1000 + i, op="append", patch={"title": f"t{i}"})],)) for i in range(4)]
+            threads = [_threading.Thread(target=worker, args=([self.entry(dev="d1", seq=i, ts=1000 + i, op="append", patch={"title": f"t{i}"})],)) for i in (0, 1, 2, 3, 1, 2)]
             for t in threads:
                 t.start()
             for t in threads:
                 t.join()
-            self.assertEqual(len(results), 4)
+            self.assertEqual(len(results), 6)
             self.assertTrue(all(r[0] == 200 for r in results))
+            self.assertEqual(sum(r[1]["applied"] for r in results), 4)
+            log = SYNC.ledger_dir(self.data, UID1) / "d1.jsonl"
+            self.assertEqual(sorted(json.loads(line)["seq"] for line in log.read_bytes().splitlines()), list(range(4)))
         finally:
             SYNC._rebuild_projection = orig  # type: ignore[assignment]
 
