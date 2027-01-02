@@ -655,14 +655,26 @@ export function Tasks({ unread, onUnreadChange }: { unread: number; onUnreadChan
   const [agents, setAgents] = useState<AgentLoose[]>([]);
   const [history, setHistory] = useState<Record<string, TaskRunLoose[] | undefined>>({});
   const [message, setMessage] = useState<string | null>(null);
-  // 「立即跑」结果轮询句柄（2026-09-30）：换页/卸载时停表，避免对已卸载组件 setState
-  const pollRef = useRef<number | null>(null);
-  useEffect(
-    () => () => {
-      if (pollRef.current !== null) window.clearInterval(pollRef.current);
-    },
-    [],
-  );
+  // 任务级在途锁与「立即跑」轮询句柄（#65）：按 task id 独立管理，避免重复触发和多任务互相抢占；
+  // 换页/卸载时停掉本组件全部句柄，避免对已卸载组件 setState
+  const busyRef = useRef<Set<string>>(new Set());
+  const [busyIds, setBusyIds] = useState<Record<string, boolean>>({});
+  const pollTimers = useRef<Map<string, number>>(new Map());
+  const mounted = useRef(true);
+  const setTaskBusy = (id: string, busy: boolean): void => {
+    if (busy) busyRef.current.add(id);
+    else busyRef.current.delete(id);
+    setBusyIds((prev) => ({ ...prev, [id]: busy }));
+  };
+  useEffect(() => {
+    mounted.current = true;
+    const timers = pollTimers.current;
+    return () => {
+      mounted.current = false;
+      for (const timer of timers.values()) window.clearInterval(timer);
+      timers.clear();
+    };
+  }, []);
   const [createOpen, setCreateOpen] = useState(false);
   const [notifications, setNotifications] = useState<NotificationLoose[]>([]);
   // 内置三件套模板（评审 2026-09-29 #13 单源）：服务端 BUILTIN_TASK_DEFS 投影，模板按钮唯一文案来源
@@ -757,6 +769,61 @@ export function Tasks({ unread, onUnreadChange }: { unread: number; onUnreadChan
     setHistory({ ...history, [id]: await api3.taskRuns(id) });
   };
 
+  const runTask = async (task: TaskLoose): Promise<void> => {
+    if (busyRef.current.has(task.id)) return;
+    setTaskBusy(task.id, true);
+    try {
+      // 手动触发的成败就地可见（2026-09-30）：run 是 202 异步回合，这里先记基数再轮询运行记录
+      const before = (await api3.taskRuns(task.id).catch(() => [])).length;
+      await api3.runTask(task.id);
+      setMessage("已触发，执行中…（跑完在这里报结果，回复落「定时提醒」会话）");
+      if (!mounted.current) return;
+      const startedAt = Date.now(); // eslint-disable-line no-restricted-syntax -- 非日期语义：轮询超时计时（90 秒）
+      const timer = window.setInterval(async () => {
+        if (!mounted.current) return;
+        const runs = await api3.taskRuns(task.id).catch(() => null);
+        if (runs === null) return; // 网络抖动：等下一轮
+        if (!mounted.current) return;
+        if (runs.length > before) {
+          window.clearInterval(timer);
+          pollTimers.current.delete(task.id);
+          setTaskBusy(task.id, false);
+          const last = runs[runs.length - 1]!;
+          if (last.status === "failed") setMessage(`❌ 运行失败：${last.detail ?? "未知错误"}`);
+          else if (last.status === "skipped") setMessage(`⏭️ 本次跳过：${last.detail ?? "错过触发窗口"}`);
+          else setMessage("✅ 已完成——回复在「定时提醒」会话和通知里");
+          void reload(); // 刷新任务行的「上次失败」徽标
+        } else {
+          const elapsed = Date.now() - startedAt; // eslint-disable-line no-restricted-syntax -- 非日期语义：轮询超时判断（90 秒）
+          if (elapsed > 90_000) {
+            window.clearInterval(timer);
+            pollTimers.current.delete(task.id);
+            setTaskBusy(task.id, false);
+            setMessage("还在跑（已超 90 秒）——稍后点「历史」看结果");
+          }
+        }
+      }, 2000);
+      pollTimers.current.set(task.id, timer);
+    } catch (e) {
+      setMessage(`触发失败：${(e as Error).message}`);
+      setTaskBusy(task.id, false);
+    }
+  };
+
+  const removeTask = async (task: TaskLoose): Promise<void> => {
+    if (busyRef.current.has(task.id)) return;
+    if (!window.confirm(`删除任务「${task.title}」？`)) return;
+    setTaskBusy(task.id, true);
+    try {
+      await api3.deleteTask(task.id);
+      await reload();
+    } catch (e) {
+      setMessage(`删除失败：${(e as Error).message}`);
+    } finally {
+      setTaskBusy(task.id, false);
+    }
+  };
+
   const enabled = tasks.filter((t) => t.enabled);
   const daily = enabled.filter((t) => t.trigger.kind === "daily");
   const once = enabled.filter((t) => t.trigger.kind === "once");
@@ -834,45 +901,16 @@ export function Tasks({ unread, onUnreadChange }: { unread: number; onUnreadChan
             编辑
           </button>
           <button
-            className="text-xs text-ink3 transition hover:text-ink"
-            onClick={async () => {
-              // 手动触发的成败就地可见（2026-09-30）：run 是 202 异步回合，这里先记基数再轮询运行记录，
-              // 落行即报结果——失败不用再点「历史」翻
-              const before = (await api3.taskRuns(task.id).catch(() => [])).length;
-              await api3.runTask(task.id);
-              setMessage("已触发，执行中…（跑完在这里报结果，回复落「定时提醒」会话）");
-              if (pollRef.current !== null) window.clearInterval(pollRef.current);
-              const startedAt = Date.now(); // eslint-disable-line no-restricted-syntax -- 非日期语义：轮询超时计时（90 秒）
-              pollRef.current = window.setInterval(async () => {
-                const runs = await api3.taskRuns(task.id).catch(() => null);
-                if (runs === null) return; // 网络抖动：等下一轮
-                if (runs.length > before) {
-                  if (pollRef.current !== null) window.clearInterval(pollRef.current);
-                  pollRef.current = null;
-                  const last = runs[runs.length - 1]!;
-                  if (last.status === "failed") setMessage(`❌ 运行失败：${last.detail ?? "未知错误"}`);
-                  else if (last.status === "skipped") setMessage(`⏭️ 本次跳过：${last.detail ?? "错过触发窗口"}`);
-                  else setMessage("✅ 已完成——回复在「定时提醒」会话和通知里");
-                  void reload(); // 刷新任务行的「上次失败」徽标
-                } else {
-                  const elapsed = Date.now() - startedAt; // eslint-disable-line no-restricted-syntax -- 非日期语义：轮询超时判断（90 秒）
-                  if (elapsed > 90_000) {
-                    if (pollRef.current !== null) window.clearInterval(pollRef.current);
-                    pollRef.current = null;
-                    setMessage("还在跑（已超 90 秒）——稍后点「历史」看结果");
-                  }
-                }
-              }, 2000);
-            }}
+            className="text-xs text-ink3 transition hover:text-ink disabled:opacity-50"
+            disabled={busyIds[task.id] === true}
+            onClick={() => void runTask(task)}
           >
             立即跑
           </button>
           <button
-            className="text-xs text-ink3 transition hover:text-warm"
-            onClick={async () => {
-              await api3.deleteTask(task.id);
-              await reload();
-            }}
+            className="text-xs text-ink3 transition hover:text-warm disabled:opacity-50"
+            disabled={busyIds[task.id] === true}
+            onClick={() => void removeTask(task)}
           >
             删除
           </button>
