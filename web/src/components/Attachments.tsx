@@ -22,7 +22,8 @@ export interface PendingAttachment {
   mediaType: string;
   bytes: number;
   preview?: string;
-  dataBase64?: string;
+  /** kind=image：编码后的唯一常驻副本；preview 是它的 object URL，发送时才转 base64（#328） */
+  blob?: Blob;
   text?: string;
 }
 
@@ -34,32 +35,66 @@ function base64Of(dataUrl: string): string {
   return dataUrl.slice(dataUrl.indexOf(",") + 1);
 }
 
-/** 图片：等比缩到长边 1280 以内，转 WebP */
+function revokePreview(item: PendingAttachment) {
+  if (item.preview) URL.revokeObjectURL(item.preview);
+}
+
+/** 异步编码：优先 OffscreenCanvas.convertToBlob，无 OffscreenCanvas 时降级到 HTMLCanvasElement.toBlob */
+async function encodeCanvas(canvas: OffscreenCanvas | HTMLCanvasElement): Promise<Blob> {
+  if ("convertToBlob" in canvas) return canvas.convertToBlob({ type: "image/webp", quality: IMAGE_QUALITY });
+  return new Promise((resolve, reject) => {
+    canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error("图片编码失败"))), "image/webp", IMAGE_QUALITY);
+  });
+}
+
+/** 发送时把唯一常驻的 Blob 转成 base64，避免托盘同时保留预览与发送两份字符串 */
+function blobToBase64(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(base64Of(String(reader.result)));
+    reader.onerror = () => reject(reader.error ?? new Error("图片读取失败"));
+    reader.readAsDataURL(blob);
+  });
+}
+
+/** 图片：等比缩到长边 1280 以内，转 WebP；解码与编码全程异步，bitmap 及时释放 */
 async function imageAttachment(file: File): Promise<PendingAttachment> {
   if (file.size > IMAGE_SOURCE_MAX_BYTES) throw new Error(`图片「${file.name}」超过 10MB`);
+  if (typeof createImageBitmap !== "function") throw new Error("当前浏览器不支持异步图片解码");
   const bitmap = await createImageBitmap(file);
-  const side = Math.max(bitmap.width, bitmap.height);
-  const scale = side > IMAGE_MAX_SIDE ? IMAGE_MAX_SIDE / side : 1;
-  const width = Math.max(1, Math.round(bitmap.width * scale));
-  const height = Math.max(1, Math.round(bitmap.height * scale));
-  const canvas = document.createElement("canvas");
-  canvas.width = width;
-  canvas.height = height;
-  canvas.getContext("2d")!.drawImage(bitmap, 0, 0, width, height);
-  const dataUrl = canvas.toDataURL("image/webp", IMAGE_QUALITY);
-  const dataBase64 = base64Of(dataUrl);
-  // 编码结果的实际类型要读回来：浏览器不支持 WebP 编码时会落回 PNG，声明的类型必须与字节一致，
-  // 否则服务端的签名校验会拒收
-  const mediaType = /^data:([^;]+);/.exec(dataUrl)?.[1] ?? "image/webp";
-  return {
-    id: newId(),
-    kind: "image",
-    name: file.name.slice(0, 200),
-    mediaType,
-    bytes: Math.floor((dataBase64.length * 3) / 4),
-    preview: dataUrl,
-    dataBase64,
-  };
+  try {
+    const side = Math.max(bitmap.width, bitmap.height);
+    const scale = side > IMAGE_MAX_SIDE ? IMAGE_MAX_SIDE / side : 1;
+    const width = Math.max(1, Math.round(bitmap.width * scale));
+    const height = Math.max(1, Math.round(bitmap.height * scale));
+    let canvas: OffscreenCanvas | HTMLCanvasElement;
+    if (typeof OffscreenCanvas !== "undefined") {
+      canvas = new OffscreenCanvas(width, height);
+    } else {
+      const element = document.createElement("canvas");
+      element.width = width;
+      element.height = height;
+      canvas = element;
+    }
+    const ctx = canvas.getContext("2d");
+    if (!ctx) throw new Error("无法初始化 2D 画布");
+    ctx.drawImage(bitmap, 0, 0, width, height);
+    const blob = await encodeCanvas(canvas);
+    // 编码结果的实际类型要读回来：浏览器不支持 WebP 编码时会落回 PNG，声明的类型必须与字节一致，
+    // 否则服务端的签名校验会拒收
+    const mediaType = blob.type || "image/webp";
+    return {
+      id: newId(),
+      kind: "image",
+      name: file.name.slice(0, 200),
+      mediaType,
+      bytes: blob.size,
+      preview: URL.createObjectURL(blob),
+      blob,
+    };
+  } finally {
+    bitmap.close();
+  }
 }
 
 /** 文本文件：UTF-8 解码后内联；二进制格式与非法编码就地拒绝 */
@@ -98,11 +133,18 @@ export async function fileToAttachment(file: File): Promise<PendingAttachment> {
   return fileAttachment(file);
 }
 
-export function toAttachmentInputs(items: PendingAttachment[]): AttachmentInput[] {
-  return items.map((item) =>
-    item.kind === "image"
-      ? { kind: "image" as const, name: item.name, mediaType: item.mediaType, dataBase64: item.dataBase64 ?? "" }
-      : { kind: "file" as const, name: item.name, mediaType: item.mediaType, text: item.text ?? "" },
+export async function toAttachmentInputs(items: PendingAttachment[]): Promise<AttachmentInput[]> {
+  return Promise.all(
+    items.map(async (item) =>
+      item.kind === "image"
+        ? {
+            kind: "image" as const,
+            name: item.name,
+            mediaType: item.mediaType,
+            dataBase64: await blobToBase64(item.blob!),
+          }
+        : { kind: "file" as const, name: item.name, mediaType: item.mediaType, text: item.text ?? "" },
+    ),
   );
 }
 
@@ -137,7 +179,10 @@ export function AttachmentTray({
 
   // 换成支持图片的模型后，之前的拦截记录自动清掉（用户可以直接重选）
   useEffect(() => {
-    if (allowImages) setBlocked([]);
+    if (allowImages) {
+      blocked.forEach(revokePreview);
+      setBlocked([]);
+    }
   }, [allowImages]);
 
   const add = async (files: File[]) => {
@@ -160,6 +205,7 @@ export function AttachmentTray({
         continue;
       }
       if (attachment.kind === "image" && next.filter((item) => item.kind === "image").length >= MAX_IMAGES) {
+        revokePreview(attachment);
         onError(`一条消息最多 ${MAX_IMAGES} 张图片`);
         continue;
       }
@@ -221,7 +267,10 @@ export function AttachmentTray({
             type="button"
             title="移除"
             className="text-[11px] font-bold text-warm"
-            onClick={() => setBlocked(blocked.filter((each) => each.id !== item.id))}
+            onClick={() => {
+              revokePreview(item);
+              setBlocked(blocked.filter((each) => each.id !== item.id));
+            }}
           >
             ×
           </button>
@@ -246,7 +295,10 @@ export function AttachmentTray({
               type="button"
               title="移除"
               className="absolute -right-1.5 -top-1.5 flex h-5 w-5 items-center justify-center rounded-full bg-warm text-[11px] font-bold text-white"
-              onClick={() => onChange(items.filter((each) => each.id !== item.id))}
+              onClick={() => {
+                revokePreview(item);
+                onChange(items.filter((each) => each.id !== item.id));
+              }}
             >
               ×
             </button>
@@ -264,7 +316,10 @@ export function AttachmentTray({
               type="button"
               title="移除"
               className="font-bold text-warm"
-              onClick={() => onChange(items.filter((each) => each.id !== item.id))}
+              onClick={() => {
+                revokePreview(item);
+                onChange(items.filter((each) => each.id !== item.id));
+              }}
             >
               ×
             </button>
