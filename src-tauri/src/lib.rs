@@ -13,6 +13,9 @@ use url::Url;
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(60);
 const IDENTIFIER: &str = "com.janlhin.openprism.desktop";
 const DEFAULT_RTC_HTTP_URL: &str = "http://127.0.0.1:8788";
+// #348：桌面壳日志按 5MB × 3 份轮转，避免长期驻留无界增长
+const LOG_MAX_BYTES: u64 = 5 * 1024 * 1024;
+const LOG_KEEP: usize = 3;
 
 /// 服务进程句柄：只管理本壳启动的 Python 网关子进程，退出时终止并 wait 回收。
 struct ServerGuard {
@@ -59,6 +62,27 @@ fn app_data_root() -> PathBuf {
     return PathBuf::from(home).join(".local/share").join(IDENTIFIER);
   }
   PathBuf::from(".").join(".openprism-desktop")
+}
+
+fn open_server_log(base: &Path) -> Option<File> {
+  if fs::create_dir_all(base).is_err() {
+    return None;
+  }
+  let target = base.join("desktop-server.log");
+  if let Ok(meta) = fs::metadata(&target) {
+    if meta.len() >= LOG_MAX_BYTES {
+      let _ = fs::remove_file(base.join(format!("desktop-server.log.{LOG_KEEP}")));
+      for idx in (1..LOG_KEEP).rev() {
+        let from = base.join(format!("desktop-server.log.{idx}"));
+        let to = base.join(format!("desktop-server.log.{}", idx + 1));
+        if from.exists() {
+          let _ = fs::rename(&from, &to);
+        }
+      }
+      let _ = fs::rename(&target, base.join("desktop-server.log.1"));
+    }
+  }
+  OpenOptions::new().create(true).append(true).open(&target).ok()
 }
 
 fn log_line(log: &Option<File>, line: &str) {
@@ -229,9 +253,7 @@ fn start_local_server(log: &Option<File>) -> Result<(Url, Child), String> {
 
 fn prepare() -> Startup {
   let base = app_data_root();
-  let log = fs::create_dir_all(&base)
-    .ok()
-    .and_then(|_| OpenOptions::new().create(true).append(true).open(base.join("desktop-server.log")).ok());
+  let log = open_server_log(&base);
   log_line(&log, "[shell] desktop shell starting");
 
   if let Ok(remote) = std::env::var("OPENPRISM_REMOTE_URL") {

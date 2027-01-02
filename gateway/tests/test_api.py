@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import http.cookiejar
+import io
 import json
 import tempfile
 import threading
@@ -11,6 +12,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
 from gateway.app import GatewayApp
 from gateway.config import GatewayConfig
@@ -181,6 +183,18 @@ class SeamAApiTest(unittest.TestCase):
         self.assertEqual(status, 502)
         self.assertEqual(body["code"], "TIME_AMBIGUOUS")
         self.assertNotIn("raw", body["error"])
+
+
+class AccessLogDefaultTest(SeamAApiTest):
+    def test_success_requests_silent_and_errors_kept(self) -> None:
+        # #348：默认不写逐请求访问日志，仅保留 4xx/5xx
+        stderr = io.StringIO()
+        with mock.patch("sys.stderr", stderr):
+            self.req("GET", "/api/health")
+            self.req("GET", "/api/auth/me")
+        out = stderr.getvalue()
+        self.assertNotIn("GET /api/health", out)
+        self.assertIn("GET /api/auth/me", out)
 
 
 if __name__ == "__main__":
