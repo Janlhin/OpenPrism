@@ -221,6 +221,39 @@ class RouteDispatchTest(RoutesBaseTest):
         status, cleared = self.call("DELETE", "/api/memory/items", {"confirm": "clear"})
         self.assertEqual(cleared["removed"], 1)
 
+    def test_memory_items_redact_sensitive_on_create_and_edit(self) -> None:
+        secret_key = "sk-abcdefghijklmnop1234"
+        phone = "13812345678"
+        id_card = "11010119900307123X"
+        status, created = self.call(
+            "POST", "/api/memory/items", {"kind": "fact", "content": f"remember {secret_key} and {phone}"}
+        )
+        self.assertEqual(status, 200)
+        mid = created["item"]["id"]
+        self.assertNotIn(secret_key, created["item"]["content"])
+        self.assertNotIn(phone, created["item"]["content"])
+        self.assertIn("【已隐藏】", created["item"]["content"])
+
+        status, edited = self.call(
+            "PUT", f"/api/memory/items/{mid}", {"content": f"编辑后的记忆内容说明：{secret_key} / {phone} / {id_card}"}
+        )
+        self.assertEqual(status, 200)
+        for secret in (secret_key, phone, id_card):
+            self.assertNotIn(secret, edited["item"]["content"])
+        self.assertEqual(
+            self.call("GET", "/api/memory/items", query={})[1]["items"][0]["content"],
+            edited["item"]["content"],
+        )
+
+        status, _ = self.call("PUT", f"/api/memory/items/{mid}", {"content": f"{secret_key} / {phone} / {id_card}"})
+        self.assertEqual(status, 400)
+        self.assertEqual(
+            self.call("GET", "/api/memory/items", query={})[1]["items"][0]["content"],
+            edited["item"]["content"],
+        )
+        status, _ = self.call("POST", "/api/memory/items", {"kind": "fact", "content": f"{secret_key} / {phone}"})
+        self.assertEqual(status, 400)
+
     def test_agents_crud_and_ownership(self) -> None:
         status, agent = self.call("POST", "/api/agents", {
             "name": "小棱镜", "persona": "温柔", "identity": {"emoji": "✨"}, "binding": {"tools": []}
