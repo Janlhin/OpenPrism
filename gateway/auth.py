@@ -7,6 +7,7 @@ import hmac
 import os
 import re
 import secrets
+import sqlite3
 from http.cookies import SimpleCookie
 from typing import Mapping
 
@@ -161,7 +162,11 @@ def register_user(db: GatewayDB, username: str, password: str) -> tuple[str, str
         raise AuthError("username already taken", 409, "USERNAME_TAKEN")
     uid = uuid_hex()
     salt, pwd_hash = hash_password(password)
-    db.insert_user(uid, username, salt, pwd_hash, now_ms())
+    try:
+        # #59：唯一约束是并发注册的最终守卫，撞约束归一为 409 而非未捕获 500
+        db.insert_user(uid, username, salt, pwd_hash, now_ms())
+    except sqlite3.IntegrityError as exc:
+        raise AuthError("username already taken", 409, "USERNAME_TAKEN") from exc
     return uid, username
 
 
