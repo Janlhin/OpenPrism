@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from gateway.rtc_client import RtcClient, RtcCommand, RtcContractError
+from gateway.rtc_client import RtcClient, RtcCommand, RtcContractError, RtcRevisionConflict
 from gateway.tests.helpers import MockRtcServer
 
 
@@ -80,6 +80,50 @@ class RtcClientContractTest(unittest.TestCase):
             resp = client.overview("u1")
             self.assertEqual(resp.code, "STATUS")
             self.assertEqual([r["body"]["command"] for r in mock.requests], ["status"])
+
+    def test_cas_call_checks_rev_and_forwards_expected_rev(self) -> None:
+        state = {"rev": 1}
+
+        def handler(body: dict) -> tuple[int, dict]:
+            if body["command"] == "status":
+                rev = state["rev"]
+            else:
+                self.assertEqual(body.get("expectedRev"), 1)
+                state["rev"] += 1
+                rev = state["rev"]
+            return 200, {
+                "contractVersion": "1.0", "tzdbVersion": "2026b", "code": "OK",
+                "params": {"date": "2026-12-31"}, "rev": rev, "seq": rev,
+            }
+
+        with MockRtcServer(handler) as mock:
+            client = RtcClient(mock.url, data_dir=self.data)
+            resp = client.cas_call_for_uid("u1", RtcCommand.EDIT, {"uid": "p1"}, expected_rev=1)
+            self.assertEqual(resp.rev, 2)
+            self.assertEqual([r["body"]["command"] for r in mock.requests], ["status", "edit"])
+            self.assertEqual(mock.requests[-1]["body"]["expectedRev"], 1)
+            with self.assertRaises(RtcRevisionConflict) as ctx:
+                client.cas_call_for_uid("u1", RtcCommand.EDIT, {"uid": "p1"}, expected_rev=1)
+            self.assertEqual(ctx.exception.current_rev, 2)
+            self.assertEqual(ctx.exception.expected_rev, 1)
+            self.assertEqual(ctx.exception.conflict_body["code"], "E_REV_CONFLICT")
+            self.assertEqual(len(mock.requests), 3)  # 冲突未发写命令
+
+    def test_seam_b_rev_conflict_normalized(self) -> None:
+        def handler(body: dict) -> tuple[int, dict]:
+            return 409, {
+                "contractVersion": "1.0", "isError": True, "code": "E_REV_CONFLICT",
+                "message": "conflict", "rev": 5, "expectedRev": 3, "snapshot": {"start": "10:00"},
+            }
+
+        with MockRtcServer(handler) as mock:
+            client = RtcClient(mock.url, data_dir=self.data)
+            with self.assertRaises(RtcRevisionConflict) as ctx:
+                client.call_for_uid("u1", RtcCommand.EDIT, {"uid": "p1"}, expected_rev=3)
+            self.assertEqual(ctx.exception.current_rev, 5)
+            self.assertEqual(ctx.exception.expected_rev, 3)
+            self.assertEqual(ctx.exception.snapshot, {"start": "10:00"})
+            self.assertEqual(ctx.exception.status, 409)
 
     def test_unreachable(self) -> None:
         client = RtcClient("http://127.0.0.1:1", data_dir=self.data, timeout=0.5)

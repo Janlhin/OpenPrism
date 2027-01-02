@@ -25,7 +25,7 @@ from ..auth import AuthError, validate_timezone
 from ..conversation.log import log_path_for, stream_events
 from ..db import GatewayDB, now_ms
 from ..i18n import render_error
-from ..rtc_client import RtcClient, RtcCommand, RtcContractError
+from ..rtc_client import RtcClient, RtcCommand, RtcContractError, RtcRevisionConflict
 from . import crypto
 from .store import RouteStore
 
@@ -48,11 +48,14 @@ _RTC_EDIT_KEYS = frozenset({"start", "end", "rrule", "deadline", "pre_remind", "
 class RouteError(Exception):
     """路由层可预期错误；dispatch 会归一成 (status, body)。"""
 
-    def __init__(self, status: int, message: str, code: str = "INVALID_ARGUMENT") -> None:
+    def __init__(
+        self, status: int, message: str, code: str = "INVALID_ARGUMENT", *, extra: dict[str, Any] | None = None
+    ) -> None:
         super().__init__(message)
         self.status = status
         self.message = message
         self.code = code
+        self.extra = dict(extra or {})
 
 
 @dataclass(frozen=True)
@@ -123,7 +126,28 @@ class Context:
                 self.uid, command, rtc_params, idempotency_key=idempotency_key
             )
         except RtcContractError as exc:
-            raise RouteError(502, render_error(exc.code, locale=self.deps.locale), exc.code) from exc
+            raise self._rtc_route_error(exc) from exc
+
+    def cas_rtc_call(
+        self,
+        command: str,
+        rtc_params: Mapping[str, Any] | None = None,
+        *,
+        expected_rev: int | str,
+        idempotency_key: str | None = None,
+    ) -> Any:
+        try:
+            return self.require_rtc().cas_call_for_uid(
+                self.uid, command, rtc_params, expected_rev=expected_rev, idempotency_key=idempotency_key
+            )
+        except RtcContractError as exc:
+            raise self._rtc_route_error(exc) from exc
+
+    def _rtc_route_error(self, exc: RtcContractError) -> RouteError:
+        if isinstance(exc, RtcRevisionConflict):
+            text = f"{render_error('E_REV_CONFLICT', locale=self.deps.locale)}（期望 {exc.expected_rev!r}，当前 {exc.current_rev!r}）"
+            return RouteError(409, text, "E_REV_CONFLICT", extra=exc.conflict_body)
+        return RouteError(502, render_error(exc.code, locale=self.deps.locale), exc.code)
 
 
 # ── 校验工具 ────────────────────────────────────────────────
@@ -164,6 +188,13 @@ def _query_int(ctx: Context, name: str, default: int, *, lo: int, hi: int) -> in
     except ValueError as exc:
         raise RouteError(400, f"{name} 需为整数", "INVALID_ARGUMENT") from exc
     return _require_int(parsed, name, lo=lo, hi=hi)
+
+
+def _require_expected_rev(body: Mapping[str, Any]) -> int | str:
+    value = body.get("expectedRev")
+    if isinstance(value, bool) or not isinstance(value, (int, str)) or (isinstance(value, str) and not value.strip()):
+        raise RouteError(400, "expectedRev 必填（整数或非空字符串）", "INVALID_ARGUMENT")
+    return value
 
 
 def _require_dict(value: Any, name: str) -> dict[str, Any]:
@@ -704,10 +735,11 @@ def get_plans_gantt(ctx: Context) -> tuple[int, dict[str, Any]]:
     weeks = _query_int(ctx, "weeks", 4, lo=1, hi=52)
     # 日期窗口完全由 RTC 给出；网关不做日期换算，只按 uid 拼装任务图标题/状态。
     anchor = _rtc_anchor_safe(ctx, RtcCommand.NOW) or _rtc_anchor_safe(ctx) or {}
+    current_rev = anchor.get("rev")
     plans = [
         {
             "planId": p["planId"], "title": p["title"], "status": p["status"],
-            "due": p["due"], "containerId": p["containerId"],
+            "due": p["due"], "containerId": p["containerId"], "rev": current_rev,
         }
         for p in ctx.deps.db.list_plans(ctx.uid)
     ]
@@ -716,6 +748,7 @@ def get_plans_gantt(ctx: Context) -> tuple[int, dict[str, Any]]:
         "tz": tz,
         "offset": offset,
         "weeks": weeks,
+        "rev": current_rev,
         "items": (anchor.get("params") or {}).get("items", plans),
         "plans": plans,
         "rtc": {k: anchor.get(k) for k in ("code", "params", "rev", "seq")},
@@ -727,6 +760,7 @@ def put_plan_status(ctx: Context) -> tuple[int, dict[str, Any]]:
     plan = ctx.store.get_plan(ctx.uid, plan_id)
     if plan is None:
         raise RouteError(404, "planId 不存在", "NOT_FOUND")
+    expected_rev = _require_expected_rev(ctx.body)
     status = _require_str(ctx.body, "status", max_len=32)
     if status not in PLAN_STATUSES:
         raise RouteError(400, f"status 需为 {' | '.join(sorted(PLAN_STATUSES))}", "INVALID_ARGUMENT")
@@ -743,19 +777,24 @@ def put_plan_status(ctx: Context) -> tuple[int, dict[str, Any]]:
         meta.pop("dropReason", None)
 
     if status == "done":
-        resp = ctx.rtc_call(
+        resp = ctx.cas_rtc_call(
             RtcCommand.ACK,
             {"windowId": plan_id, "source": "gateway"},
+            expected_rev=expected_rev,
             idempotency_key=uuid.uuid4().hex,
         )
         meta.update({"ackKey": resp.rev, "rtcCode": resp.code, "rtcRev": resp.rev, "rtcSeq": resp.seq})
     elif status == "dropped":
-        resp = ctx.rtc_call(
+        resp = ctx.cas_rtc_call(
             RtcCommand.CANCEL,
             {"windowId": plan_id},
+            expected_rev=expected_rev,
             idempotency_key=uuid.uuid4().hex,
         )
         meta.update({"cancelKey": resp.rev, "rtcCode": resp.code, "rtcRev": resp.rev, "rtcSeq": resp.seq})
+    else:
+        resp = ctx.cas_rtc_call(RtcCommand.STATUS, {}, expected_rev=expected_rev)
+        meta["rtcRev"] = resp.rev
 
     ctx.deps.db.upsert_plan(
         ctx.uid,
@@ -766,7 +805,7 @@ def put_plan_status(ctx: Context) -> tuple[int, dict[str, Any]]:
             "meta": meta,
         },
     )
-    return _ok()
+    return 200, {"ok": True, "rev": resp.rev}
 
 
 def put_plan_times(ctx: Context) -> tuple[int, dict[str, Any]]:
@@ -774,7 +813,8 @@ def put_plan_times(ctx: Context) -> tuple[int, dict[str, Any]]:
     plan = ctx.store.get_plan(ctx.uid, plan_id)
     if plan is None:
         raise RouteError(404, "planId 不存在", "NOT_FOUND")
-    patch = _require_dict(ctx.body, "body")
+    expected_rev = _require_expected_rev(ctx.body)
+    patch = {k: v for k, v in _require_dict(ctx.body, "body").items() if k != "expectedRev"}
     if not patch:
         raise RouteError(400, "时间/提醒更新不能为空", "INVALID_ARGUMENT")
     unknown = set(patch) - _PLAN_TIME_KEYS
@@ -800,7 +840,7 @@ def put_plan_times(ctx: Context) -> tuple[int, dict[str, Any]]:
         command = RtcCommand.EDIT
         rtc_params = {"planId": plan_id, **rtc_patch}
     key = uuid.uuid4().hex
-    resp = ctx.rtc_call(command, rtc_params, idempotency_key=key)
+    resp = ctx.cas_rtc_call(command, rtc_params, expected_rev=expected_rev, idempotency_key=key)
 
     meta = dict(plan.get("meta") or {})
     meta.update({"timesEditKey": key, "rtcCode": resp.code, "rtcRev": resp.rev, "rtcSeq": resp.seq})

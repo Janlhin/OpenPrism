@@ -226,7 +226,7 @@ def dispatch(
         )
         return route.handler(ctx)
     except H.RouteError as exc:
-        return exc.status, {"error": exc.message, "code": exc.code}
+        return exc.status, {"error": exc.message, "code": exc.code, **exc.extra}
     except RtcContractError as exc:
         return 502, {"error": H.render_error(exc.code, locale=resolved.locale), "code": exc.code}
     except Exception:  # noqa: BLE001 - 兜底不泄漏栈

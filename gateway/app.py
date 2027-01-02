@@ -30,7 +30,7 @@ from .routes import Download, crypto as route_crypto, dispatch
 from .routes.store import RouteStore
 from .config import GatewayConfig
 from .db import GatewayDB, now_ms
-from .rtc_client import RtcClient, RtcCommand, RtcContractError
+from .rtc_client import RtcClient, RtcCommand, RtcContractError, RtcRevisionConflict
 from .scheduler import Scheduler
 from .tools import ToolRegistry
 
@@ -39,11 +39,14 @@ SUPPORTED_SCOPES = frozenset({"day", "week", "month", "year", "ndays", "deadline
 
 
 class ApiError(Exception):
-    def __init__(self, status: int, message: str, code: str | None = None) -> None:
+    def __init__(
+        self, status: int, message: str, code: str | None = None, *, extra: dict[str, Any] | None = None
+    ) -> None:
         super().__init__(message)
         self.status = status
         self.message = message
         self.code = code
+        self.extra = dict(extra or {})
 
 
 class SseCompleted(Exception):
@@ -99,6 +102,8 @@ class GatewayApp:
     # ── 缝 B 异常归一 ───────────────────────────────────────
     @staticmethod
     def rtc_error(exc: RtcContractError) -> ApiError:
+        if isinstance(exc, RtcRevisionConflict):
+            return ApiError(409, exc.message, "E_REV_CONFLICT", extra=exc.conflict_body)
         return ApiError(502, i18n.render_error(exc.code, exc.message), exc.code)
 
     # ── 路由实现 ─────────────────────────────────────────────
@@ -148,6 +153,7 @@ class GatewayApp:
                 "checkinTs": p["checkinTs"],
                 "status": p["status"],
                 "details": p["details"],
+                "rev": resp.rev,
             }
             for p in self.db.list_plans(uid)
         ]
@@ -239,12 +245,19 @@ class GatewayApp:
         existing = self.db.get_plan(uid, plan_id)
         if existing is None:
             raise ApiError(404, "planId 不存在", "NOT_FOUND")
+        expected_rev = body.get("expectedRev")
+        if isinstance(expected_rev, bool) or not isinstance(expected_rev, (int, str)) or (
+            isinstance(expected_rev, str) and not expected_rev.strip()
+        ):
+            raise ApiError(400, "expectedRev 必填（整数或非空字符串）", "INVALID_ARGUMENT")
         allowed = {"title", "scope", "due", "ndays", "details", "weekdays"}
         patch = {k: v for k, v in body.items() if k in allowed and v is not None}
         key = uuid.uuid4().hex
         rtc_params = {"planId": plan_id, **patch}
         try:
-            resp = self.rtc.call_for_uid(uid, RtcCommand.EDIT, rtc_params, idempotency_key=key)
+            resp = self.rtc.cas_call_for_uid(
+                uid, RtcCommand.EDIT, rtc_params, expected_rev=expected_rev, idempotency_key=key
+            )
         except RtcContractError as exc:
             if exc.code not in ("UNKNOWN_COMMAND", "UNKNOWN_CMD", "COMMAND_NOT_FOUND"):
                 raise self.rtc_error(exc) from exc
@@ -257,7 +270,7 @@ class GatewayApp:
         self.db.upsert_plan(uid, plan_id, fields)
         self.db.append_ledger(uid, "plan_update", {"planId": plan_id, "patch": patch})
         title = str(fields.get("title", existing["title"]))
-        return {"ok": True, "planId": plan_id, "title": title}
+        return {"ok": True, "planId": plan_id, "title": title, "rev": resp.rev if resp else expected_rev}
 
     def checkin(self, uid: str, body: Mapping[str, Any]) -> dict[str, Any]:
         plan_id = str(body.get("planId") or "").strip()
@@ -431,9 +444,9 @@ class GatewayHandler(BaseHTTPRequestHandler):
         except auth.AuthError as exc:
             self._send_json(exc.status, {"error": exc.message, "code": exc.code})
         except ApiError as exc:
-            self._send_json(exc.status, {"error": exc.message, "code": exc.code})
+            self._send_json(exc.status, {"error": exc.message, "code": exc.code, **exc.extra})
         except RouteError as exc:  # 预分发端点（install-zip 等）直接抛 RouteError：归一状态码
-            self._send_json(exc.status, {"error": exc.message, "code": exc.code})
+            self._send_json(exc.status, {"error": exc.message, "code": exc.code, **exc.extra})
         except SseCompleted:
             pass  # SSE 已写完并关闭
         except Exception as exc:  # noqa: BLE001 - 兜底不泄漏栈

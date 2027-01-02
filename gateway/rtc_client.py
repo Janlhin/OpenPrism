@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import re
+import threading
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
@@ -35,6 +36,42 @@ class RtcContractError(Exception):
         self.message = message
         self.status = status
         self.payload = dict(payload or {})
+
+
+class RtcRevisionConflict(RtcContractError):
+    """版本前置校验失败：当前 rev 与 expectedRev 不一致，修改未应用。"""
+
+    def __init__(
+        self,
+        *,
+        expected_rev: Any,
+        current_rev: Any,
+        snapshot: Mapping[str, Any] | None = None,
+        message: str | None = None,
+        status: int = 409,
+        payload: Mapping[str, Any] | None = None,
+    ) -> None:
+        text = message or f"版本冲突：期望 rev={expected_rev!r}，当前 rev={current_rev!r}"
+        body = dict(payload or {})
+        body.setdefault("code", "E_REV_CONFLICT")
+        body.setdefault("rev", current_rev)
+        body.setdefault("expectedRev", expected_rev)
+        if snapshot is not None:
+            body.setdefault("snapshot", dict(snapshot))
+        super().__init__("E_REV_CONFLICT", text, status=status, payload=body)
+        self.expected_rev = expected_rev
+        self.current_rev = current_rev
+        self.snapshot = dict(snapshot or {})
+
+    @property
+    def conflict_body(self) -> dict[str, Any]:
+        return {
+            "error": self.message,
+            "code": "E_REV_CONFLICT",
+            "rev": self.current_rev,
+            "expectedRev": self.expected_rev,
+            **({"snapshot": self.snapshot} if self.snapshot else {}),
+        }
 
 
 @dataclass(frozen=True)
@@ -153,6 +190,18 @@ class RtcClient:
         self.timeout = timeout
         self.data_dir = Path(data_dir).expanduser().resolve() if data_dir is not None else None
         self._urlopen = urlopen if urlopen is not None else urllib.request.urlopen
+        # 同 workspace 的「读 rev → 写」必须串行，否则并发写会同时通过前置校验
+        self._cas_guard = threading.Lock()
+        self._cas_locks: dict[str, threading.Lock] = {}
+
+    def _cas_lock(self, workspace: Path | str) -> threading.Lock:
+        key = str(workspace)
+        with self._cas_guard:
+            lock = self._cas_locks.get(key)
+            if lock is None:
+                lock = threading.Lock()
+                self._cas_locks[key] = lock
+            return lock
 
     def workspace(self, uid: str, data_dir: Path | str | None = None) -> Path:
         root = data_dir if data_dir is not None else self.data_dir
@@ -167,6 +216,7 @@ class RtcClient:
         params: Mapping[str, Any] | None = None,
         *,
         idempotency_key: str | None = None,
+        expected_rev: Any | None = None,
     ) -> RtcResponse:
         body = {
             "contractVersion": self.contract_version,
@@ -175,6 +225,9 @@ class RtcClient:
             "params": translate_params(command, params or {}),
             "idempotencyKey": idempotency_key,
         }
+        if expected_rev is not None:
+            # 缝 B 当前忽略未知顶层字段；未来支持 expectedRev 时此处即成为原子 CAS
+            body["expectedRev"] = expected_rev
         raw = json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         req = urllib.request.Request(
             f"{self.base_url}/rpc",
@@ -201,13 +254,48 @@ class RtcClient:
         *,
         idempotency_key: str | None = None,
         data_dir: Path | str | None = None,
+        expected_rev: Any | None = None,
     ) -> RtcResponse:
         return self.call(
             self.workspace(uid, data_dir),
             command,
             params,
             idempotency_key=idempotency_key,
+            expected_rev=expected_rev,
         )
+
+    def cas_call_for_uid(
+        self,
+        uid: str,
+        command: str,
+        params: Mapping[str, Any] | None = None,
+        *,
+        expected_rev: Any,
+        idempotency_key: str | None = None,
+        data_dir: Path | str | None = None,
+    ) -> RtcResponse:
+        """OP 侧最小可靠前置校验：读当前 rev 比较，一致才写并透传可选 expectedRev。
+
+        宿主 CLI / 模型工具直接改 rtc.db 不会更新 gateway.db 的 plans.meta.rtcRev，
+        因此必须以缝 B 当前 rev 为准；冲突时不重试、不合并、不覆盖。
+        """
+        workspace = self.workspace(uid, data_dir)
+        with self._cas_lock(workspace):
+            current = self.call_for_uid(uid, RtcCommand.STATUS, data_dir=data_dir)
+            if current.rev != expected_rev:
+                raise RtcRevisionConflict(
+                    expected_rev=expected_rev,
+                    current_rev=current.rev,
+                    snapshot=current.params,
+                )
+            return self.call_for_uid(
+                uid,
+                command,
+                params,
+                idempotency_key=idempotency_key,
+                expected_rev=expected_rev,
+                data_dir=data_dir,
+            )
 
     def parse_response(self, text: str, *, status: int = 200) -> RtcResponse:
         try:
@@ -271,12 +359,19 @@ class RtcClient:
 
     @staticmethod
     def _error_from_payload(payload: Mapping[str, Any], *, status: int | None) -> RtcContractError:
-        return RtcContractError(
-            str(payload.get("code") or "RTC_ERROR"),
-            str(payload.get("message") or "RTC 缝 B 返回错误"),
-            status=status,
-            payload=payload,
-        )
+        code = str(payload.get("code") or "RTC_ERROR")
+        message = str(payload.get("message") or "RTC 缝 B 返回错误")
+        if code == "E_REV_CONFLICT":
+            snapshot = payload.get("snapshot")
+            return RtcRevisionConflict(
+                expected_rev=payload.get("expectedRev"),
+                current_rev=payload.get("rev"),
+                snapshot=snapshot if isinstance(snapshot, Mapping) else None,
+                message=message,
+                status=status if status is not None else 409,
+                payload=payload,
+            )
+        return RtcContractError(code, message, status=status, payload=payload)
 
     def overview(self, uid: str) -> RtcResponse:
         """read-only 总览：RTC 核无 overview 命令，直接取 status --json。"""

@@ -125,7 +125,7 @@ class SeamAApiTest(unittest.TestCase):
         self.assertTrue(self.mock.last_body["idempotencyKey"])
         self.assertEqual(self.mock.last_body["params"]["title"], "交报表")
 
-        status, updated = self.req("PUT", f"/api/plans/{plan_id}", {"title": "交月报", "details": "附 PPT"})
+        status, updated = self.req("PUT", f"/api/plans/{plan_id}", {"title": "交月报", "details": "附 PPT", "expectedRev": 1})
         self.assertEqual(status, 200)
         self.assertEqual(updated["title"], "交月报")
         self.assertEqual(self.mock.last_body["command"], "edit")
@@ -173,6 +173,38 @@ class SeamAApiTest(unittest.TestCase):
         )
         self.assertEqual(status, 403)
         self.assertEqual(body["code"], "CROSS_ORIGIN")
+
+    def test_update_plan_rev_conflict(self) -> None:
+        self.req("POST", "/api/auth/register", {"username": "revuser", "password": "password123"})
+        status, created = self.req("POST", "/api/plans", {"title": "交报表", "scope": "day"})
+        self.assertEqual(status, 200)
+        plan_id = created["planId"]
+        status, today = self.req("GET", "/api/today?tz=480")
+        self.assertEqual(today["plans"][0]["rev"], 1)
+        # 外部写入把缝 B rev 推进到 2
+        state = {"rev": 1}
+
+        def handler(body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+            if body["command"] in ("add-window", "edit", "ack", "cancel", "create", "postpone"):
+                state["rev"] += 1
+            return 200, {
+                "contractVersion": "1.0", "tzdbVersion": "2026b", "code": "OK",
+                "params": {"date": "2026-12-31", "windows": []}, "rev": state["rev"], "seq": state["rev"],
+            }
+
+        self.mock._handler = handler
+        uid = self.req("GET", "/api/auth/me")[1]["uid"]
+        self.app.rtc.call_for_uid(uid, "add-window", {"id": "ext"}, idempotency_key="ext-1")
+        status, body = self.req("PUT", f"/api/plans/{plan_id}", {"title": "陈旧标题", "expectedRev": 1})
+        self.assertEqual(status, 409)
+        self.assertEqual(body["code"], "E_REV_CONFLICT")
+        self.assertEqual(body["rev"], 2)
+        self.assertIn("snapshot", body)
+        status, today = self.req("GET", "/api/today?tz=480")
+        self.assertEqual(today["plans"][0]["title"], "交报表")
+        status, body = self.req("PUT", f"/api/plans/{plan_id}", {"title": "确认后标题", "expectedRev": 2})
+        self.assertEqual(status, 200)
+        self.assertEqual(body["rev"], 3)
 
     def test_rtc_error_translated_to_502(self) -> None:
         self.mock._handler = lambda _b: (400, {"isError": True, "code": "TIME_AMBIGUOUS", "message": "raw"})

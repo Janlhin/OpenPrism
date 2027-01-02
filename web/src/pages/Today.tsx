@@ -24,6 +24,7 @@ import { catColor } from "../catcolor";
 import { daysUntil, shiftDays, weekdayOf } from "../days";
 import { CheckSolidIcon } from "../icons";
 import { Markdown } from "../markdown";
+import { revConflictText } from "./PlanRow";
 
 function hhmm(ts: number): string {
   const d = new Date(ts);
@@ -246,10 +247,18 @@ function PlanRow({
         title: titleDraft.trim(),
         ...(plan.scope === "deadline" && dueDraft !== "" ? { due: dueDraft } : {}),
         ...(detailsChanged ? { details: detailsDraft.trim() } : {}),
+        expectedRev: plan.rev ?? "",
       });
       setEditing(false);
     } catch (e) {
-      window.alert(String((e as Error).message));
+      const conflict = revConflictText(e);
+      if (conflict !== null) {
+        window.alert(conflict);
+        setEditing(false);
+        await onChanged();
+      } else {
+        window.alert(String((e as Error).message));
+      }
     } finally {
       setBusy(false);
     }
