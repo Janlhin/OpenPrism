@@ -192,6 +192,7 @@ class EventLog:
         self._clock = clock
         self._lock = threading.Lock()
         self._events, self._dropped, self._tail_offset = _scan(self.path)
+        self._file_sig: tuple[int, int] | None = self._stat_sig()
 
     @property
     def last_seq(self) -> int:
@@ -208,14 +209,23 @@ class EventLog:
             events = list(self._events)
         yield from (copy.deepcopy(e) for e in events)
 
+    def _stat_sig(self) -> tuple[int, int] | None:
+        try:
+            stat = self.path.stat()
+        except OSError:
+            return None
+        return (int(stat.st_mtime_ns), int(stat.st_size))
+
     def append(self, event_type: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
         """追加一条事件；若存在损坏尾行，先截断尾行再追加。"""
         if not isinstance(event_type, str) or not event_type:
             raise ValueError("event_type 必须为非空字符串")
         data = dict(payload or {})
         with self._lock:
-            # 每次追加前重扫，确保多进程/外部写入下 seq 仍单调且不覆盖合法事件
-            self._events, self._dropped, self._tail_offset = _scan(self.path)
+            # #339：文件指纹未变说明只有本实例追加，直接用内存事件；外部/多进程写入才重扫
+            sig = self._stat_sig()
+            if sig != self._file_sig:
+                self._events, self._dropped, self._tail_offset = _scan(self.path)
             seq = (int(self._events[-1]["seq"]) if self._events else 0) + 1
             event = {"seq": seq, "ts": int(self._clock()), "type": event_type, "payload": data}
             line = json.dumps(event, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
@@ -233,6 +243,7 @@ class EventLog:
                 handle.flush()
             self._events.append(event)
             self._tail_offset = None
+            self._file_sig = self._stat_sig()
             return copy.deepcopy(event)
 
     def append_message(
