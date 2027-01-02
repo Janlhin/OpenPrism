@@ -1,7 +1,7 @@
 // 全局搜索弹窗（2026-12-26 P3：Ctrl+K / Cmd+K，150ms 防抖；缝 A 回填后走服务端 /api/search 跨域检索）
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { apiSearch, type GlobalSearchResultLoose } from "../api";
+import { apiSearch, isRequestAborted, type GlobalSearchResultLoose } from "../api";
 
 interface FlatHit {
   group: string;
@@ -27,21 +27,9 @@ export function GlobalSearch({
   const [error, setError] = useState<string | null>(null);
   const [activeIdx, setActiveIdx] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
-  const reqIdRef = useRef(0);
-  const mountedRef = useRef(true);
 
   useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
-
-  useEffect(() => {
-    if (!open) {
-      reqIdRef.current += 1;
-      return;
-    }
+    if (!open) return;
     const timer = window.setTimeout(() => inputRef.current?.focus(), 10);
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") onClose();
@@ -55,7 +43,6 @@ export function GlobalSearch({
 
   useEffect(() => {
     if (!open) return;
-    reqIdRef.current += 1;
     const trimmed = query.trim();
     if (!trimmed) {
       setRes(null);
@@ -64,26 +51,30 @@ export function GlobalSearch({
       return;
     }
     setLoading(true);
+    // 同 key 只保留最后一个：query 变化/关闭/卸载时直接 abort 在途请求
+    const controller = new AbortController();
     const timer = window.setTimeout(() => {
-      const id = ++reqIdRef.current;
       setError(null);
       // 缝 A 回填（#246/#249）：服务端跨 journal/记忆/计划/对话/通知检索，前端只渲染不本地算
       apiSearch
-        .query(trimmed)
+        .query(trimmed, { signal: controller.signal })
         .then((data) => {
-          if (!mountedRef.current || id !== reqIdRef.current) return;
+          if (controller.signal.aborted) return;
           setRes(data);
           setActiveIdx(0);
         })
         .catch((e) => {
-          if (!mountedRef.current || id !== reqIdRef.current) return;
+          if (controller.signal.aborted || isRequestAborted(e)) return;
           setError(String((e as Error).message));
         })
         .finally(() => {
-          if (mountedRef.current && id === reqIdRef.current) setLoading(false);
+          if (!controller.signal.aborted) setLoading(false);
         });
     }, 150);
-    return () => window.clearTimeout(timer);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
   }, [query, open]);
 
   const flatHits: FlatHit[] = useMemo(() => {

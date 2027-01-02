@@ -13,27 +13,6 @@ export function seamErrorText(e: unknown): string {
   return code !== undefined && !message.includes(code) ? `${message}（${code}）` : message;
 }
 
-/** 本地 fetch：仅用于 api.ts 未封装的缝 A 端点；错误按 {error, code} 归一 */
-export async function seamFetch<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(path, {
-    ...init,
-    headers: { "Content-Type": "application/json", ...(init?.headers ?? {}) },
-  });
-  let body: unknown = null;
-  try {
-    body = await res.json();
-  } catch {
-    /* 非 JSON 响应按状态码兜底 */
-  }
-  if (!res.ok) {
-    const obj = (body ?? {}) as { error?: string; code?: string };
-    const error = obj.error ?? `HTTP ${res.status}`;
-    const code = obj.code ?? (res.status === 404 ? "NOT_FOUND" : undefined);
-    throw Object.assign(new Error(error), { status: res.status, code });
-  }
-  return body as T;
-}
-
 const asStr = (v: unknown): string | undefined => (typeof v === "string" && v !== "" ? v : undefined);
 
 /** 网关 due 可能是 YYYY-MM-DD 或带时分的时间串；日期判断只取日期部分 */

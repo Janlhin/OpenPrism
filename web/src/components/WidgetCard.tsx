@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import {
+  api,
   apiW,
   type NotePayloadLoose,
   type PlanPayloadLoose,
@@ -8,7 +9,7 @@ import {
   type WidgetLoose,
   type WidgetRefLoose,
 } from "../api";
-import { normalizeGatewayPlan, seamErrorText, seamFetch } from "../pages/PlanRow";
+import { normalizeGatewayPlan, seamErrorText } from "../pages/PlanRow";
 
 // 计划四态标签（与 PlanRow.tsx 同口径）；plan 卡只读展示，状态切换走计划本身的状态接口
 const PLAN_STATUS_LABELS: Record<PlanStatusLoose, string> = {
@@ -30,10 +31,10 @@ export function WidgetCard({ widget, onChanged }: { widget: WidgetLoose; onChang
   const planId = widget.kind === "plan" ? (widget.payload as PlanPayloadLoose).planId : undefined;
   useEffect(() => {
     if (widget.kind !== "plan" || widget.ref !== undefined || planId === undefined || planId === "") return;
-    let alive = true;
-    void seamFetch<{ date: string; plans: unknown[] }>("/api/today")
+    const controller = new AbortController();
+    void api
+      .today({ signal: controller.signal })
       .then((today) => {
-        if (!alive) return;
         const found = (today.plans ?? [])
           .map((p) => normalizeGatewayPlan(p, today.date))
           .find((p) => p.planId === planId);
@@ -52,9 +53,7 @@ export function WidgetCard({ widget, onChanged }: { widget: WidgetLoose; onChang
       .catch(() => {
         /* 引用解析失败保持「不存在」提示，不弹窗打断 */
       });
-    return () => {
-      alive = false;
-    };
+    return () => controller.abort();
   }, [widget.kind, widget.ref, planId]);
 
   const run = async (fn: () => Promise<unknown>) => {

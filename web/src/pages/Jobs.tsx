@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
-import { type JobLoose } from "../api";
+import { apiJ, isRequestAborted, type JobLoose } from "../api";
 import { Toggle } from "../ui";
-import { seamErrorText, seamFetch } from "./PlanRow";
+import { seamErrorText } from "./PlanRow";
 
 /** 运行终态的中文短标（原始枚举原样兜底） */
 const STATUS_LABEL: Record<string, string> = {
@@ -19,27 +19,27 @@ export function Jobs() {
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const reload = useCallback(async () => {
+  const reload = useCallback(async (signal?: AbortSignal) => {
     try {
-      const list = await seamFetch<JobLoose[]>("/api/jobs");
+      const list = await apiJ.listJobs({ signal });
       setJobs(list);
       setError(null);
     } catch (e) {
+      if (isRequestAborted(e)) return;
       setJobs([]);
       setError(seamErrorText(e));
     }
   }, []);
 
   useEffect(() => {
-    void reload();
+    const controller = new AbortController();
+    void reload(controller.signal);
+    return () => controller.abort();
   }, [reload]);
 
   const toggle = async (job: JobLoose) => {
     try {
-      await seamFetch<JobLoose>(`/api/jobs/${encodeURIComponent(job.jobId)}/enable`, {
-        method: "POST",
-        body: JSON.stringify({ enabled: !job.enabled }),
-      });
+      await apiJ.setEnabled(job.jobId, !job.enabled);
       await reload();
     } catch (e) {
       setMessage(`切换失败：${seamErrorText(e)}`);
@@ -51,10 +51,7 @@ export function Jobs() {
     setBusyId(job.jobId);
     setMessage(null);
     try {
-      const finished = await seamFetch<{ status: string; errorCode: string | null }>(
-        `/api/jobs/${encodeURIComponent(job.jobId)}/run`,
-        { method: "POST" },
-      );
+      const finished = await apiJ.runJob(job.jobId);
       const status = STATUS_LABEL[finished.status] ?? finished.status;
       setMessage(`已跑完：${status}${finished.errorCode ? `（${finished.errorCode}）` : ""}`);
       await reload();
