@@ -39,31 +39,26 @@ foreach ($step in $steps) {
   }
 }
 
-# Python 网关门禁：gateway/ 存在时校验语法并运行单元测试；不存在则跳过。
+# Python 网关门禁：gateway/tests 缺失视为仓库结构损坏，硬失败而非跳过（#387）。
 Push-Location $root
 try {
-  if (Test-Path -LiteralPath 'gateway') {
-    Write-Host '==> python:gateway:compileall'
-    & python -m compileall -q gateway
-    if ($LASTEXITCODE -ne 0) {
-      [Console]::Error.WriteLine("FAILED at python:gateway:compileall（exit $LASTEXITCODE）")
-      exit $LASTEXITCODE
-    }
-
-    if (Test-Path -LiteralPath 'gateway/tests') {
-      Write-Host '==> python:gateway:unittest'
-      & python -m unittest discover -s gateway/tests -v
-      if ($LASTEXITCODE -ne 0) {
-        [Console]::Error.WriteLine("FAILED at python:gateway:unittest（exit $LASTEXITCODE）")
-        exit $LASTEXITCODE
-      }
-    }
-    else {
-      Write-Host '==> python:gateway:unittest（跳过：gateway/tests 不存在）'
-    }
+  if (-not (Test-Path -LiteralPath 'gateway/tests')) {
+    [Console]::Error.WriteLine('FAILED at python:gateway:unittest（gateway/tests 不存在，仓库结构损坏）')
+    exit 1
   }
-  else {
-    Write-Host '==> python:gateway（跳过：gateway/ 不存在）'
+
+  Write-Host '==> python:gateway:compileall'
+  & python -m compileall -q gateway
+  if ($LASTEXITCODE -ne 0) {
+    [Console]::Error.WriteLine("FAILED at python:gateway:compileall（exit $LASTEXITCODE）")
+    exit $LASTEXITCODE
+  }
+
+  Write-Host '==> python:gateway:unittest'
+  & python -m unittest discover -s gateway/tests -v
+  if ($LASTEXITCODE -ne 0) {
+    [Console]::Error.WriteLine("FAILED at python:gateway:unittest（exit $LASTEXITCODE）")
+    exit $LASTEXITCODE
   }
 }
 finally {
