@@ -248,32 +248,37 @@ class RouteDispatchTest(RoutesBaseTest):
         self.db.upsert_plan(UID1, "plan-1", {"title": "交报表", "scope": "day"})
         self.db.insert_container(UID1, "c1", "工作")
         before = len(self.mock.requests)
-        status, _ = self.call("PUT", "/api/plans/plan-1/times", {"deadline": "2026-12-31T18:00", "reminders": "PT30M"})
+        status, _ = self.call("PUT", "/api/plans/plan-1/times", {"deadline": "2026-12-31T18:00", "reminders": "PT30M", "expectedRev": 1})
         self.assertEqual(status, 200)
-        self.assertEqual(len(self.mock.requests), before + 1)
+        # 前置读 rev + 一次写命令
+        self.assertEqual(len(self.mock.requests), before + 2)
         req = self.mock.last_body
         self.assertIn(req["command"], ("edit", "add-window"))
+        self.assertEqual(req["expectedRev"], 1)
         self.assertTrue(req["idempotencyKey"])
         self.assertEqual(Path(req["workspace"]).resolve(), (self.data / "rtc" / UID1).resolve())
         # 网关不落时间业务字段
         plan = self.db.get_plan(UID1, "plan-1")
         self.assertIsNone(plan["due"])
         self.assertIn("timesEditKey", plan["meta"])
-        status, _ = self.call("PUT", "/api/plans/plan-1/status", {"status": "done"})
+        status, _ = self.call("PUT", "/api/plans/plan-1/status", {"status": "done", "expectedRev": 1})
         self.assertEqual(status, 200)
         self.assertEqual(self.mock.last_body["command"], "ack")
         self.assertTrue(self.mock.last_body["idempotencyKey"])
-        status, _ = self.call("PUT", "/api/plans/plan-1/status", {"status": "dropped", "dropReason": "取消"})
+        status, _ = self.call("PUT", "/api/plans/plan-1/status", {"status": "dropped", "dropReason": "取消", "expectedRev": 1})
         self.assertEqual(status, 200)
         self.assertEqual(self.mock.last_body["command"], "cancel")
         status, _ = self.call("POST", "/api/plans/plan-1/container", {"containerId": "c1"})
         self.assertEqual(status, 200)
         self.assertEqual(self.db.get_plan(UID1, "plan-1")["containerId"], "c1")
         # 他人不可改
-        status, _ = self.call("PUT", "/api/plans/plan-1/times", {"deadline": "2026-12-31"}, uid=UID2)
+        status, _ = self.call("PUT", "/api/plans/plan-1/times", {"deadline": "2026-12-31", "expectedRev": 1}, uid=UID2)
         self.assertEqual(status, 404)
-        status, _ = self.call("PUT", "/api/plans/plan-1/times", {"badField": 1})
+        status, _ = self.call("PUT", "/api/plans/plan-1/times", {"badField": 1, "expectedRev": 1})
         self.assertEqual(status, 400)
+        status, body = self.call("PUT", "/api/plans/plan-1/times", {"deadline": "2026-12-31"})
+        self.assertEqual(status, 400)
+        self.assertEqual(body["code"], "INVALID_ARGUMENT")
         self.assert_no_rtc_db_written()
 
     def test_plans_gantt_delegates_dates_to_rtc(self) -> None:
@@ -435,6 +440,135 @@ class MigrationTest(unittest.TestCase):
         with self.db.transaction() as conn:
             self.assertEqual(conn.execute("SELECT COUNT(*) FROM plans").fetchone()[0], 2)
         self.assertEqual(list(self.data.rglob("rtc.db")), [])
+
+
+class StatefulRtcServer:
+    """有状态缝 B 假服务：rev 随写递增、status 回当前快照，模拟宿主 CLI/模型工具外部改写。"""
+
+    def __init__(self) -> None:
+        self.rev = 1
+        self.windows: dict[str, dict[str, Any]] = {}
+        self.writes: list[dict[str, Any]] = []
+
+    def handler(self, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        cmd = body.get("command")
+        params = dict(body.get("params") or {})
+        if cmd == "status":
+            return 200, self._ok("STATUS", {"windows": self.windows, "date": "2026-12-31"})
+        if cmd in ("add-window", "edit", "create", "ack", "cancel", "postpone"):
+            self.writes.append(body)
+            self.rev += 1
+            key = str(params.get("window_id") or params.get("uid") or params.get("window") or "plan-1")
+            if cmd == "add-window":
+                self.windows[key] = {k: v for k, v in params.items() if k != "window_id"}
+            elif cmd == "edit":
+                self.windows.setdefault(key, {}).update(
+                    {k: v for k, v in params.items() if k in ("start", "end", "deadline", "rrule")}
+                )
+            return 200, self._ok("WINDOW_ADDED", {"windows": self.windows})
+        return 200, self._ok("STATUS", {"windows": self.windows})
+
+    def _ok(self, code: str, params: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "contractVersion": "1.0",
+            "tzdbVersion": "2026b",
+            "code": code,
+            "params": params,
+            "rev": self.rev,
+            "seq": self.rev,
+        }
+
+
+class PlanRevConflictTest(RoutesBaseTest):
+    def setUp(self) -> None:
+        super().setUp()
+        self.mock.__exit__(None, None, None)
+        self.state = StatefulRtcServer()
+        self.mock = MockRtcServer(self.state.handler)
+        self.mock.__enter__()
+        self.rtc = RtcClient(self.mock.url, data_dir=self.data)
+        self.deps = {"db": self.db, "rtc": self.rtc, "config": self.config, "secret": "unit-test-secret"}
+        self.db.upsert_plan(UID1, "plan-1", {"title": "交报表", "scope": "day"})
+
+    def test_gui_stale_save_conflicts_with_external_write(self) -> None:
+        """GUI 打开时间面板 → 外部改同一窗口 → GUI 保存 409 且值保持外部改后的值。"""
+        status, view = self.call("GET", "/api/plans/gantt")
+        self.assertEqual(status, 200)
+        self.assertEqual(view["rev"], 1)
+        self.assertEqual(view["plans"][0]["rev"], 1)
+        # 宿主 CLI / 模型工具直接经缝 B 改写同一窗口（不走缝 A，故 gateway.db meta.rtcRev 仍是旧值）
+        self.rtc.call_for_uid(
+            UID1, "add-window",
+            {"window_id": "plan-1", "update": True, "start": "2027-01-03T10:00"},
+            idempotency_key="external-cli-write",
+        )
+        self.assertEqual(self.state.rev, 2)
+        before = len(self.state.writes)
+        status, body = self.call(
+            "PUT", "/api/plans/plan-1/times",
+            {"start": "2027-01-04T10:00", "expectedRev": 1},
+        )
+        self.assertEqual(status, 409)
+        self.assertEqual(body["code"], "E_REV_CONFLICT")
+        self.assertEqual(body["rev"], 2)
+        self.assertEqual(body["expectedRev"], 1)
+        self.assertIn("snapshot", body)
+        self.assertEqual(len(self.state.writes), before)  # 未重试、未覆盖
+        self.assertEqual(self.state.windows["plan-1"]["start"], "2027-01-03T10:00")
+        # GUI 刷新后按最新 rev 确认再保存才成功
+        status, view = self.call("GET", "/api/plans/gantt")
+        self.assertEqual(view["rev"], 2)
+        status, body = self.call(
+            "PUT", "/api/plans/plan-1/times",
+            {"start": "2027-01-05T10:00", "expectedRev": 2},
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(body["rev"], 3)
+        self.assertEqual(self.state.windows["plan-1"]["start"], "2027-01-05T10:00")
+
+    def test_concurrent_writes_conflict(self) -> None:
+        """两端并发持同一 expectedRev 写：仅一成功，另一结构化 409。"""
+        import threading
+
+        results: list[tuple[int, Any]] = []
+        lock = threading.Lock()
+
+        def write() -> None:
+            res = self.call(
+                "PUT", "/api/plans/plan-1/times",
+                {"start": "2027-01-06T10:00", "expectedRev": 1},
+            )
+            with lock:
+                results.append(res)
+
+        threads = [threading.Thread(target=write) for _ in range(2)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=10)
+        self.assertEqual(len(results), 2)
+        statuses = sorted(s for s, _ in results)
+        self.assertEqual(statuses, [200, 409])
+        conflicts = [b for s, b in results if s == 409]
+        self.assertEqual(conflicts[0]["code"], "E_REV_CONFLICT")
+        self.assertEqual(conflicts[0]["rev"], 2)
+        self.assertEqual(len(self.state.writes), 1)
+
+    def test_status_write_conflicts_and_does_not_change_plan(self) -> None:
+        self.rtc.call_for_uid(
+            UID1, "add-window",
+            {"window_id": "plan-1", "update": True, "start": "2027-01-03T10:00"},
+            idempotency_key="external-cli-write",
+        )
+        status, body = self.call("PUT", "/api/plans/plan-1/status", {"status": "done", "expectedRev": 1})
+        self.assertEqual(status, 409)
+        self.assertEqual(body["code"], "E_REV_CONFLICT")
+        self.assertEqual(body["rev"], 2)
+        self.assertEqual(self.db.get_plan(UID1, "plan-1")["status"], "todo")
+        status, body = self.call("PUT", "/api/plans/plan-1/status", {"status": "done", "expectedRev": 2})
+        self.assertEqual(status, 200)
+        self.assertEqual(body["rev"], 3)
+        self.assertEqual(self.db.get_plan(UID1, "plan-1")["status"], "done")
 
 
 if __name__ == "__main__":

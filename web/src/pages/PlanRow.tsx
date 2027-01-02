@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { api, type PlanStatusLoose, type PlanViewV2, type TodayView } from "../api";
+import { api, isRevConflict, type PlanStatusLoose, type PlanViewV2, type TodayView } from "../api";
 import { daysUntil } from "../days";
 import { CheckSolidIcon } from "../icons";
 
@@ -26,12 +26,30 @@ export async function seamFetch<T>(path: string, init?: RequestInit): Promise<T>
     /* 非 JSON 响应按状态码兜底 */
   }
   if (!res.ok) {
-    const obj = (body ?? {}) as { error?: string; code?: string };
+    const obj = (body ?? {}) as {
+      error?: string;
+      code?: string;
+      rev?: number | string;
+      expectedRev?: number | string;
+      snapshot?: unknown;
+    };
     const error = obj.error ?? `HTTP ${res.status}`;
     const code = obj.code ?? (res.status === 404 ? "NOT_FOUND" : undefined);
-    throw Object.assign(new Error(error), { status: res.status, code });
+    throw Object.assign(new Error(error), {
+      status: res.status,
+      code,
+      rev: obj.rev,
+      expectedRev: obj.expectedRev,
+      snapshot: obj.snapshot,
+    });
   }
   return body as T;
+}
+
+/** 409 E_REV_CONFLICT 统一提示；非冲突返回 null，由调用方按普通错误展示 */
+export function revConflictText(e: unknown): string | null {
+  if (!isRevConflict(e)) return null;
+  return `已被其他端/助手修改（当前版本 ${String(e.rev ?? "未知")}，你基于 ${String(e.expectedRev ?? "未知")} 修改），请确认最新值后再保存`;
 }
 
 const asStr = (v: unknown): string | undefined => (typeof v === "string" && v !== "" ? v : undefined);
@@ -48,7 +66,7 @@ const splitDate = (v: unknown): { date?: string; time?: string } => {
 const DROPPED_STATUS = "dropped" as PlanStatusLoose;
 
 /** 网关 /api/today 的 plans（db.list_plans 投影）→ 前端 PlanViewV2；null 字段收口为缺省 */
-export function normalizeGatewayPlan(raw: unknown, date: string): PlanViewV2 {
+export function normalizeGatewayPlan(raw: unknown, date: string, rtcRev?: number | string): PlanViewV2 {
   const p = (raw ?? {}) as Record<string, unknown>;
   const meta = p.meta !== null && typeof p.meta === "object" ? (p.meta as Record<string, unknown>) : {};
   const rawStatus = asStr(p.status);
@@ -88,13 +106,18 @@ export function normalizeGatewayPlan(raw: unknown, date: string): PlanViewV2 {
     ...(typeof p.checkinTs === "number" ? { checkinTs: p.checkinTs } : {}),
     ...(dropped ? { dropped: true, dropReason: asStr(p.dropReason) ?? asStr(meta.dropReason) } : {}),
     ...(typeof meta.timesPerPeriod === "number" ? { timesPerPeriod: meta.timesPerPeriod } : {}),
+    ...(rtcRev !== undefined
+      ? { rev: rtcRev }
+      : typeof meta.rtcRev === "number" || typeof meta.rtcRev === "string"
+        ? { rev: meta.rtcRev }
+        : {}),
   };
 }
 
 /** 读取网关 /api/today 并把计划投影归一为前端视图 */
 export async function readGatewayToday(): Promise<Omit<TodayView, "plans"> & { plans: PlanViewV2[] }> {
   const raw = await api.today();
-  return { ...raw, plans: (raw.plans ?? []).map((p) => normalizeGatewayPlan(p, raw.date)) };
+  return { ...raw, plans: (raw.plans ?? []).map((p) => normalizeGatewayPlan(p, raw.date, raw.rtc?.rev)) };
 }
 
 /** 距今天还有几天：负数=过期，0=今天，正数=未来（S4/S5：单源走 days.ts 纯日历算术，due/today 均为服务端日期） */
@@ -238,15 +261,27 @@ function ProjectionPlanRow({
   const terminal = plan.status === "done" || plan.dropped === true;
   const time = projTimeLabel(plan, viewDate);
 
+  const fail = async (e: unknown) => {
+    const conflict = revConflictText(e);
+    if (conflict !== null) {
+      // 冲突不重放陈旧草稿：提示后刷新最新值，由用户确认后再保存
+      window.alert(conflict);
+      setTimeEditing(false);
+      await onChanged();
+      return;
+    }
+    window.alert(seamErrorText(e));
+  };
+
   const switchStatus = async (status: PlanStatusLoose) => {
     if (busy || terminal) return;
     setBusy(true);
     try {
-      // 网关 PUT /api/plans/:id/status 的 status 为必填；done/dropped 由网关经缝 B 转 RTC
-      await api.setPlanStatus(plan.planId, { status });
+      // 网关 PUT /api/plans/:id/status 要求 expectedRev；done/dropped 由网关经缝 B 转 RTC
+      await api.setPlanStatus(plan.planId, { status, expectedRev: plan.rev ?? "" });
       await onChanged();
     } catch (e) {
-      window.alert(seamErrorText(e));
+      await fail(e);
     } finally {
       setBusy(false);
     }
@@ -262,10 +297,15 @@ function ProjectionPlanRow({
     }
     setBusy(true);
     try {
-      await api.setPlanStatus(plan.planId, { status: DROPPED_STATUS, dropped: true, dropReason: reason.trim() });
+      await api.setPlanStatus(plan.planId, {
+        status: DROPPED_STATUS,
+        dropped: true,
+        dropReason: reason.trim(),
+        expectedRev: plan.rev ?? "",
+      });
       await onChanged();
     } catch (e) {
-      window.alert(seamErrorText(e));
+      await fail(e);
     } finally {
       setBusy(false);
     }
@@ -284,11 +324,11 @@ function ProjectionPlanRow({
         window.alert("至少填写计划日或截止日");
         return;
       }
-      await api.updatePlanTimes(plan.planId, patch);
+      await api.updatePlanTimes(plan.planId, patch, plan.rev ?? "");
       setTimeEditing(false);
       await onChanged();
     } catch (e) {
-      window.alert(seamErrorText(e));
+      await fail(e);
     } finally {
       setBusy(false);
     }
@@ -409,8 +449,20 @@ export function PlanRow({
     if (!window.confirm(`跳过「${plan.title}」？= 作废这条计划（留痕可审计）。`)) return;
     try {
       if (plan.seq !== undefined) await api.voidRecord(plan.seq);
-      else await api.setPlanStatus(plan.planId, { status: DROPPED_STATUS, dropped: true, dropReason: "跳过" });
+      else
+        await api.setPlanStatus(plan.planId, {
+          status: DROPPED_STATUS,
+          dropped: true,
+          dropReason: "跳过",
+          expectedRev: plan.rev ?? "",
+        });
     } catch (e) {
+      const conflict = revConflictText(e);
+      if (conflict !== null) {
+        window.alert(conflict);
+        await onChanged();
+        return;
+      }
       window.alert(seamErrorText(e));
     }
     void onChanged();
@@ -429,10 +481,18 @@ export function PlanRow({
         title: titleDraft.trim(),
         ...(plan.scope === "deadline" && dueDraft !== "" ? { due: dueDraft } : {}),
         ...(detailsChanged ? { details: detailsDraft.trim() } : {}),
+        expectedRev: plan.rev ?? "",
       });
       setEditing(false);
     } catch (e) {
-      window.alert(seamErrorText(e));
+      const conflict = revConflictText(e);
+      if (conflict !== null) {
+        window.alert(conflict);
+        setEditing(false);
+        await onChanged();
+      } else {
+        window.alert(seamErrorText(e));
+      }
     } finally {
       setBusy(false);
     }
@@ -632,7 +692,9 @@ export function PlanRow({
                 title="编辑标题/截止日/执行内容（planId 不变，历史打卡保留）"
                 onClick={(e) => {
                   e.stopPropagation();
-                  setDetailsDraft(plan.details ?? ""); // 进编辑态重置草稿，别用挂载时的旧快照覆盖
+                  setTitleDraft(plan.title); // 进编辑态重置草稿，别用挂载时的旧快照覆盖
+                  setDueDraft(plan.due ?? "");
+                  setDetailsDraft(plan.details ?? "");
                   setEditing(true);
                 }}
               >

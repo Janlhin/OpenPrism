@@ -67,6 +67,8 @@ export interface TodayPlanView {
   /** 执行内容（2026-10-17 计划执行内容存储与AI读取）：有标记可展开；HTTP 面带全文，AI 面只标记 */
   hasDetails?: boolean;
   details?: string;
+  /** 读时缝 B rev：写回时作为 expectedRev 前置，避免覆盖其他端修改 */
+  rev?: number | string;
 }
 
 export interface TodayFlowView {
@@ -91,6 +93,8 @@ export interface TodayView {
   checkinStreakDays?: number;
   /** 今日必做（确定性折叠：逾期 > 今日截止 > 覆盖今天的未完成；目标层级 2026-09-30 下线后无补位终端） */
   top3: TopItemLoose[];
+  /** 缝 B 当前 rev（读时锚点，写回时作 expectedRev 前置） */
+  rtc?: { code?: string; rev?: number | string; seq?: number | string; params?: Record<string, unknown> };
 }
 
 /** 今日必做条目（确定性折叠：逾期 > 今日截止 > 覆盖今天） */
@@ -161,6 +165,20 @@ export interface LiveEventLoose {
   ok?: boolean;
 }
 
+/** 版本冲突错误（409 E_REV_CONFLICT）：带当前 rev 与服务端快照，供界面提示用户确认最新值 */
+export type RevConflictError = Error & {
+  status?: number;
+  code?: string;
+  rev?: number | string;
+  expectedRev?: number | string;
+  snapshot?: unknown;
+};
+
+export function isRevConflict(e: unknown): e is RevConflictError {
+  const err = e as Partial<RevConflictError> | null;
+  return err !== null && err.status === 409 && err.code === "E_REV_CONFLICT";
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(path, {
     ...init,
@@ -169,14 +187,26 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   if (!res.ok) {
     let error = `HTTP ${res.status}`;
     let code: string | undefined;
+    let rev: number | string | undefined;
+    let expectedRev: number | string | undefined;
+    let snapshot: unknown;
     try {
-      const body = (await res.json()) as { error?: string; code?: string };
+      const body = (await res.json()) as {
+        error?: string;
+        code?: string;
+        rev?: number | string;
+        expectedRev?: number | string;
+        snapshot?: unknown;
+      };
       error = body.error ?? error;
       code = body.code;
+      rev = body.rev;
+      expectedRev = body.expectedRev;
+      snapshot = body.snapshot;
     } catch {
       /* 保持状态码文案 */
     }
-    throw Object.assign(new Error(error), { status: res.status, code });
+    throw Object.assign(new Error(error), { status: res.status, code, rev, expectedRev, snapshot });
   }
   return (await res.json()) as T;
 }
@@ -234,6 +264,8 @@ export interface PlanViewV2 {
   planId: string;
   title: string;
   scope: string;
+  /** 读时缝 B rev：写回时作为 expectedRev 前置，避免覆盖其他端修改 */
+  rev?: number | string;
   due?: string;
   done: boolean;
   checkinTs?: number;
@@ -484,24 +516,35 @@ export const api = {
    *  details（2026-10-17 执行内容）：不传=保持、空白串=清除、非空=设置 */
   updatePlan: (
     planId: string,
-    patch: { title?: string; scope?: string; due?: string; ndays?: number; details?: string; weekdays?: number[] },
+    patch: {
+      title?: string;
+      scope?: string;
+      due?: string;
+      ndays?: number;
+      details?: string;
+      weekdays?: number[];
+      expectedRev: number | string;
+    },
   ) =>
-    request<{ ok: boolean; planId: string; title: string }>(`/api/plans/${encodeURIComponent(planId)}`, {
-      method: "PUT",
-      body: JSON.stringify(patch),
-    }),
+    request<{ ok: boolean; planId: string; title: string; rev?: number | string }>(
+      `/api/plans/${encodeURIComponent(planId)}`,
+      { method: "PUT", body: JSON.stringify(patch) },
+    ),
   /** 甘特图读口（2026-12-27） */
   planGantt: (offset: number, weeks: number) =>
     request<GanttView>(`/api/plans/gantt?tz=${browserTzOffsetMinutes()}&offset=${offset}&weeks=${weeks}`),
-  setPlanStatus: (planId: string, patch: { status?: PlanStatusLoose; dropped?: boolean; dropReason?: string }) =>
-    request<{ ok: boolean }>(`/api/plans/${encodeURIComponent(planId)}/status`, {
+  setPlanStatus: (
+    planId: string,
+    patch: { status?: PlanStatusLoose; dropped?: boolean; dropReason?: string; expectedRev: number | string },
+  ) =>
+    request<{ ok: boolean; rev?: number | string }>(`/api/plans/${encodeURIComponent(planId)}/status`, {
       method: "PUT",
       body: JSON.stringify(patch),
     }),
-  updatePlanTimes: (planId: string, patch: Record<string, unknown>) =>
-    request<{ ok: boolean }>(`/api/plans/${encodeURIComponent(planId)}/times`, {
+  updatePlanTimes: (planId: string, patch: Record<string, unknown>, expectedRev: number | string) =>
+    request<{ ok: boolean; rev?: number | string }>(`/api/plans/${encodeURIComponent(planId)}/times`, {
       method: "PUT",
-      body: JSON.stringify(patch),
+      body: JSON.stringify({ ...patch, expectedRev }),
     }),
 
   // ── 清单（issue #11）：任务的分组层 ──

@@ -104,7 +104,7 @@ export function FlowBoard({ view, reload }: { view: TodayView; reload: () => voi
     setPending(planId);
     try {
       const plan = plans.find((p) => p.planId === planId);
-      if (plan?.status !== undefined) await api.setPlanStatus(planId, { status: "done" });
+      if (plan?.status !== undefined) await api.setPlanStatus(planId, { status: "done", expectedRev: plan.rev ?? "" });
       else await api.checkin(planId, true);
     } catch (e) {
       window.alert(seamErrorText(e));
