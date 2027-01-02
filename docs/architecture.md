@@ -1,209 +1,91 @@
 # OpenPrism 架构图
 
-> 基于分支 feat/design-standalone 当前代码。三层结构：web/ 前端、src/app/ 应用层、src/harness/ 核心库，靠两条缝连接——harness 经 PlatformEnv / FileIO / SessionLog 接口获得平台能力，前端经 HTTP + SSE 与应用层通信。
+> 2027-01-02 按 Node→Python 迁移后的现行代码更新（D-22/D-23）。仓库已无 `src/`；运行时由 React 前端 `web/`、Python 网关 `gateway/`、可选 Tauri 桌面壳 `src-tauri/` 与外部 RTC 核（缝 B）组成。
 
 ## 总体架构
 
 ```mermaid
 flowchart TB
-    %% ===== 前端 =====
-    subgraph WEB["web/ 前端（React 18 + Vite + Tailwind）"]
-        SHELL["App.tsx 应用壳（100dvh）<br/>登录门 + 视图切换<br/>桌面侧栏 / 窄屏抽屉 + 底部标签栏"]
-        PAGES["Chat 聊天 · Today 今天 · Panels 盘面 · Progress 成长<br/>Agents 伙伴 · Tasks 提醒 · Skills 技能 · Memory 记忆<br/>Settings 模型接入 · NotifyChannels 通知通道 · Profile 个人资料 · Login"]
-        WIZ["AgentWizard 伙伴五步向导<br/>FaceEditor 形象编辑 · soulTemplates 形象模板"]
-        ATTACH["Attachments 附件托盘<br/>图片缩放转 WebP · 文本文件读成正文<br/>窄屏另有拍照直入入口"]
-        MNAV["MobileNav 窄屏导航<br/>底部五项标签栏 + 左滑抽屉（安卓返回键收起）"]
-        APIC["api.ts API 客户端<br/>fetch 封装 + EventSource 实时流<br/>事件分段：limit 最近 N 条 · before 向上翻页"]
-        SHELL --> PAGES & WIZ & MNAV
-        PAGES --> APIC & ATTACH
-        WIZ --> APIC
+    subgraph WEB["web/ 前端（React 18 + Vite + Tailwind CSS）"]
+        SHELL["App.tsx 应用壳<br/>登录门 + 视图切换 + 未读徽标轮询"]
+        PAGES["Chat · Today · Panels · Progress · Agents<br/>Tasks · Skills · Memory · Settings · SyncPanel<br/>NotifyChannels · Profile · Login"]
+        APIC["api.ts API 客户端<br/>fetch（cookie 同源鉴权）+ EventSource SSE"]
+        SHELL --> PAGES --> APIC
     end
 
-    %% ===== 应用层 =====
-    subgraph APP["src/app/ 应用层（Node ≥ 22.13，唯一可碰平台 API 的层）"]
-        MAIN["main.ts 进程入口：装配全部服务"]
-        SRV["server.ts HTTP 路由<br/>auth · models · conversations · agents · skills · mcps<br/>memory · tasks · notifications · flows · checkin · panels · progress<br/>静态托管 web/dist（gzip 协商 + 哈希资源长缓存）<br/>events 按归属校验（非本人 404）"]
-        AUTH["auth.ts 注册登录<br/>scrypt 慢哈希 + SessionStore 会话令牌"]
-        SB["secretbox.ts BYOK 密封<br/>AES-256-GCM · 多供应商配置（model_providers）<br/>kind：chat / embedding · multimodal 图片识别开关"]
-        CONV["conversations.ts 会话池<br/>一个会话 = 一个 harness Agent<br/>adapter 每次调用现读配置，改设置即时生效<br/>图片输入的多模态闸门（发送 / 切换 / 装配三处）"]
-        ATTS["attachments.ts 附件校验<br/>图片签名与上限 · 文本附件 · 内容块构造"]
-        AVA["avatar.ts 形象字段校验<br/>头像 data URL / emoji / 色盘，用户与伙伴共用"]
-        SLOG["session-log.ts SqliteSessionLog<br/>SessionLog 缝的 SQLite 实现<br/>九事件落 conversation_events"]
-        LEDT["tools.ts 账本录入工具<br/>record_flow / create_plan / checkin_plan<br/>query_ledger / void_flow / cancel_plan"]
-        PER["persona.ts system prompt 合成<br/>人设卡 + 日期 + 记忆块 + 行为纪律"]
-        AGT["agents.ts 伙伴配置<br/>persona.md + binding.json 能力绑定"]
-        SKL["skills.ts 技能<br/>目录常驻 prompt · 正文按需 load_skill"]
-        MCPC["mcp.ts MCP 客户端<br/>Streamable HTTP JSON-RPC"]
-        MEM["memory.ts 记忆条目库<br/>kind 分类 · 词法检索"]
-        MEXT["memory-extract.ts 记忆提取管线<br/>水位线推进 · 决策制蒸馏 · 整理归档<br/>90s 去抖 + 每晚 2–5 点窗口"]
-        MTOP["memory-topics.ts 主题计数<br/>三级归一 · 达阈值晋升 interest"]
-        MVEC["memory-vector.ts 向量召回<br/>embedding BLOB · 查询向量缓存<br/>余弦扫描 + 词法 RRF 融合 · 失败降级纯词法"]
-        LG["ledger.ts 账本<br/>只追加 · 四词表 event/plan/checkin/void<br/>作废 = 追加 void 引用 seq"]
-        FOLD["fold.ts 确定性折叠（0 token）<br/>todayView / categoryView / progressView"]
-        TSK["tasks.ts 定时任务<br/>cron 触发器 · 补跑不补吵<br/>Scheduler 每分钟轮询"]
-        NTF["notify.ts 站内通知"]
-        NENV["env.ts nodeEnv / nodeFileIO<br/>平台缝的 Node 实现"]
+    subgraph DESKTOP["src-tauri/ 桌面壳（Tauri 3 / Rust）"]
+        SH["lib.rs：prepare() → 启动本地 Python 网关<br/>等待端口就绪 → Webview 加载本地地址<br/>ServerGuard 在 RunEvent::Exit 时 stop()"]
     end
 
-    %% ===== 核心库 =====
-    subgraph HARNESS["src/harness/ 核心库（纯 TypeScript，零平台依赖）"]
-        AGENT["core/agent.ts 循环机器<br/>kick→turn→step 状态机<br/>Inbox 三通道 followup / steer / inject<br/>Turn Budget · abort 保留部分输出"]
-        CEV["core/events.ts 活体事件流（11 种）"]
-        PROJ["session/project.ts 投影 deriveMessages<br/>遮蔽区间跳过 · 恒定裁剪超长工具结果"]
-        HLOG["session/log.ts SessionLog<br/>内存 / JSONL 参考实现"]
-        HQRY["session/queries.ts 日志重放恢复<br/>Turn 计数 · 替换代数 · 重试预算"]
-        PIPE["tools/pipeline.ts + registry.ts 工具管线<br/>先落日志再执行 · 硬超时竞速<br/>七路失败 isError 归一 · 有界滚动池"]
-        ADPT["llm/openai-compat.ts adapter<br/>SSE 流式 · 跨 chunk 工具累积 · 空闲看门狗"]
-        U8["llm/utf8.ts 增量 UTF-8 解码<br/>跨 chunk 中文不截断"]
-        ERR["llm/errors.ts LlmFailure 十码表"]
-        RET["retry/retry.ts 指数退避<br/>Retry-After 优先 · 预算从日志恢复"]
-        CMP["context/compact.ts 两阶段压缩<br/>裁剪恒在 + LLM 摘要<br/>替换代数闸溢出重试"]
-        METER["context/meter.ts token 计量"]
-        HENV["env.ts PlatformEnv / FileIO<br/>唯一平台注入缝"]
+    subgraph GW["gateway/ 网关（Python 3.11+ 标准库）"]
+        APP["app.py：ThreadingHTTPServer 每请求一线程<br/>登录门 + 路由分发 + 静态托管 + SSE"]
+        SCHED["scheduler.py：守护线程 tick 30s<br/>tasks 离线回合 + jobs 简报（24h 补跑窗口）"]
+        HANDLERS["routes/：handlers.py · growth.py · sync.py<br/>skills.py · mcps.py · store.py · crypto.py"]
+        ENGINE["conversation/：engine.py · llm.py · log.py · memory.py<br/>JSONL 会话日志 + BYOK OpenAI 兼容流式客户端"]
+        IM["im/：五通道适配器 + 绑定码 + 频控<br/>registry.py · base.py · channels.py · persist.py"]
+        DB["db.py：GatewayDB（SQLite WAL，synchronous=NORMAL）<br/>users · sessions · ledger · plans · containers<br/>tasks · gw_job_runs · gw_notifications<br/>memory_items · conversations · gw_sync_*"]
     end
 
-    %% ===== 存储 =====
-    subgraph DATA["data/ 运行时数据"]
-        DB[("openprism.db SQLite（WAL + synchronous=FULL）<br/>users · sessions · ledger_entries · conversations<br/>conversation_events · agents · skills · mcps<br/>tasks · task_runs · notifications · archives<br/>memory_items · memory_topic_stats · memory_item_embeddings<br/>query_vectors · model_providers · model_active")]
-        KEY["secret.key 主密钥（32B）"]
-        LEGACY["旧版 JSONL / markdown 文件<br/>migrate.ts 一次性导入后原样保留"]
-    end
+    RTC["RTC 核（缝 B，默认 http://127.0.0.1:8788）<br/>日期/提醒窗口权威 · rtc_* 受控工具面"]
+    LLM["外部 LLM 供应商（BYOK：用户自己的 baseURL + Key）"]
+    IMEXT["微信 / QQ / Telegram / Discord / WhatsApp"]
 
-    %% ===== 外部 =====
-    LLM["外部 LLM 供应商（BYOK：用户自己的 baseURL + Key）<br/>chat 模型 + embedding 模型"]
-    MCPS["远程 MCP 服务器"]
-
-    %% ===== 前端 → 应用层 =====
-    APIC -- "HTTP + SSE" --> SRV
-
-    %% ===== 应用层内部 =====
-    MAIN --> DB
-    MAIN --> SRV & CONV & TSK & MEXT & AUTH & SB
-    SRV --> AUTH & CONV & LG & FOLD & AGT & SKL & MCPC & MEM & TSK & NTF & SB & ATTS & AVA
-    CONV -- "装配：工具集快照 + systemPrompt 每步重取 + adapter 现读配置" --> AGENT
-    CONV --> SLOG & LEDT & PER & SKL & MCPC & MEM & ATTS
-    AGT & AUTH --> AVA
-    LEDT --> LG
-    PER -. "读取" .-> MEM & AGT & SKL
-    MEXT --> MEM & MTOP & MVEC
-    TSK -- "feed 会话 followup" --> CONV
-    TSK --> NTF
-
-    %% ===== harness 内部 =====
-    AGENT --> PROJ & PIPE & RET & CMP & CEV & HQRY & METER
-    AGENT -- "中立 LLM 请求" --> ADPT
-    PROJ --> HLOG
-    PIPE --> HLOG
-    CMP -- "摘要请求复用会话前缀" --> ADPT
-    MEXT & MVEC -- "LlmAdapter（BYOK）" --> ADPT
-    ADPT --> U8 & ERR
-
-    %% ===== 缝注入 =====
-    HENV -. "注入" .-> AGENT & PIPE & ADPT & CMP & HLOG
-    NENV -. "实现" .-> HENV
-    SLOG -. "SessionLog 缝实现" .-> HLOG
-
-    %% ===== 存储 =====
-    AUTH & LG & TSK & NTF & MEM & MEXT & SB & SLOG --> DB
-    SB --> KEY
-    MEXT -. "首次启动迁移" .-> LEGACY
-
-    %% ===== 外部调用 =====
-    ADPT -- "PlatformEnv.fetch" --> LLM
-    MCPC --> MCPS
+    APIC -- "HTTP + SSE（同源 cookie）" --> APP
+    SH -- "python -m gateway" --> APP
+    APP --> HANDLERS & ENGINE & IM & SCHED & DB
+    HANDLERS --> DB
+    ENGINE --> LLM
+    ENGINE -- "rtc_* 工具" --> RTC
+    IM <--> IMEXT
+    SCHED --> DB
 ```
 
-## 两条缝
+## 线程与进程模型
 
-| 缝 | 接口 | app 层实现 | 作用 |
-|---|---|---|---|
-| 平台能力 | `PlatformEnv` / `FileIO`（harness/env.ts） | `app/env.ts` 的 nodeEnv / nodeFileIO | fetch、时钟、UUID、文件读写——核心库保持零平台依赖 |
-| 会话日志 | `SessionLog`（harness/session/log.ts） | `app/session-log.ts` 的 SqliteSessionLog | 九事件完整原文落 SQLite，seq 崩溃重启后从库里续排 |
+- **桌面壳进程**：`prepare()` 先启动单个 `python -m gateway` 子进程并轮询端口，最长 `STARTUP_TIMEOUT = 60s`；就绪后创建 Webview。`ServerGuard` 在 `RunEvent::Exit` 时 `kill()` + `wait()`。配置 `OPENPRISM_REMOTE_URL` 时不启动本地网关。
+- **网关进程**：`GatewayApp.make_server()` 创建 `ThreadingHTTPServer`（`daemon_threads = True`），每个 HTTP 请求独占一个线程；`Scheduler` 是独立守护线程，30 秒 tick，支持 `OP_SCHEDULER_DISABLED=1` 关闭后台线程（测试确定性用）。
+- **写并发**：`GatewayDB.write_transaction` 用 `BEGIN IMMEDIATE` 抢写锁并对 transient 锁错误做有界退避；`gateway/im` 的 poll 按通道单飞；技能安装队列独立于请求线程。
+- **端口与地址复用**：默认 `127.0.0.1:8787`；Windows 上关闭 `SO_REUSEADDR` 防止双实例绑定同一端口。
 
-## 一条消息的运行时链路
+## 数据与日志目录
 
-```mermaid
-sequenceDiagram
-    participant U as 前端 Chat 页
-    participant S as server.ts
-    participant C as ConversationStore
-    participant A as harness Agent
-    participant D as SQLite (conversation_events)
-    participant M as 外部 LLM (BYOK)
-    participant T as 工具管线 → 账本
+| 路径 | 内容 |
+| --- | --- |
+| `OP_DATA`（默认 `./data`） | `gateway.db`、`secret.key`、`conversations/*.jsonl`、`sync/ledger/<uid>/*.jsonl`、`jobs/` |
+| 桌面数据目录 | Windows `%LOCALAPPDATA%\com.janlhin.openprism.desktop\`；macOS `~/Library/Application Support/com.janlhin.openprism.desktop/`；Linux `~/.local/share/com.janlhin.openprism.desktop/`，由 `OPENPRISM_DATA_DIR` 覆盖 |
+| `desktop-server.log` | 桌面壳日志，记录网关 stdout/stderr 与 `[shell]` 启动事件 |
+| `web/dist` | 前端生产构建产物，由网关静态托管（`OP_STATIC_DIR` 可覆盖） |
 
-    U->>S: GET /api/conversations/:cid/events?limit=50（首屏最近一段）
-    S->>S: 会话归属校验（非本人 404）→ 返回事件片段（seq 升序）
-    U->>S: 触顶续取 ?before=<片段最小 seq>&limit=50（合并后按高度差回补滚动位置）
-    U->>S: POST /api/conversations/:cid/messages（text + attachments）
-    S->>S: parseAttachments 校验附件 → 内容块
-    S->>C: send(uid, cid, text, 附件块)
-    C->>C: 含图片且当前有效模型未开多模态 → 409（不消耗回合）
-    C->>A: agent.followup(内容块)（Inbox followup 通道）
-    S-->>U: 202（异步，不等回复）
-    U->>S: GET /api/conversations/:cid/stream（SSE）
-    S->>A: agent.subscribe → 事件实时推送
-    A->>D: turn/start + user/message
-    loop step（上限内）
-        A->>A: 压力 ≥ 0.8×窗口 → 两阶段压缩
-        A->>D: request/header（指纹变更才记）
-        A->>M: complete(deriveMessages 投影 + 工具表)，失败走退避重试
-        M-->>A: 流式 text-delta → SSE 推给前端
-        alt 含 tool_call
-            A->>D: tool/call（先落日志再执行）
-            A->>T: 管线执行（超时竞速 / isError 归一）
-            T->>D: tool/result
-        else 纯文本
-            A->>D: assistant/message
-        end
-    end
-    A->>D: turn/end（completed / aborted / budget-exhausted …）
-```
+## 环境变量
 
-## 图片与附件
+| 变量 | 位置 | 作用 |
+| --- | --- | --- |
+| `OP_HOST` / `OP_PORT` | `gateway/config.py` | 监听地址与端口（默认 `127.0.0.1:8787`） |
+| `OP_DATA` | `gateway/config.py` | 网关数据目录 |
+| `OP_STATIC_DIR` | `gateway/config.py` | 静态资源目录（默认 `web/dist`） |
+| `OP_SESSION_TTL` | `gateway/config.py` | 会话 cookie 有效秒数 |
+| `OP_RTC_TIMEOUT` | `gateway/config.py` | 缝 B 请求超时秒数 |
+| `OP_CONTRACT_VERSION` | `gateway/config.py` | 缝 B 契约版本 |
+| `RTC_HTTP_URL` | `gateway/config.py` / `src-tauri/src/lib.rs` | RTC 核地址（默认 `http://127.0.0.1:8788`） |
+| `OP_SECRET_KEY` | `gateway/routes/crypto.py` | 覆盖 `secret.key` 的主密钥来源 |
+| `OP_SCHEDULER_DISABLED` | `gateway/app.py` | 关闭后台调度线程 |
+| `OP_IM_CHANNELS` | `gateway/app.py` | 启动时登记的 IM 通道逗号列表 |
+| `OPENPRISM_DIR` | `src-tauri/src/lib.rs` | 桌面壳指定仓库根目录 |
+| `OPENPRISM_PYTHON` | `src-tauri/src/lib.rs` | 桌面壳指定 Python 解释器 |
+| `OPENPRISM_DATA_DIR` | `src-tauri/src/lib.rs` | 覆盖桌面数据目录 |
+| `OPENPRISM_PORT` | `src-tauri/src/lib.rs` | 固定桌面壳本地端口 |
+| `OPENPRISM_REMOTE_URL` | `src-tauri/src/lib.rs` | 直接打开已有服务，不启本地网关 |
 
-```mermaid
-flowchart LR
-    PICK["Chat 页选文件<br/>（图片 / 文本）"] --> CONV1["Attachments.tsx<br/>图片等比缩到长边 1280 → WebP<br/>文本按 UTF-8 解码，二进制格式拒绝"]
-    CONV1 -- "多模态开关未勾选 → 就地拦下并提示" --> GATE{"当前有效模型<br/>multimodal？"}
-    GATE -- 是 --> POST["POST …/messages<br/>attachments: image / file"]
-    GATE -- 否 --> STOP["提示：该模型不支持图片识别<br/>文字文件仍可上传"]
-    POST --> PARSE["attachments.ts 服务端复校<br/>类型 / 字节签名 / 大小 / 张数上限"]
-    PARSE --> BLOCKS["内容块：text + image + file<br/>随 user/message 事件入 conversation_events"]
-    BLOCKS --> WIRE["openai-compat adapter<br/>image → image_url（data URL）<br/>file → 文本段（带文件名抬头）"]
-    WIRE --> MODEL["外部视觉模型"]
-    BLOCKS -. "历史里有图片时" .-> SWITCH["切换模型 / 伙伴 → 409<br/>装配期请求拦截（兜底）"]
-```
+## 一条对话消息的运行时链路
 
-图片以 base64 随消息进会话日志（可重放、可跨进程重建请求），文本附件正文内联为文本块。发送、切换模型/伙伴、装配请求三处都做多模态校验：发送被拦是 409，切换被拦是 409，兜底拦截让该回合在发请求前失败并说明原因。
+1. 前端 POST `/api/chat/turn`（已登录，cookie 同源）→ `GatewayHandler._route` 取 uid 并调 `app._build_engine(uid)` 装配 BYOK `LLMClient` 与 `MemoryStore`。
+2. `ConversationEngine.run_turn` 构造 system prompt（含记忆块），读写 `conversations/<cid>.jsonl` 的 `EventLog`（`message.add` / `tool.call` / `tool.result` / `turn.end`）。
+3. 每步把投影后的消息发给外部 LLM；可重试错误按 `Retry-After` 或指数退避重试，失败归一为稳定 code。
+4. 工具调用经 `ToolRegistry` 调受控 `rtc_*` 工具写缝 B；结果先落日志，再由模型继续生成。
+5. 前端通过 GET `/api/conversations/:cid/stream`（SSE）接收增量与 `status` 事件；断线按指数退避重连。
 
-## 手机浏览器与静态资源
+## 性能观测与已知限制
 
-```mermaid
-flowchart LR
-    subgraph NARROW["窄屏（< 768px）"]
-        TOPBAR["顶栏：菜单按钮 + 页名"]
-        TABS["底部五项标签栏<br/>对话 · 今天 · 盘面 · 成长 · 更多"]
-        DRAWER["左滑抽屉（SidebarContent 复用）<br/>最近对话 + 伙伴 + 提醒 + 设置<br/>安卓返回键收起（popstate）"]
-    end
-    SHELL2["App.tsx 应用壳（h-dvh）"] --> TOPBAR & TABS & DRAWER
-    CHAT2["Chat 页窄屏收纳<br/>模型 / 思维链 / 切换伙伴进会话设置面板<br/>上传双入口：图片文件 + 拍照（capture）"]
-    STATIC["server.ts 静态托管<br/>文本资源 gzip（Accept-Encoding 协商 + Vary）<br/>assets/* 一年 immutable · html 与 manifest 不缓存<br/>manifest.webmanifest + Prism 图标 → 添加到主屏幕"]
-```
-
-窄屏断点取 `md`（768px）：以上结构只在窄屏渲染，桌面端排版保持原样。可安装形态受传输协议限制：明文 HTTP 下浏览器只提供「添加到主屏幕」快捷方式，完整安装（独立窗口、离线缓存）需要 HTTPS（见 docs/deployment.md）。
-
-## 记忆管线
-
-```mermaid
-flowchart LR
-    CHAT["对话 / 账本 / 任务"] -- "水位线推进<br/>90s 去抖 + 每晚窗口" --> EXT["memory-extract<br/>决策制蒸馏 add / update / delete"]
-    EXT --> ITEMS[("memory_items 条目库")]
-    EXT -- "附带 topics" --> TOP["memory-topics<br/>精确 → 字面模糊 → 模型裁决"]
-    TOP --> STATS[("memory_topic_stats")]
-    STATS -- "达阈值晋升" --> ITEMS
-    ITEMS -- "启动回填" --> VEC["memory-vector<br/>embedding + 查询向量缓存"]
-    VEC --> EMB[("memory_item_embeddings<br/>query_vectors")]
-    ITEMS & VEC -- "词法 + 向量 RRF 融合" --> INJ["persona.ts 记忆块注入<br/>+ load_memory 深查"]
-    EXT -- "≥20h 一次整理" --> ARC[("archives 过期归档")]
-```
+- 唯一验收入口 `pnpm run verify`（转发 `scripts/verify.ps1`）：前端格式/lint/stylelint/单测/类型/构建 + 网关编译与全量单测。
+- 启动与请求日志在 `desktop-server.log`；诊断时配合 `OPENPRISM_DATA_DIR` 与 `OP_PORT` 定位本次实例。
+- 已知限制：全局搜索使用 `MAX_SEARCH_SCAN` 扫描预算而非 FTS5；SQLite 每事务新建连接（#331 已降 `synchronous=NORMAL`）；出站请求暂未做长连接池（#343 已补退避）。
