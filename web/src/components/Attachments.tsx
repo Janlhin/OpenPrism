@@ -134,45 +134,68 @@ export function AttachmentTray({
   const cameraRef = useRef<HTMLInputElement>(null);
   const openImage = useLightbox();
   const [blocked, setBlocked] = useState<PendingAttachment[]>([]);
+  // 连续选文件时每次 add 若都基于旧闭包 items 组装新列表，后完成者会覆盖先完成者（#57）：
+  // 用 ref 跟踪最新已提交列表，并把 add 串行化，使每批都追加到上一批的结果上
+  const itemsRef = useRef(items);
+  const queueRef = useRef<Promise<void>>(Promise.resolve());
+  const commit = (next: PendingAttachment[]) => {
+    itemsRef.current = next;
+    onChange(next);
+  };
+  const enqueue = (run: () => Promise<void> | void) => {
+    queueRef.current = queueRef.current.then(run, run);
+  };
+  // 移除同样进队列：否则在途 add 完成时会用启动时的快照 next 覆盖掉刚刚删掉的附件
+  const remove = (id: string) => {
+    enqueue(() => commit(itemsRef.current.filter((each) => each.id !== id)));
+  };
+
+  // 父组件清空或恢复附件时同步最新值
+  useEffect(() => {
+    itemsRef.current = items;
+  }, [items]);
 
   // 换成支持图片的模型后，之前的拦截记录自动清掉（用户可以直接重选）
   useEffect(() => {
     if (allowImages) setBlocked([]);
   }, [allowImages]);
 
-  const add = async (files: File[]) => {
-    const next = [...items];
-    const rejected: PendingAttachment[] = [];
-    for (const file of files) {
-      if (next.length >= MAX_COUNT) {
-        onError(`一条消息最多 ${MAX_COUNT} 个附件`);
-        break;
+  const add = (files: File[]) => {
+    const run = async () => {
+      const next = [...itemsRef.current];
+      const rejected: PendingAttachment[] = [];
+      for (const file of files) {
+        if (next.length >= MAX_COUNT) {
+          onError(`一条消息最多 ${MAX_COUNT} 个附件`);
+          break;
+        }
+        let attachment: PendingAttachment;
+        try {
+          attachment = await fileToAttachment(file);
+        } catch (error) {
+          onError((error as Error).message);
+          continue;
+        }
+        if (attachment.kind === "image" && !allowImages) {
+          rejected.push(attachment);
+          continue;
+        }
+        if (attachment.kind === "image" && next.filter((item) => item.kind === "image").length >= MAX_IMAGES) {
+          onError(`一条消息最多 ${MAX_IMAGES} 张图片`);
+          continue;
+        }
+        next.push(attachment);
       }
-      let attachment: PendingAttachment;
-      try {
-        attachment = await fileToAttachment(file);
-      } catch (error) {
-        onError((error as Error).message);
-        continue;
+      commit(next);
+      if (rejected.length > 0) {
+        setBlocked(rejected);
+        const names = rejected.map((item) => item.name).join("、");
+        onError(
+          `「${names}」没有上传：${imageHint}。去「模型接入」勾选该模型的「支持图片识别（多模态）」，或换一个支持图片的模型；文字文件仍然可以上传。`,
+        );
       }
-      if (attachment.kind === "image" && !allowImages) {
-        rejected.push(attachment);
-        continue;
-      }
-      if (attachment.kind === "image" && next.filter((item) => item.kind === "image").length >= MAX_IMAGES) {
-        onError(`一条消息最多 ${MAX_IMAGES} 张图片`);
-        continue;
-      }
-      next.push(attachment);
-    }
-    onChange(next);
-    if (rejected.length > 0) {
-      setBlocked(rejected);
-      const names = rejected.map((item) => item.name).join("、");
-      onError(
-        `「${names}」没有上传：${imageHint}。去「模型接入」勾选该模型的「支持图片识别（多模态）」，或换一个支持图片的模型；文字文件仍然可以上传。`,
-      );
-    }
+    };
+    enqueue(run);
   };
 
   return (
@@ -246,7 +269,7 @@ export function AttachmentTray({
               type="button"
               title="移除"
               className="absolute -right-1.5 -top-1.5 flex h-5 w-5 items-center justify-center rounded-full bg-warm text-[11px] font-bold text-white"
-              onClick={() => onChange(items.filter((each) => each.id !== item.id))}
+              onClick={() => remove(item.id)}
             >
               ×
             </button>
@@ -260,12 +283,7 @@ export function AttachmentTray({
               {item.name}
             </span>
             <span className="text-ink3">{formatBytes(item.bytes)}</span>
-            <button
-              type="button"
-              title="移除"
-              className="font-bold text-warm"
-              onClick={() => onChange(items.filter((each) => each.id !== item.id))}
-            >
+            <button type="button" title="移除" className="font-bold text-warm" onClick={() => remove(item.id)}>
               ×
             </button>
           </span>
@@ -282,7 +300,7 @@ export function AttachmentTray({
           // 先清后读拿到的是空列表（选图后毫无反应就是这么来的）
           const files = Array.from(e.target.files ?? []);
           e.target.value = "";
-          if (files.length > 0) void add(files);
+          if (files.length > 0) add(files);
         }}
       />
       <input
@@ -295,7 +313,7 @@ export function AttachmentTray({
           // 同款快照再清空：camera input 单选，同样要先取再清
           const files = Array.from(e.target.files ?? []);
           e.target.value = "";
-          if (files.length > 0) void add(files);
+          if (files.length > 0) add(files);
         }}
       />
     </div>
