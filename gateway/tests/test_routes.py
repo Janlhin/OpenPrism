@@ -29,9 +29,12 @@ class FlakyRtc(RtcClient):
         super().__init__("http://127.0.0.1:1", data_dir=data_dir)
         self.calls: list[dict[str, Any]] = []
 
-    def call_for_uid(self, uid, command, params=None, *, idempotency_key=None, data_dir=None):
+    def call_for_uid(self, uid, command, params=None, *, idempotency_key=None, data_dir=None, client="system", actor_id=None):
         params = dict(params or {})
-        self.calls.append({"uid": uid, "command": command, "params": params, "key": idempotency_key})
+        self.calls.append({
+            "uid": uid, "command": command, "params": params, "key": idempotency_key,
+            "client": client, "actorId": actor_id,
+        })
         if "BAD" in str(params.get("title") or ""):
             raise RuntimeError("seam B injected failure")
         return RtcResponse("1.0", "2026b", "CREATED", {"planId": params.get("uid"), "date": "2026-12-31"}, 1, 1)
@@ -255,6 +258,8 @@ class RouteDispatchTest(RoutesBaseTest):
         self.assertIn(req["command"], ("edit", "add-window"))
         self.assertTrue(req["idempotencyKey"])
         self.assertEqual(Path(req["workspace"]).resolve(), (self.data / "rtc" / UID1).resolve())
+        self.assertEqual(req["client"], "gui")
+        self.assertEqual(req["actorId"], UID1)
         # 网关不落时间业务字段
         plan = self.db.get_plan(UID1, "plan-1")
         self.assertIsNone(plan["due"])
@@ -404,6 +409,7 @@ class MigrationTest(unittest.TestCase):
         self.assertEqual(first["rtc"]["reminders"], 1)
         self.assertEqual(first["rtc"]["checkins"], 1)
         self.assertEqual(first["rtc"]["workspaces"], 2)
+        self.assertEqual([(c["client"], c["actorId"]) for c in self.rtc.calls], [("system", UID1)] * len(self.rtc.calls))
         calls_first = len(self.rtc.calls)
         self.assertEqual(self.legacy.read_bytes(), before)
         # 已有数据不被覆盖

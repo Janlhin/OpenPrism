@@ -1,7 +1,8 @@
 """缝 B 客户端：只依赖版本化 HTTP/JSON 契约，严禁 import RTC 任何 Python 模块。
 
 请求：POST /rpc
-  {"contractVersion":"1.0","workspace":...,"command":...,"params":...,"idempotencyKey":...}
+  {"contractVersion":"1.0","workspace":...,"command":...,"params":...,"idempotencyKey":...,
+   "client":"gui|model|host|cron|system","actorId":"uid|agentId|cid"}  # actorId 可选（#283）
 响应：{contractVersion,tzdbVersion,code,params,rev,seq} 或 {isError,code,message}
 """
 
@@ -17,6 +18,14 @@ from typing import Any, Callable, Mapping
 
 CONTRACT_VERSION = "1.0"
 UID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
+
+# 缝 B 调用来源（#283）：RTC 侧按 client/actorId 把「谁改的」落进 audit_events。
+CLIENT_GUI = "gui"
+CLIENT_MODEL = "model"
+CLIENT_HOST = "host"
+CLIENT_CRON = "cron"
+CLIENT_SYSTEM = "system"
+CLIENTS = frozenset({CLIENT_GUI, CLIENT_MODEL, CLIENT_HOST, CLIENT_CRON, CLIENT_SYSTEM})
 
 
 class RtcContractError(Exception):
@@ -167,14 +176,21 @@ class RtcClient:
         params: Mapping[str, Any] | None = None,
         *,
         idempotency_key: str | None = None,
+        client: str = CLIENT_SYSTEM,
+        actor_id: str | None = None,
     ) -> RtcResponse:
-        body = {
+        if client not in CLIENTS:
+            raise ValueError(f"非法 client: {client!r}")
+        body: dict[str, Any] = {
             "contractVersion": self.contract_version,
             "workspace": str(workspace),
             "command": command,
             "params": translate_params(command, params or {}),
             "idempotencyKey": idempotency_key,
+            "client": client,
         }
+        if actor_id:
+            body["actorId"] = actor_id
         raw = json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         req = urllib.request.Request(
             f"{self.base_url}/rpc",
@@ -201,12 +217,16 @@ class RtcClient:
         *,
         idempotency_key: str | None = None,
         data_dir: Path | str | None = None,
+        client: str = CLIENT_SYSTEM,
+        actor_id: str | None = None,
     ) -> RtcResponse:
         return self.call(
             self.workspace(uid, data_dir),
             command,
             params,
             idempotency_key=idempotency_key,
+            client=client,
+            actor_id=actor_id,
         )
 
     def parse_response(self, text: str, *, status: int = 200) -> RtcResponse:
@@ -278,6 +298,6 @@ class RtcClient:
             payload=payload,
         )
 
-    def overview(self, uid: str) -> RtcResponse:
+    def overview(self, uid: str, *, client: str = CLIENT_SYSTEM, actor_id: str | None = None) -> RtcResponse:
         """read-only 总览：RTC 核无 overview 命令，直接取 status --json。"""
-        return self.call_for_uid(uid, RtcCommand.STATUS)
+        return self.call_for_uid(uid, RtcCommand.STATUS, client=client, actor_id=actor_id)

@@ -12,7 +12,7 @@ import uuid
 from typing import Any, Mapping
 
 from . import i18n
-from .rtc_client import RtcClient, RtcCommand, RtcContractError, RtcResponse
+from .rtc_client import CLIENT_MODEL, RtcClient, RtcCommand, RtcContractError, RtcResponse
 
 READ_TOOLS = frozenset({"rtc_status", "rtc_schedule", "rtc_history", "rtc_preview"})
 WRITE_TOOLS = frozenset({"rtc_ack", "rtc_postpone", "rtc_cancel", "rtc_create"})
@@ -230,6 +230,8 @@ class ToolRegistry:
         uid: str,
         locale: str | None = None,
         idempotency_key: str | None = None,
+        client: str = CLIENT_MODEL,
+        actor_id: str | None = None,
     ) -> dict[str, Any]:
         lang = locale or self.locale
         try:
@@ -241,7 +243,7 @@ class ToolRegistry:
             if name in WRITE_TOOLS:
                 key = idempotency_key or (str(caller_key) if caller_key else None) or uuid.uuid4().hex
             resp: RtcResponse = self.rtc.call_for_uid(
-                uid, command, params, idempotency_key=key
+                uid, command, params, idempotency_key=key, client=client, actor_id=actor_id
             )
         except ToolValidationError as exc:
             return {

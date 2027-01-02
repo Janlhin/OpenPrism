@@ -114,6 +114,8 @@ class SeamAApiTest(unittest.TestCase):
         self.assertEqual(self.mock.last_body["command"], "now")
         self.assertEqual(self.mock.last_body["params"], {})  # tz 属 RTC 权威，不透传
         self.assertEqual(self.mock.last_body["workspace"], str((self.data.resolve() / "rtc" / uid)))
+        self.assertEqual(self.mock.last_body["client"], "gui")
+        self.assertEqual(self.mock.last_body["actorId"], uid)
 
         status, created = self.req(
             "POST", "/api/plans",
@@ -124,6 +126,8 @@ class SeamAApiTest(unittest.TestCase):
         self.assertEqual(self.mock.last_body["command"], "create")
         self.assertTrue(self.mock.last_body["idempotencyKey"])
         self.assertEqual(self.mock.last_body["params"]["title"], "交报表")
+        self.assertEqual(self.mock.last_body["client"], "gui")
+        self.assertEqual(self.mock.last_body["actorId"], uid)
 
         status, updated = self.req("PUT", f"/api/plans/{plan_id}", {"title": "交月报", "details": "附 PPT"})
         self.assertEqual(status, 200)
@@ -136,6 +140,8 @@ class SeamAApiTest(unittest.TestCase):
         self.assertIsInstance(checkin["seq"], int)
         self.assertEqual(self.mock.last_body["command"], "ack")
         self.assertTrue(self.mock.last_body["idempotencyKey"])
+        self.assertEqual(self.mock.last_body["client"], "gui")
+        self.assertEqual(self.mock.last_body["actorId"], uid)
 
         status, today = self.req("GET", "/api/today?tz=480")
         self.assertEqual(status, 200)
@@ -146,6 +152,8 @@ class SeamAApiTest(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(set(overview), {"contractVersion", "tzdbVersion", "code", "params", "rev", "seq"})
         self.assertNotIn("message", overview)
+        self.assertEqual(self.mock.last_body["client"], "gui")
+        self.assertEqual(self.mock.last_body["actorId"], uid)
 
     def test_tools_and_same_origin(self) -> None:
         self.req("POST", "/api/auth/register", {"username": "carol", "password": "password123"})
@@ -161,6 +169,8 @@ class SeamAApiTest(unittest.TestCase):
         self.assertTrue(res["ok"])
         self.assertEqual(res["message"], "已创建「开会」")
         self.assertEqual(self.mock.last_body["command"], "create")
+        self.assertEqual(self.mock.last_body["client"], "gui")
+        self.assertEqual(self.mock.last_body["actorId"], self.req("GET", "/api/auth/me")[1]["uid"])
 
         status, res = self.req("POST", "/api/tools/rtc_create", {"title": "开会", "--now": "2026-12-31"})
         self.assertEqual(status, 200)
@@ -173,6 +183,14 @@ class SeamAApiTest(unittest.TestCase):
         )
         self.assertEqual(status, 403)
         self.assertEqual(body["code"], "CROSS_ORIGIN")
+
+    def test_health_checkrtc_tagged_system(self) -> None:
+        status, body = self.req("GET", "/api/health?checkRtc=1")
+        self.assertEqual(status, 200)
+        self.assertTrue(body["rtc"]["reachable"])
+        self.assertEqual(self.mock.last_body["command"], "status")
+        self.assertEqual(self.mock.last_body["client"], "system")
+        self.assertNotIn("actorId", self.mock.last_body)
 
     def test_rtc_error_translated_to_502(self) -> None:
         self.mock._handler = lambda _b: (400, {"isError": True, "code": "TIME_AMBIGUOUS", "message": "raw"})

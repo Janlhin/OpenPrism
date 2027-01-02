@@ -202,6 +202,7 @@ class SeamBProtocolTest(unittest.TestCase):
             payload = seam.call(Path("/tmp/op/rtc/u1"), "status", {"context": True}, idempotency_key="k1")
             self.assertEqual(fake.requests[-1]["contractVersion"], CONTRACT)
             self.assertEqual(fake.requests[-1]["idempotencyKey"], "k1")
+            self.assertEqual(fake.requests[-1]["client"], "system")
             self.assertFalse(checks._validate_success_payload(payload))
             with self.assertRaises(checks.SeamBError) as ctx:
                 seam.call(Path("/tmp/op/rtc/u1"), "cancel", {})

@@ -32,6 +32,8 @@ class RtcClientContractTest(unittest.TestCase):
             self.assertEqual(body["workspace"], str((self.data.resolve() / "rtc" / "alice-uid")))
             self.assertEqual(body["params"], {"title": "交报表", "when": "明天下午三点"})
             self.assertEqual(body["idempotencyKey"], "key-123")
+            self.assertEqual(body["client"], "system")
+            self.assertNotIn("actorId", body)
             self.assertEqual(resp.code, "CREATED")
             self.assertEqual(resp.contract_version, "1.0")
             self.assertEqual(resp.tzdb_version, "2026b")
@@ -65,6 +67,19 @@ class RtcClientContractTest(unittest.TestCase):
                     client = RtcClient(mock.url, data_dir=self.data)
                     with self.assertRaises(RtcContractError):
                         client.call_for_uid("u1", RtcCommand.STATUS)
+
+    def test_client_and_actor_id_on_wire(self) -> None:
+        with MockRtcServer() as mock:
+            client = RtcClient(mock.url, data_dir=self.data)
+            client.call_for_uid("u1", RtcCommand.CREATE, {"title": "x"}, idempotency_key="k", client="gui", actor_id="u1")
+            self.assertEqual(mock.last_body["client"], "gui")
+            self.assertEqual(mock.last_body["actorId"], "u1")
+            client.call_for_uid("u1", RtcCommand.STATUS, client="model", actor_id="conv-1")
+            self.assertEqual(mock.last_body["client"], "model")
+            self.assertEqual(mock.last_body["actorId"], "conv-1")
+            with self.assertRaises(ValueError):
+                client.call_for_uid("u1", RtcCommand.STATUS, client="bogus")
+            self.assertEqual(len(mock.requests), 2)
 
     def test_overview_uses_status(self) -> None:
         def handler(body: dict) -> tuple[int, dict]:

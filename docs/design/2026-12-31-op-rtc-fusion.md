@@ -43,6 +43,7 @@
 
 - RTC 侧补一层薄 HTTP 适配（`http.server`，仅标准库），把 `plan` / `due` / `ack` / `status` / `create` / `edit` / `postpone` / `cancel` / `history` 等暴露为版本化 JSON 接口；复用现有 `rev` CAS、`msvcrt`/`fcntl` 锁与原子写，不改判定逻辑。
 - 响应统一 `{contractVersion, tzdbVersion, code, params, rev, seq}` 或 `{isError, code, message}`；不返回成品句子。
+- **调用者身份（#283）**：请求体顶层增加 `client`（`gui` / `model` / `host` / `cron` / `system`）与可选 `actorId`（uid / agentId / cid），RTC 侧据此把「谁改的」写入 `audit_events`。网关按来源自动填：缝 A 已鉴权用户请求（含 `/api/tools/*`）→ `gui` + uid；对话引擎的受控 `rtc_*` 工具 → `model` + 会话 cid；网关定时器 → `cron`（当前网关自管调度域尚无经缝 B 的写路径，枚举先保留）；Hermes 等宿主 CLI → `host`（RTC 原生 CLI 侧等价参数）；健康检查/存量迁移/验收 → `system`（迁移带 uid）。网关只按契约发送身份字段，不落审计副本；RTC 侧落库、审计查询与 overview 的「最后修改者」字段由 Rules_Todo_Cron#418 跟进，GUI 只在 RTC 暴露后渲染。
 - 保留原生 `rtc.py` CLI 给 Hermes 等外部宿主/cron；缝 B 与 CLI 共用同一套 Python 核函数。
 - 契约版本与 tzdb 版本随响应返回（#18 acceptance、#184 S7）。
 - **可替换性验收**：缝 B 的消费者（网关）只依赖 HTTP/JSON 契约与事件码表，不 import RTC 任何 Python 模块；未来换语言重写核时只替换缝 B 服务端。

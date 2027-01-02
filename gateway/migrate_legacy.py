@@ -20,7 +20,7 @@ from typing import Any, Iterable, Mapping
 
 from .config import GatewayConfig
 from .db import GatewayDB, now_ms
-from .rtc_client import RtcClient, RtcCommand
+from .rtc_client import CLIENT_SYSTEM, RtcClient, RtcCommand
 
 _SECTIONS = ("users", "containers", "ledger", "plans", "memory")
 _REMINDER_FIELDS = ("due", "deadline", "start", "end", "rrule", "when", "pre_remind", "times", "reminders", "ndays")
@@ -107,6 +107,8 @@ def _sync_reminders(
             params,
             idempotency_key=f"migrate-plan-{uid}-{plan_id}",
             data_dir=data_dir,
+            client=CLIENT_SYSTEM,
+            actor_id=uid,
         )
         report["rtc"]["reminders"] += 1
     except Exception as exc:  # noqa: BLE001 - 逐条隔离
@@ -123,6 +125,8 @@ def _sync_checkin(
             {"windowId": plan_id, "source": "migration"},
             idempotency_key=f"migrate-checkin-{uid}-{seq}",
             data_dir=data_dir,
+            client=CLIENT_SYSTEM,
+            actor_id=uid,
         )
         report["rtc"]["checkins"] += 1
     except Exception as exc:  # noqa: BLE001 - 逐条隔离
