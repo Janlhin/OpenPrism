@@ -71,7 +71,9 @@ export function FlowBoard({ view, reload }: { view: TodayView; reload: () => voi
     try {
       await api.voidRecord(toast.seq);
     } catch (e) {
-      window.alert(seamErrorText(e));
+      window.alert(`撤销失败：${seamErrorText(e)}`);
+      setToast({ ...toast }); // 刷新 6 秒计时，保留重试入口
+      return;
     }
     setToast(null);
     await reload();
