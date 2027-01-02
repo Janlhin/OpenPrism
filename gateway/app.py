@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any, Mapping
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from . import auth, i18n
+from . import __version__, auth, i18n
 from .conversation.engine import ConversationEngine
 from .conversation.llm import LLMClient, LLMConfig
 from .conversation.memory import MemoryStore
@@ -106,6 +106,7 @@ class GatewayApp:
         result: dict[str, Any] = {
             "ok": True,
             "service": "op-gateway",
+            "version": __version__,
             "contractVersion": self.config.contract_version,
             "dataDir": str(self.config.data_dir),
             "rtc": {"url": self.config.rtc_http_url, "reachable": False},
