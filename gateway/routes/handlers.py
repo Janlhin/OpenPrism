@@ -1468,7 +1468,7 @@ def _validate_output_dir(raw: str, *, data_dir: Any = None, uid: str = "") -> st
     return reason
 
 
-def run_job(
+def prepare_job_run(
     store: RouteStore,
     uid: str,
     job: Mapping[str, Any],
@@ -1476,15 +1476,12 @@ def run_job(
     run_date: str,
     now: int,
     fetcher: Any = None,
-) -> tuple[str, dict[str, Any] | None]:
-    """执行一次 job：抓取启用源（#113）→ 组稿 → 原子写产出（#109/#97）。
+) -> tuple[str, Any]:
+    """job 运行的同步准备段：只做留痕与源读取，返回在工作线程执行的抓取/产出闭包。
 
-    返回 ("conflict", None) 表示同 (job, runDate) 已有 running 行；("failed", run) 表示
-    产出目录越界（已记 failed 留痕）；否则返回 ("ok", run 视图)。
-    产出只写 <outputDir>/<jobId>/ 内相对路径（#97 任务间隔离）。
+    返回 ("conflict", None) / ("failed", run) / ("ready", execute)，使调度 tick 不必
+    等待阻塞抓取（#340）；execute() 返回 ("ok", run) 或 ("failed", run)。
     """
-    import os
-
     run_id = uuid.uuid4().hex
     job_id = str(job["jobId"])
     outcome = store.begin_job_run(uid, job_id, run_date, run_id, now)
@@ -1502,8 +1499,6 @@ def run_job(
         return _fail("INVALID_JOB_ID", "jobId 仅允许字母、数字、下划线与连字符")
     db = getattr(store, "db", None)
     data_dir = getattr(db, "path", None)
-    from pathlib import Path
-
     data_dir = Path(data_dir).parent if data_dir is not None else None
     output_dir, reject_reason = _resolve_job_output_dir(
         str(job.get("outputDir") or ""), data_dir=data_dir, uid=uid
@@ -1512,46 +1507,73 @@ def run_job(
         return _fail("OUTPUT_DIR_INVALID", reject_reason or "产出目录不合法")
     sources = store.list_job_sources(uid, job_id, enabled_only=True)
     fetch = fetcher if fetcher is not None else _fetch_source
-    sections: list[str] = []
-    failures: list[str] = []
-    for src in sources:
+
+    def _execute() -> tuple[str, dict[str, Any] | None]:
+        import os
+
+        sections: list[str] = []
+        failures: list[str] = []
+        for src in sources:
+            try:
+                text = fetch(src["url"])
+                sections.append(f"## {src['url']}\n\n{text.strip()[:2000]}")
+            except Exception as exc:  # noqa: BLE001 - 单源失败降级 partial，不中断整轮
+                failures.append(f"{src['url']}: {type(exc).__name__}")
+        if not sources:
+            sections.append("（本任务未配置订阅源）")
+
+        prompt = job.get("promptTemplate") or ""
+        body = "\n\n".join([f"# {job['title']} · {run_date}", "", prompt, *sections])
+        if failures:
+            body += "\n\n---\n缺源说明：\n" + "\n".join(f"- {f}" for f in failures)
+
+        job_dir = output_dir / job_id  # #97：write 根目录锁在本任务子目录
+        target = job_dir / f"{run_date}.md"
+        tmp_path = target.with_suffix(".md.tmp")
         try:
-            text = fetch(src["url"])
-            sections.append(f"## {src['url']}\n\n{text.strip()[:2000]}")
-        except Exception as exc:  # noqa: BLE001 - 单源失败降级 partial，不中断整轮
-            failures.append(f"{src['url']}: {type(exc).__name__}")
-    if not sources:
-        sections.append("（本任务未配置订阅源）")
+            job_dir.mkdir(parents=True, exist_ok=True)
+            tmp_path.write_text(body, encoding="utf-8")
+            os.replace(tmp_path, target)  # #109：临时文件 + 原子 rename，防并发截断
+        except OSError as exc:
+            return _fail("OUTPUT_WRITE_FAILED", f"产出写入失败: {type(exc).__name__}")
 
-    prompt = job.get("promptTemplate") or ""
-    body = "\n\n".join([f"# {job['title']} · {run_date}", "", prompt, *sections])
-    if failures:
-        body += "\n\n---\n缺源说明：\n" + "\n".join(f"- {f}" for f in failures)
+        status = "partial" if failures else ("pending_review" if job.get("requireReview") else "ok")
+        error_code = "SOURCES_PARTIAL" if failures else None
+        run = store.finish_job_run(
+            uid, run_id,
+            {
+                "status": status,
+                "errorCode": error_code,
+                "outputPath": str(target),
+                "toolCalls": len(sources),
+                "notes": "\n".join(failures) if failures else None,
+                "finishedTs": now,
+            },
+        )
+        return "ok", run
 
-    job_dir = output_dir / job_id  # #97：write 根目录锁在本任务子目录
-    target = job_dir / f"{run_date}.md"
-    tmp_path = target.with_suffix(".md.tmp")
-    try:
-        job_dir.mkdir(parents=True, exist_ok=True)
-        tmp_path.write_text(body, encoding="utf-8")
-        os.replace(tmp_path, target)  # #109：临时文件 + 原子 rename，防并发截断
-    except OSError as exc:
-        return _fail("OUTPUT_WRITE_FAILED", f"产出写入失败: {type(exc).__name__}")
+    return "ready", _execute
 
-    status = "partial" if failures else ("pending_review" if job.get("requireReview") else "ok")
-    error_code = "SOURCES_PARTIAL" if failures else None
-    run = store.finish_job_run(
-        uid, run_id,
-        {
-            "status": status,
-            "errorCode": error_code,
-            "outputPath": str(target),
-            "toolCalls": len(sources),
-            "notes": "\n".join(failures) if failures else None,
-            "finishedTs": now,
-        },
+
+def run_job(
+    store: RouteStore,
+    uid: str,
+    job: Mapping[str, Any],
+    *,
+    run_date: str,
+    now: int,
+    fetcher: Any = None,
+) -> tuple[str, dict[str, Any] | None]:
+    """执行一次 job：抓取启用源（#113）→ 组稿 → 原子写产出（#109/#97）。
+
+    返回 ("conflict", None) 表示同 (job, runDate) 已有 running 行；("failed", run) 表示
+    产出目录越界（已记 failed 留痕）；否则返回 ("ok", run 视图)。
+    产出只写 <outputDir>/<jobId>/ 内相对路径（#97 任务间隔离）。
+    """
+    outcome, payload = prepare_job_run(
+        store, uid, job, run_date=run_date, now=now, fetcher=fetcher
     )
-    return "ok", run
+    return payload() if outcome == "ready" else (outcome, payload)
 
 
 def _local_run_date(db: GatewayDB, uid: str, now: int) -> str:

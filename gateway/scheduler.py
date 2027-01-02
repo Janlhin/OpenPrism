@@ -5,21 +5,27 @@ RTC 缝 B 无此能力（RTC 只管日历/提醒窗口真相），故为网关�
 
 调度数学全部来自 gateway/schedule.py（教训落实：#131 严格 > 锚点、#120 周字段
 归一、#126 月末截断、#136 非法触发器绝不进入调度器）。调度线程为 daemon，
-tick 周期 30s；所有 now 显式传入，测试可直接调 tick(now) 做确定性验证。
+按固定速率 30s 触发；所有 now 显式传入，测试可直接调 tick(now) 做确定性验证。
+#340：tick 只做到点判定与运行留痕，job 的阻塞源抓取投递到有界工作线程池。
 """
 
 from __future__ import annotations
 
 import json
 import threading
+import time
+from collections.abc import Callable
+from concurrent.futures import Future, ThreadPoolExecutor
 from typing import Any
 
 from .db import now_ms
-from .routes.handlers import run_job, run_task_round
+from .routes.handlers import prepare_job_run, run_task_round
 from .routes.store import RouteStore
 from .schedule import CATCHUP_WINDOW_MS, TriggerError, next_due, validate_trigger
 
 TICK_SECONDS = 30.0
+_JOB_WORKERS = 4
+_JOB_MAX_PENDING = 16
 # 单次 tick 内最多为超时触发留痕多少条 skipped（防停机数日 / 分钟级 cron 写爆磁盘）
 _MAX_JOB_CATCHUP_SKIPS = 24
 
@@ -31,6 +37,10 @@ class Scheduler:
         self.fetcher = fetcher
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
+        self._executor = ThreadPoolExecutor(max_workers=_JOB_WORKERS, thread_name_prefix="op-gateway-job")
+        self._slots = threading.BoundedSemaphore(_JOB_MAX_PENDING)
+        self._futures: list[Future[None]] = []
+        self._futures_lock = threading.Lock()
 
     # ── 生命周期 ─────────────────────────────────────────────
     def start(self) -> None:
@@ -44,13 +54,37 @@ class Scheduler:
         if self._thread is not None:
             self._thread.join(timeout=3)
             self._thread = None
+        self._executor.shutdown(wait=True)
+
+    def drain(self) -> None:
+        """等待已投递的 job 运行收尾（确定性测试的同步点，不含真实计时断言）。"""
+        while True:
+            with self._futures_lock:
+                pending = list(self._futures)
+                self._futures.clear()
+            if not pending:
+                return
+            for future in pending:
+                future.result()
 
     def _loop(self) -> None:
-        while not self._stop.wait(self.interval):
+        next_tick = time.monotonic() + self.interval
+        while not self._stop.wait(max(0.0, next_tick - time.monotonic())):
+            next_tick += self.interval
+            if next_tick < time.monotonic():
+                next_tick = time.monotonic() + self.interval  # 落后超一个周期：重新对齐防补 tick 风暴
             try:
                 self.tick()
             except Exception:  # noqa: BLE001 - 调度失败不拖垮网关进程
                 continue
+
+    def _run_job_execute(self, execute: Callable[[], tuple[str, dict[str, Any] | None]]) -> None:
+        try:
+            execute()
+        except Exception:  # noqa: BLE001 - 单轮 job 失败不拖垮工作线程
+            pass
+        finally:
+            self._slots.release()
 
     # ── 分发 ─────────────────────────────────────────────────
     def tick(self, now: int | None = None) -> dict[str, int]:
@@ -148,7 +182,16 @@ class Scheduler:
                 continue
             # run_date 按用户本地当前日期落，不按历史 due 生成历史日期产出文件
             run_date = _local_run_date(self.db, uid, now)
-            outcome, _run = run_job(store, uid, job, run_date=run_date, now=now, fetcher=self.fetcher)
-            if outcome == "ok":
-                ran += 1
+            if not self._slots.acquire(blocking=False):
+                continue  # 工作任务池已满：本 tick 不投递，锚点未推进，下个 tick 重试
+            outcome, payload = prepare_job_run(
+                store, uid, job, run_date=run_date, now=now, fetcher=self.fetcher
+            )
+            if outcome != "ready":
+                self._slots.release()
+                continue
+            future = self._executor.submit(self._run_job_execute, payload)
+            with self._futures_lock:
+                self._futures.append(future)
+            ran += 1
         return ran
