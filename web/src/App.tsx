@@ -554,16 +554,31 @@ function SidebarContent({
   );
 }
 
+/** 首屏会话列表预取结果；undefined 表示请求失败（与旧逻辑一样静默留空） */
+type BootList = Promise<ConversationEntry[] | undefined>;
+
+/** 首屏会话初始化（#377）：空列表直接用新建返回条目，避免第二次 GET /api/conversations */
+export async function bootstrapConversations(
+  listPromise: BootList,
+  create: () => Promise<ConversationEntry>,
+): Promise<ConversationEntry[] | undefined> {
+  const list = await listPromise;
+  if (!list) return undefined;
+  return list.length === 0 ? [await create()] : list;
+}
+
 /**
  * 应用壳（2026-09-23 窄屏重排）：桌面 = 左侧固定菜单 + 内容区（原样）；
  * 窄屏 = 顶栏（菜单按钮 + 页名）+ 内容区 + 底部五项标签栏，菜单收进抽屉。
  */
 function Shell({
   me,
+  bootList,
   onFaceSaved,
   onLogout,
 }: {
   me: MeLoose;
+  bootList: BootList;
   onFaceSaved: (next: MeLoose) => void;
   onLogout: () => void;
 }) {
@@ -603,16 +618,14 @@ function Shell({
 
   useEffect(() => {
     // 确保至少一个会话并选中最近——集中在壳子做，避免页面各自挂载时竞态建空会话
-    void (async () => {
-      let list = await api.listConversations();
-      if (list.length === 0) {
-        await api.createConversation();
-        list = await api.listConversations();
-      }
-      setConversations(list);
-      setActiveConvId((cur) => cur ?? list[0]?.id ?? null);
-    })().catch(() => undefined);
-  }, []);
+    void bootstrapConversations(bootList, api.createConversation)
+      .then((list) => {
+        if (!list) return;
+        setConversations(list);
+        setActiveConvId((cur) => cur ?? list[0]?.id ?? null);
+      })
+      .catch(() => undefined);
+  }, [bootList]);
 
   // 未读数轮询：徽标挂在「提醒」导航项、窄屏顶栏与「更多」标签上
   useEffect(() => {
@@ -808,8 +821,11 @@ function Shell({
 
 export function App() {
   const [me, setMe] = useState<MeLoose | null>(null);
+  const bootListRef = useRef<BootList | null>(null);
 
   useEffect(() => {
+    // #377 首屏列表与 me 并行发出，压平 me→conversations 串行；登录门仍只由 me 决定
+    bootListRef.current = api.listConversations().catch(() => undefined);
     api
       .me()
       .then((loaded) => {
@@ -828,6 +844,8 @@ export function App() {
       <div className="flex min-h-screen items-center justify-center bg-bg px-4 py-12">
         <Login
           onLoggedIn={(username) => {
+            // 登录成功后重取列表，避免沿用登录前的未授权预取
+            bootListRef.current = api.listConversations().catch(() => undefined);
             // 先用用户名起壳，形象随后从 /api/auth/me 取（登录页不必等它）
             setMe({ username, face: { avatar: "", emoji: "", color: "" } });
             void api
@@ -845,6 +863,7 @@ export function App() {
       <VersionWatch />
       <Shell
         me={me}
+        bootList={bootListRef.current!}
         onFaceSaved={setMe}
         onLogout={() => {
           void api.logout().catch(() => undefined);
