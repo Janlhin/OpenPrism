@@ -185,6 +185,8 @@ export function SyncPanel() {
   }, [reload]);
 
   const enabledRemotes = overview?.remotes.filter((r) => r.enabled) ?? [];
+  // 一键同步（提交/推送）与危险动作共用同一 Git 仓库，互斥执行
+  const commitBusy = commitPhase === "committing" || commitPhase === "pushing";
 
   const saveSettings = async () => {
     if (unready !== null) return;
@@ -311,7 +313,7 @@ export function SyncPanel() {
 
   /** 一键同步：先本机提交，再对所有启用远端并行 push；每端独立状态，最后整体刷一次概览 */
   const runOneClick = async () => {
-    if (unready !== null) return;
+    if (unready !== null || dangerBusy !== null) return;
     if (overview === null) return;
     setCommitPhase("committing");
     setCommitMsg(null);
@@ -366,7 +368,7 @@ export function SyncPanel() {
 
   /** 危险动作 1：强制推送（force）到全部启用远端，覆盖远端历史 */
   const runForcePush = async () => {
-    if (unready !== null) return;
+    if (unready !== null || commitBusy) return;
     if (enabledRemotes.length === 0) {
       setDangerMsg({ ok: false, text: "没有启用的远端，无处强制推送。" });
       return;
@@ -395,7 +397,7 @@ export function SyncPanel() {
 
   /** 危险动作 2：拉取远端；可能覆盖本机未提交改动 */
   const runPull = async () => {
-    if (unready !== null) return;
+    if (unready !== null || commitBusy) return;
     setDangerBusy("pull");
     setDangerMsg(null);
     try {
@@ -412,7 +414,7 @@ export function SyncPanel() {
 
   /** 危险动作 3：把远端数据整份应用回本机，本机未提交改动会被覆盖 */
   const runApply = async () => {
-    if (unready !== null) return;
+    if (unready !== null || commitBusy) return;
     setDangerBusy("apply");
     setDangerMsg(null);
     try {
@@ -863,7 +865,7 @@ export function SyncPanel() {
           <div className="mt-3 flex gap-2">
             <button
               type="button"
-              disabled={overview === null || commitPhase === "committing" || commitPhase === "pushing"}
+              disabled={overview === null || commitBusy || dangerBusy !== null}
               className="rounded-lg bg-accent2 px-4 py-2.5 text-[15px] font-semibold text-white transition hover:opacity-90 active:scale-[0.99] disabled:opacity-60"
               onClick={() => void runOneClick()}
             >
@@ -956,8 +958,8 @@ export function SyncPanel() {
                 ) : (
                   <button
                     type="button"
-                    disabled={dangerBusy !== null}
-                    className="shrink-0 rounded-lg bg-warm px-3 py-1.5 text-xs font-semibold text-white transition hover:opacity-90 disabled:opacity-60"
+                    disabled={dangerBusy !== null || commitBusy}
+                    className="shrink-0 rounded-lg bg-warm3 px-3 py-1.5 text-xs font-semibold text-white transition hover:opacity-90 disabled:opacity-60"
                     onClick={() => void runForcePush()}
                   >
                     {dangerBusy === "force" ? "执行中…" : "确认覆盖远端历史"}
@@ -1003,8 +1005,8 @@ export function SyncPanel() {
                 ) : (
                   <button
                     type="button"
-                    disabled={dangerBusy !== null}
-                    className="shrink-0 rounded-lg bg-warm px-3 py-1.5 text-xs font-semibold text-white transition hover:opacity-90 disabled:opacity-60"
+                    disabled={dangerBusy !== null || commitBusy}
+                    className="shrink-0 rounded-lg bg-warm3 px-3 py-1.5 text-xs font-semibold text-white transition hover:opacity-90 disabled:opacity-60"
                     onClick={() => void runPull()}
                   >
                     {dangerBusy === "pull" ? "执行中…" : "确认覆盖本地未提交改动"}
@@ -1049,8 +1051,8 @@ export function SyncPanel() {
                 ) : (
                   <button
                     type="button"
-                    disabled={dangerBusy !== null}
-                    className="shrink-0 rounded-lg bg-warm px-3 py-1.5 text-xs font-semibold text-white transition hover:opacity-90 disabled:opacity-60"
+                    disabled={dangerBusy !== null || commitBusy}
+                    className="shrink-0 rounded-lg bg-warm3 px-3 py-1.5 text-xs font-semibold text-white transition hover:opacity-90 disabled:opacity-60"
                     onClick={() => void runApply()}
                   >
                     {dangerBusy === "apply" ? "执行中…" : "确认覆盖本机数据"}
