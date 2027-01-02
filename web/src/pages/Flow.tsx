@@ -28,7 +28,7 @@ function bandsOf(plans: PlanViewV2[], date: string): Band[] {
     { key: "overdue", title: "逾期", tone: "error" as const, items: overdue },
     { key: "today", title: "今天", tone: "warn" as const, items: today },
     { key: "week", title: "本周", items: week },
-    { key: "later", title: "以后", tone: undefined, items: later },
+    { key: "later", title: "以后", items: later },
   ].filter((b) => b.items.length > 0);
 }
 
@@ -119,7 +119,7 @@ export function FlowBoard({ view, reload }: { view: TodayView; reload: () => voi
       plan={plan}
       viewDate={view.date}
       onChanged={reload}
-      onChecked={(title, seq) => setToast({ title, seq })}
+      onChecked={(title, seq) => setToast({ title, ...(seq !== undefined ? { seq } : {}) })}
     />
   );
 

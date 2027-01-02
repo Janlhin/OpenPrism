@@ -101,12 +101,13 @@ function foldEvents(
         .filter((b) => b.type === "text")
         .map((b) => b.text ?? "")
         .join("");
+      const agentId = agentIdAt(event.ts);
       items.push({
         kind: "assistant",
         key: `a${event.seq}`,
         text: text || "…",
         reasoning: event.message?.reasoning ?? "",
-        agentId: agentIdAt(event.ts),
+        ...(agentId !== undefined ? { agentId } : {}),
         interrupted: event.message?.interrupted === true,
         ...(currentModel !== undefined ? { model: currentModel } : {}),
       });
@@ -340,7 +341,11 @@ export function Chat({
         text,
         images: outgoing
           .filter((item) => item.kind === "image")
-          .map((item) => ({ type: "image", mediaType: item.mediaType, data: item.dataBase64 })),
+          .map((item) => ({
+            type: "image",
+            mediaType: item.mediaType,
+            ...(item.dataBase64 !== undefined ? { data: item.dataBase64 } : {}),
+          })),
         files: outgoing.filter((item) => item.kind === "file").map((item) => item.name),
       },
     ]);

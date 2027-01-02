@@ -186,13 +186,18 @@ function CategoryDetailPanel({ cat, range }: { cat: AnalyticsCategoryLoose; rang
       {cat.paceCurve && (range === "week" || range === "month") && (
         <div className="mb-5">
           <div className="mb-1.5 text-xs font-medium text-ink2">累计进度对照</div>
-          <PaceAreaChart data={cat.paceCurve} unit={cat.unit} />
+          <PaceAreaChart data={cat.paceCurve} {...(cat.unit !== undefined ? { unit: cat.unit } : {})} />
         </div>
       )}
 
       <div>
         <div className="mb-1.5 text-xs font-medium text-ink2">日粒度信号与 7 日均线</div>
-        <SignalTrendChart key={cat.category} data={cat.signalSeries} mode={cat.metricMode} unit={cat.unit} />
+        <SignalTrendChart
+          key={cat.category}
+          data={cat.signalSeries}
+          mode={cat.metricMode}
+          {...(cat.unit !== undefined ? { unit: cat.unit } : {})}
+        />
       </div>
     </div>
   );

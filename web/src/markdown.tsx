@@ -9,7 +9,7 @@ import remarkGfm from "remark-gfm";
 import { useLightbox } from "./lightbox";
 
 /** 正文里的图片：点击开查看层看大图（模型偶尔会在回答里放图片链接） */
-function MarkdownImage({ src, alt }: { src?: string; alt?: string }) {
+function MarkdownImage({ src, alt }: { src?: string | undefined; alt?: string | undefined }) {
   const openImage = useLightbox();
   if (!src) return null;
   return (

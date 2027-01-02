@@ -99,6 +99,7 @@ export function TzOnboarding({ me, onMe }: { me: MeLoose; onMe: (m: MeLoose) => 
       if (!focusables || focusables.length === 0) return;
       const first = focusables[0];
       const last = focusables[focusables.length - 1];
+      if (!first || !last) return;
       const active = document.activeElement;
       if (e.shiftKey && (active === first || !dialogRef.current?.contains(active))) {
         e.preventDefault();
