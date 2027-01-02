@@ -173,6 +173,14 @@ fn spawn_local_server(
       .env_remove("OP_DB")
       .stdin(Stdio::null());
 
+    #[cfg(windows)]
+    {
+      // #347：发布壳无控制台，启动 python.exe 时禁止另弹黑色控制台窗口
+      use std::os::windows::process::CommandExt;
+      const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+      command.creation_flags(CREATE_NO_WINDOW);
+    }
+
     match log {
       Some(file) => {
         let stdout = file.try_clone().map_err(|_| "log-clone-failed".to_string())?;
