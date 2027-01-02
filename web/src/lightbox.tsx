@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from "react";
 import { useDialogA11y } from "./dialogA11y";
+import { useI18n } from "./i18n";
 
 // 图片查看层（2026-09-19）：对话气泡、待发附件、回复里的 markdown 图片都可以点开看大图。
 // 用法：App 顶层包一层 LightboxHost；任意子组件用 useLightbox() 拿到打开函数。
@@ -18,6 +19,7 @@ export function useLightbox(): (image: LightboxImage) => void {
 }
 
 export function LightboxHost({ children }: { children: ReactNode }) {
+  const { t } = useI18n();
   const [image, setImage] = useState<LightboxImage | null>(null);
   const [actualSize, setActualSize] = useState(false);
 
@@ -44,7 +46,7 @@ export function LightboxHost({ children }: { children: ReactNode }) {
       {image && (
         <div
           {...a11y}
-          aria-label={image.name ? `查看图片：${image.name}` : "图片查看"}
+          aria-label={image.name ? t("lightbox.viewNamed", { name: image.name }) : t("lightbox.viewLabel")}
           data-lightbox=""
           className="fixed inset-0 z-50 flex flex-col bg-black/75 backdrop-blur-sm"
           onClick={close}
@@ -59,28 +61,28 @@ export function LightboxHost({ children }: { children: ReactNode }) {
               className="rounded-lg border border-white/30 px-3 py-1.5 text-xs text-white transition hover:bg-white/10"
               onClick={() => setActualSize((value) => !value)}
             >
-              {actualSize ? "适应窗口" : "原尺寸"}
+              {actualSize ? t("lightbox.fit") : t("lightbox.actualSize")}
             </button>
             <a
               className="rounded-lg border border-white/30 px-3 py-1.5 text-xs text-white transition hover:bg-white/10"
               href={image.src}
               download={image.name ?? "image"}
             >
-              下载
+              {t("lightbox.download")}
             </a>
             <button
               type="button"
               className="rounded-lg border border-white/30 px-3 py-1.5 text-xs text-white transition hover:bg-white/10"
               onClick={close}
             >
-              关闭
+              {t("lightbox.close")}
             </button>
           </div>
           <div className="min-h-0 flex-1 overflow-auto px-4 pb-[calc(1rem+env(safe-area-inset-bottom))]">
             <div className="flex min-h-full items-center justify-center">
               <img
                 src={image.src}
-                alt={image.name ?? "图片"}
+                alt={image.name ?? t("lightbox.image")}
                 className={
                   actualSize
                     ? "max-w-none cursor-zoom-out rounded-lg"

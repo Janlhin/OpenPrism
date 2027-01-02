@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { useI18n } from "./i18n";
 
 /** 新版本提示条（2026-09-30）：SPA 一旦加载就常驻内存，服务器部署新版后老标签不会自更新——
  *  用户"看不到新功能"的反复根源。窗口重新可见/获得焦点时 + 每 10 分钟拉一次 index.html（服务端 no-cache），
@@ -12,6 +13,7 @@ function currentBundle(): string {
 }
 
 export function VersionWatch() {
+  const { t } = useI18n();
   const [stale, setStale] = useState(false);
   useEffect(() => {
     let stopped = false;
@@ -42,12 +44,12 @@ export function VersionWatch() {
   if (!stale) return null;
   return (
     <div className="fixed inset-x-0 top-0 z-[60] flex items-center justify-center gap-3 bg-accent2/95 px-4 py-2 text-sm font-medium text-white shadow-lg">
-      <span>🚀 新版本已发布</span>
+      <span>{t("version.newAvailable")}</span>
       <button
         className="rounded bg-white/20 px-2.5 py-1 text-xs font-semibold transition hover:bg-white/30"
         onClick={() => window.location.reload()}
       >
-        立即刷新
+        {t("version.reloadNow")}
       </button>
     </div>
   );
