@@ -1,7 +1,8 @@
 // 信号趋势图（日粒度柱/点 + 7 日均线 MA7 + 异常峰值标注）
 
-import { useState } from "react";
-import { fmtCompact, fmtValue, niceTicks, smoothLinePath, useContainerWidth } from "./utils";
+import { useMemo, useRef, useState } from "react";
+import { hoverIndexFromFraction, signalGeometry } from "./geometry";
+import { fmtCompact, fmtValue, useContainerWidth } from "./utils";
 
 export interface SignalChartPoint {
   date: string;
@@ -25,38 +26,115 @@ export function SignalTrendChart({
 }) {
   const [ref, width] = useContainerWidth(480);
   const [selected, setSelected] = useState<number | null>(null);
+  // 记录点击取消的槽位：指针停在同一槽位内不再恢复悬停，与逐点 mouseEnter 语义一致
+  const suppressed = useRef<number | null>(null);
+  const geom = useMemo(() => signalGeometry(data, mode, width, height), [data, mode, width, height]);
+
+  // 静态层与悬停态解耦：悬停提交跳过全部几何与柱/线/刻度节点协调
+  const staticLayer = useMemo(() => {
+    const { pad, plotH, ticks, barW, xOf, yOf, maPath, labelStep } = geom;
+    return (
+      <g>
+        {ticks.map((t) => {
+          const y = yOf(t);
+          return (
+            <g key={t}>
+              <line x1={pad.left} y1={y} x2={width - pad.right} y2={y} stroke="var(--line)" strokeWidth="1" />
+              <text
+                x={pad.left - 6}
+                y={y + 3}
+                textAnchor="end"
+                fontSize="10"
+                fill="var(--ink-3)"
+                className="tabular-nums"
+              >
+                {fmtCompact(t)}
+              </text>
+            </g>
+          );
+        })}
+
+        {mode !== "gauge" &&
+          data.map((d, i) => {
+            if (d.value <= 0) return null;
+            const x = xOf(i);
+            const y = yOf(d.value);
+            const h = Math.max(1, pad.top + plotH - y);
+            return (
+              <rect
+                key={d.date}
+                x={x - barW / 2}
+                y={y}
+                width={barW}
+                height={h}
+                rx={Math.min(3, barW / 2)}
+                fill={d.isOutlier ? "var(--warm)" : "var(--accent-3)"}
+                stroke="none"
+                strokeWidth="1"
+              />
+            );
+          })}
+
+        {maPath && (
+          <path
+            d={maPath}
+            fill="none"
+            stroke="var(--accent)"
+            strokeWidth="2"
+            strokeLinecap="round"
+            opacity={mode === "gauge" ? 1 : 0.9}
+          />
+        )}
+
+        {data.map((d, i) => {
+          const x = xOf(i);
+          const showDot = mode === "gauge" ? d.count > 0 : d.isOutlier;
+          const showLabel = i % labelStep === 0 || i === data.length - 1;
+          return (
+            <g key={`pt-${d.date}`}>
+              {showDot && (
+                <circle
+                  cx={x}
+                  cy={yOf(d.value)}
+                  r={d.isOutlier ? 4.5 : 3}
+                  fill={d.isOutlier ? "var(--warm)" : "var(--surface)"}
+                  stroke={d.isOutlier ? "var(--surface)" : "var(--accent)"}
+                  strokeWidth="1.8"
+                />
+              )}
+              {showLabel && (
+                <text
+                  x={x}
+                  y={height - 8}
+                  textAnchor="middle"
+                  fontSize="10"
+                  fill="var(--ink-3)"
+                  className="tabular-nums"
+                >
+                  {d.date.slice(5)}
+                </text>
+              )}
+            </g>
+          );
+        })}
+      </g>
+    );
+  }, [geom, data, mode, width, height]);
 
   if (data.length === 0) {
     return <div className="py-8 text-center text-xs text-[var(--ink-3)]">暂无趋势数据</div>;
   }
 
-  const pad = { top: 18, right: 14, bottom: 26, left: 42 };
-  const plotW = Math.max(80, width - pad.left - pad.right);
-  const plotH = Math.max(60, height - pad.top - pad.bottom);
-
-  const vals = data.filter((d) => d.count > 0 || mode !== "gauge").map((d) => d.value);
-  const rawMax = Math.max(1, ...vals, ...data.map((d) => d.ma7 ?? 0));
-  const rawMin = mode === "gauge" && vals.length > 0 ? Math.min(...vals) : Math.min(0, ...vals);
-  const minY =
-    mode === "gauge" ? (rawMin > 0 ? Math.max(0, Math.floor(rawMin * 0.96)) : Math.floor(rawMin * 1.05)) : rawMin;
-  const span = Math.max(1, rawMax - minY);
-  const ticks = niceTicks(span, 3).map((t) => Math.round((t + minY) * 100) / 100);
-  const maxY = ticks[ticks.length - 1] ?? minY + span;
-
-  const xOf = (i: number) => pad.left + ((i + 0.5) / Math.max(1, data.length)) * plotW;
-  const yOf = (v: number) =>
-    pad.top + plotH - (Math.max(0, Math.min(maxY - minY, v - minY)) / Math.max(0.001, maxY - minY)) * plotH;
-  const barW = Math.max(2, Math.min(18, (plotW / Math.max(1, data.length)) * 0.62));
-
-  const maPts = data
-    .map((d, i) => (d.ma7 !== null ? { x: xOf(i), y: yOf(d.ma7) } : null))
-    .filter((p): p is { x: number; y: number } => p !== null);
-  const maPath = smoothLinePath(maPts);
-
+  const { pad, plotW, plotH, barW, xOf, yOf } = geom;
   const activeIdx = selected !== null && selected < data.length ? selected : data.length - 1;
   const active = data[activeIdx]!;
-  const labelStep = Math.max(1, Math.ceil(data.length / 6));
   const u = mode === "count" ? "笔" : unit;
+  const activeY = yOf(active.value);
+
+  const hoverIndexAt = (e: React.PointerEvent<SVGRectElement> | React.MouseEvent<SVGRectElement>) => {
+    const box = e.currentTarget.getBoundingClientRect();
+    return hoverIndexFromFraction((e.clientX - box.left) / box.width, data.length);
+  };
 
   return (
     <div ref={ref} className="min-w-0">
@@ -89,99 +167,48 @@ export function SignalTrendChart({
         viewBox={`0 0 ${width} ${height}`}
         className="block w-full select-none overflow-visible"
       >
-        {ticks.map((t) => {
-          const y = yOf(t);
-          return (
-            <g key={t}>
-              <line x1={pad.left} y1={y} x2={width - pad.right} y2={y} stroke="var(--line)" strokeWidth="1" />
-              <text
-                x={pad.left - 6}
-                y={y + 3}
-                textAnchor="end"
-                fontSize="10"
-                fill="var(--ink-3)"
-                className="tabular-nums"
-              >
-                {fmtCompact(t)}
-              </text>
-            </g>
-          );
-        })}
+        {staticLayer}
 
-        {mode !== "gauge" &&
-          data.map((d, i) => {
-            if (d.value <= 0) return null;
-            const x = xOf(i);
-            const y = yOf(d.value);
-            const h = Math.max(1, pad.top + plotH - y);
-            const isSel = i === activeIdx;
-            return (
-              <rect
-                key={d.date}
-                x={x - barW / 2}
-                y={y}
-                width={barW}
-                height={h}
-                rx={Math.min(3, barW / 2)}
-                fill={d.isOutlier ? "var(--warm)" : isSel ? "var(--accent)" : "var(--accent-3)"}
-                stroke={isSel && !d.isOutlier ? "var(--accent)" : "none"}
-                strokeWidth="1"
-              />
-            );
-          })}
-
-        {maPath && (
-          <path
-            d={maPath}
-            fill="none"
+        {mode !== "gauge" && active.value > 0 && (
+          <rect
+            x={xOf(activeIdx) - barW / 2}
+            y={activeY}
+            width={barW}
+            height={Math.max(1, pad.top + plotH - activeY)}
+            rx={Math.min(3, barW / 2)}
+            fill={active.isOutlier ? "var(--warm)" : "var(--accent)"}
+            stroke={active.isOutlier ? "none" : "var(--accent)"}
+            strokeWidth="1"
+          />
+        )}
+        {mode === "gauge" && active.count > 0 && !active.isOutlier && (
+          <circle
+            cx={xOf(activeIdx)}
+            cy={activeY}
+            r={4}
+            fill="var(--surface)"
             stroke="var(--accent)"
-            strokeWidth="2"
-            strokeLinecap="round"
-            opacity={mode === "gauge" ? 1 : 0.9}
+            strokeWidth="1.8"
           />
         )}
 
-        {data.map((d, i) => {
-          const x = xOf(i);
-          const showDot = mode === "gauge" ? d.count > 0 : d.isOutlier;
-          const slotW = plotW / Math.max(1, data.length);
-          const showLabel = i % labelStep === 0 || i === data.length - 1;
-          return (
-            <g key={`hit-${d.date}`}>
-              {showDot && (
-                <circle
-                  cx={x}
-                  cy={yOf(d.value)}
-                  r={d.isOutlier ? 4.5 : i === activeIdx ? 4 : 3}
-                  fill={d.isOutlier ? "var(--warm)" : "var(--surface)"}
-                  stroke={d.isOutlier ? "var(--surface)" : "var(--accent)"}
-                  strokeWidth="1.8"
-                />
-              )}
-              {showLabel && (
-                <text
-                  x={x}
-                  y={height - 8}
-                  textAnchor="middle"
-                  fontSize="10"
-                  fill="var(--ink-3)"
-                  className="tabular-nums"
-                >
-                  {d.date.slice(5)}
-                </text>
-              )}
-              <rect
-                x={x - slotW / 2}
-                y={pad.top}
-                width={slotW}
-                height={plotH}
-                fill="transparent"
-                onMouseEnter={() => setSelected(i)}
-                onClick={() => setSelected(selected === i ? null : i)}
-              />
-            </g>
-          );
-        })}
+        <rect
+          x={pad.left}
+          y={pad.top}
+          width={plotW}
+          height={plotH}
+          fill="transparent"
+          onPointerMove={(e) => {
+            const idx = hoverIndexAt(e);
+            if (suppressed.current !== null && suppressed.current !== idx) suppressed.current = null;
+            if (suppressed.current !== idx) setSelected(idx);
+          }}
+          onClick={(e) => {
+            const idx = hoverIndexAt(e);
+            suppressed.current = selected === idx ? idx : null;
+            setSelected(selected === idx ? null : idx);
+          }}
+        />
       </svg>
     </div>
   );

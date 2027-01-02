@@ -1,7 +1,8 @@
 // 累计进度面积图（本期 vs 上期同进度 vs 匀速基准）：支持 hover 十字线与移动端点击选中
 
-import { useId, useState } from "react";
-import { fmtCompact, fmtValue, niceTicks, smoothLinePath, useContainerWidth } from "./utils";
+import { useId, useMemo, useRef, useState } from "react";
+import { hoverIndexFromFraction, paceGeometry } from "./geometry";
+import { fmtCompact, fmtValue, useContainerWidth } from "./utils";
 
 export interface PaceAreaPoint {
   label: string;
@@ -25,70 +26,16 @@ export function PaceAreaChart({
 }) {
   const [ref, width] = useContainerWidth(480);
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
-
-  if (data.length === 0) {
-    return <div className="py-8 text-center text-xs text-[var(--ink-3)]">暂无累计数据</div>;
-  }
-
-  const pad = { top: 16, right: 14, bottom: 26, left: 42 };
-  const plotW = Math.max(80, width - pad.left - pad.right);
-  const plotH = Math.max(60, height - pad.top - pad.bottom);
-
-  const allVals = data.flatMap((d) => [d.current ?? 0, d.previous, d.ideal]);
-  const rawMin = Math.min(0, ...allVals);
-  const rawMax = Math.max(rawMin + 1, ...allVals);
-  const span = Math.max(1, rawMax - rawMin);
-  const ticks = niceTicks(span, 3).map((t) => Math.round((t + rawMin) * 100) / 100);
-  const maxY = ticks[ticks.length - 1] ?? rawMax;
-
-  const xOf = (i: number) => pad.left + (data.length === 1 ? plotW / 2 : (i / (data.length - 1)) * plotW);
-  const yOf = (v: number) => pad.top + plotH - ((v - rawMin) / Math.max(0.001, maxY - rawMin)) * plotH;
-
-  const curPts = data
-    .map((d, i) => (d.current !== null ? { x: xOf(i), y: yOf(d.current) } : null))
-    .filter((p): p is { x: number; y: number } => p !== null);
-  const prevPts = data.map((d, i) => ({ x: xOf(i), y: yOf(d.previous) }));
-  const idealPts = data.map((d, i) => ({ x: xOf(i), y: yOf(d.ideal) }));
-
-  const curLine = smoothLinePath(curPts);
-  const prevLine = smoothLinePath(prevPts);
-  const idealLine =
-    idealPts.length >= 2
-      ? `M ${idealPts[0]!.x.toFixed(1)} ${idealPts[0]!.y.toFixed(1)} L ${idealPts[idealPts.length - 1]!.x.toFixed(1)} ${idealPts[idealPts.length - 1]!.y.toFixed(1)}`
-      : "";
-  const baseLineY = pad.top + plotH;
-  const curArea =
-    curPts.length >= 2
-      ? `${curLine} L ${curPts[curPts.length - 1]!.x.toFixed(1)} ${baseLineY.toFixed(1)} L ${curPts[0]!.x.toFixed(1)} ${baseLineY.toFixed(1)} Z`
-      : "";
-
-  const activeIdx = hoverIdx !== null && hoverIdx < data.length ? hoverIdx : curPts.length > 0 ? curPts.length - 1 : 0;
-  const active = data[activeIdx]!;
+  // 记录点击取消的槽位：指针停在同一槽位内不再恢复悬停，与逐点 mouseEnter 语义一致
+  const suppressed = useRef<number | null>(null);
   const gradId = useId();
-  const labelStep = Math.max(1, Math.ceil(data.length / 7));
+  const geom = useMemo(() => paceGeometry(data, width, height), [data, width, height]);
 
-  return (
-    <div ref={ref} className="min-w-0">
-      <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-[11px] tabular-nums">
-        <div className="flex flex-wrap items-center gap-3">
-          <span className="inline-flex items-center gap-1.5 text-[var(--ink-2)]">
-            <span className="inline-block h-2 w-2 rounded-full bg-[var(--accent)]" />
-            {currentLabel}：{active.current !== null ? fmtValue(active.current, unit) : "—"}
-          </span>
-          <span className="inline-flex items-center gap-1.5 text-[var(--ink-3)]">
-            <span className="inline-block h-0.5 w-3 border-t border-dashed border-[var(--ink-3)]" />
-            {previousLabel}：{fmtValue(active.previous, unit)}
-          </span>
-        </div>
-        <span className="text-[var(--ink-3)]">{active.label}</span>
-      </div>
-      <svg
-        width={width}
-        height={height}
-        viewBox={`0 0 ${width} ${height}`}
-        className="block w-full select-none overflow-visible"
-        onMouseLeave={() => setHoverIdx(null)}
-      >
+  // 静态层与悬停态解耦：悬停提交跳过全部几何与折线/面积/刻度节点协调
+  const staticLayer = useMemo(() => {
+    const { pad, ticks, xOf, yOf, idealLine, prevLine, curArea, curLine, labelStep } = geom;
+    return (
+      <g>
         <defs>
           <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
             <stop offset="0%" stopColor="var(--accent)" stopOpacity="0.22" />
@@ -122,6 +69,66 @@ export function PaceAreaChart({
         {curArea && <path d={curArea} fill={`url(#${gradId})`} />}
         {curLine && <path d={curLine} fill="none" stroke="var(--accent)" strokeWidth="2.2" strokeLinecap="round" />}
 
+        {data.map((d, i) => {
+          const showLabel = i % labelStep === 0 || i === data.length - 1;
+          return showLabel ? (
+            <text
+              key={`${d.label}-${i}`}
+              x={xOf(i)}
+              y={height - 8}
+              textAnchor="middle"
+              fontSize="10"
+              fill="var(--ink-3)"
+              className="tabular-nums"
+            >
+              {d.label}
+            </text>
+          ) : null;
+        })}
+      </g>
+    );
+  }, [geom, data, width, height, gradId]);
+
+  if (data.length === 0) {
+    return <div className="py-6 text-center text-xs text-[var(--ink-3)]">暂无累计数据</div>;
+  }
+
+  const { pad, plotW, plotH, slotW, baseLineY, xOf, yOf, defaultIdx } = geom;
+  const activeIdx = hoverIdx !== null && hoverIdx < data.length ? hoverIdx : defaultIdx;
+  const active = data[activeIdx]!;
+
+  const hoverIndexAt = (e: React.PointerEvent<SVGRectElement> | React.MouseEvent<SVGRectElement>) => {
+    const box = e.currentTarget.getBoundingClientRect();
+    return hoverIndexFromFraction((e.clientX - box.left) / box.width, data.length);
+  };
+
+  return (
+    <div ref={ref} className="min-w-0">
+      <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-[11px] tabular-nums">
+        <div className="flex flex-wrap items-center gap-3">
+          <span className="inline-flex items-center gap-1.5 text-[var(--ink-2)]">
+            <span className="inline-block h-2 w-2 rounded-full bg-[var(--accent)]" />
+            {currentLabel}：{active.current !== null ? fmtValue(active.current, unit) : "—"}
+          </span>
+          <span className="inline-flex items-center gap-1.5 text-[var(--ink-3)]">
+            <span className="inline-block h-0.5 w-3 border-t border-dashed border-[var(--ink-3)]" />
+            {previousLabel}：{fmtValue(active.previous, unit)}
+          </span>
+        </div>
+        <span className="text-[var(--ink-3)]">{active.label}</span>
+      </div>
+      <svg
+        width={width}
+        height={height}
+        viewBox={`0 0 ${width} ${height}`}
+        className="block w-full select-none overflow-visible"
+        onMouseLeave={() => {
+          setHoverIdx(null);
+          suppressed.current = null;
+        }}
+      >
+        {staticLayer}
+
         {hoverIdx !== null && (
           <line
             x1={xOf(hoverIdx)}
@@ -153,36 +160,23 @@ export function PaceAreaChart({
           strokeWidth="1.5"
         />
 
-        {data.map((d, i) => {
-          const showLabel = i % labelStep === 0 || i === data.length - 1;
-          const x = xOf(i);
-          const slotW = data.length === 1 ? plotW : plotW / (data.length - 1);
-          return (
-            <g key={`${d.label}-${i}`}>
-              {showLabel && (
-                <text
-                  x={x}
-                  y={height - 8}
-                  textAnchor="middle"
-                  fontSize="10"
-                  fill="var(--ink-3)"
-                  className="tabular-nums"
-                >
-                  {d.label}
-                </text>
-              )}
-              <rect
-                x={x - slotW / 2}
-                y={pad.top}
-                width={slotW}
-                height={plotH}
-                fill="transparent"
-                onMouseEnter={() => setHoverIdx(i)}
-                onClick={() => setHoverIdx(hoverIdx === i ? null : i)}
-              />
-            </g>
-          );
-        })}
+        <rect
+          x={pad.left - slotW / 2}
+          y={pad.top}
+          width={plotW + slotW}
+          height={plotH}
+          fill="transparent"
+          onPointerMove={(e) => {
+            const idx = hoverIndexAt(e);
+            if (suppressed.current !== null && suppressed.current !== idx) suppressed.current = null;
+            if (suppressed.current !== idx) setHoverIdx(idx);
+          }}
+          onClick={(e) => {
+            const idx = hoverIndexAt(e);
+            suppressed.current = hoverIdx === idx ? idx : null;
+            setHoverIdx(hoverIdx === idx ? null : idx);
+          }}
+        />
       </svg>
     </div>
   );
