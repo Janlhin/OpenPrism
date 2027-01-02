@@ -74,10 +74,15 @@ jobs:
             Write-Host 'gateway/tests 不存在，跳过单元测试'
           }
 
-      # windows-latest 自带 Rust；若 WebView2/MSVC 组件缺失则不阻断其余门禁。
-      - name: Desktop shell cargo check
-        continue-on-error: true
-        run: cargo check --manifest-path src-tauri/Cargo.toml
+      # #383：桌面壳 Rust 校验为阻断门禁；工具链由根目录 rust-toolchain.toml 固定。
+      - name: Desktop shell Rust checks
+        run: |
+          cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo clippy --manifest-path src-tauri/Cargo.toml -- -D warnings
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --manifest-path src-tauri/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Upload web build
         if: always()

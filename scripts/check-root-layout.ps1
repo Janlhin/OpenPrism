@@ -26,7 +26,7 @@ $approved = @(
   'CLAUDE.md', 'CONTEXT.md', 'DECISIONS.md', 'LICENSE', 'MANIFEST.md',
   'README.md', 'TASKS.md', 'commitlint.config.js', 'eslint.config.js',
   'package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml',
-  'stylelint.config.mjs', 'tsconfig.json', 'vitest.config.ts'
+  'rust-toolchain.toml', 'stylelint.config.mjs', 'tsconfig.json', 'vitest.config.ts'
 )
 
 $tracked = & git -C $root -c core.quotepath=false ls-files

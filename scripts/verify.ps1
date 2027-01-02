@@ -70,11 +70,16 @@ finally {
   Pop-Location
 }
 
-# 桌面壳为非阻断门禁：需要 Rust 1.95+ 与 MSVC / WebView2 工具链。
+# #383：桌面壳本地校验为阻断门禁；需要 Rust 1.95+ 与 MSVC / WebView2 工具链。
 Write-Host '==> desktop:cargo-check'
+if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
+  [Console]::Error.WriteLine('FAILED at desktop:cargo-check（未安装 cargo）')
+  exit 1
+}
 & cargo check --manifest-path (Join-Path $root 'src-tauri/Cargo.toml')
 if ($LASTEXITCODE -ne 0) {
-  [Console]::Error.WriteLine("WARN at desktop:cargo-check（需 Rust 1.95+ 与 MSVC/WebView2 工具链；exit $LASTEXITCODE，非阻断）")
+  [Console]::Error.WriteLine("FAILED at desktop:cargo-check（exit $LASTEXITCODE）")
+  exit $LASTEXITCODE
 }
 
 Write-Host 'verify: 全部通道通过'
