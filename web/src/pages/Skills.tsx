@@ -48,7 +48,11 @@ export function Skills() {
   const [mcpUrl, setMcpUrl] = useState("");
   const [mcpTools, setMcpTools] = useState<{ id: string; tools: string[] } | null>(null);
   const [message, setMessage] = useState<string | null>(null);
+  const [installSubmitting, setInstallSubmitting] = useState(false);
+  const [actionBusy, setActionBusy] = useState(false);
   const closeEventsRef = useRef<(() => void) | null>(null);
+  const installLockRef = useRef(false);
+  const actionLockRef = useRef(false);
 
   const reload = useCallback(async () => {
     const [s, a, m] = await Promise.all([api2.listSkills(), api2.listAgents(), api2.listMcps()]);
@@ -64,21 +68,60 @@ export function Skills() {
   const boundCount = (id: string): number => agents.filter((a) => a.binding.skills.includes(id)).length;
   const boundMcpCount = (id: string): number => agents.filter((a) => a.binding.mcps.includes(id)).length;
 
-  /** 订阅安装进度：面板实时追加事件；终态后刷新列表 */
+  /** 安装锁在真实安装结束（SSE 终态或连接中断）时才释放，避免异步安装期间二次提交 */
+  const releaseInstallLock = (): void => {
+    installLockRef.current = false;
+    setInstallSubmitting(false);
+  };
+
+  /** 订阅安装进度：面板实时追加事件；终态后刷新列表并释放安装锁 */
   const watchInstall = (id: string): void => {
     closeEventsRef.current?.();
     setInstalling({ id, events: [] });
-    closeEventsRef.current = api2.openSkillInstallEvents(id, (event) => {
-      setInstalling((panel) => (panel === null || panel.id !== id ? panel : { id, events: [...panel.events, event] }));
-      if (event.phase === "done" || event.phase === "failed") {
-        closeEventsRef.current?.();
-        closeEventsRef.current = null;
-        void reload().catch(() => undefined);
-      }
-    });
+    let terminalSeen = false;
+    closeEventsRef.current = api2.openSkillInstallEvents(
+      id,
+      (event) => {
+        setInstalling((panel) => (panel === null || panel.id !== id ? panel : { id, events: [...panel.events, event] }));
+        if (event.phase === "done" || event.phase === "failed") {
+          terminalSeen = true;
+          closeEventsRef.current?.();
+          closeEventsRef.current = null;
+          releaseInstallLock();
+          void reload().catch(() => undefined);
+        }
+      },
+      () => {
+        if (!terminalSeen) {
+          closeEventsRef.current = null;
+          releaseInstallLock();
+          setMessage("安装进度连接中断，请刷新页面查看安装状态");
+        }
+      },
+    );
+  };
+
+  /** 异步操作统一加锁与错误提示，失败后刷新列表对齐真实状态 */
+  const runAction = async (label: string, action: () => Promise<void>, reloadAfter = false): Promise<void> => {
+    if (actionLockRef.current) return;
+    actionLockRef.current = true;
+    setActionBusy(true);
+    try {
+      await action();
+      if (reloadAfter) await reload();
+    } catch (e) {
+      setMessage(`${label}失败：${(e as Error).message}`);
+      await reload().catch(() => undefined);
+    } finally {
+      actionLockRef.current = false;
+      setActionBusy(false);
+    }
   };
 
   const installFromSource = async () => {
+    if (installLockRef.current) return;
+    installLockRef.current = true;
+    setInstallSubmitting(true);
     try {
       if (zipFile !== null) {
         const { id } = await api2.installSkillZip(zipFile);
@@ -93,31 +136,32 @@ export function Skills() {
       }
     } catch (e) {
       setMessage(`安装发起失败：${(e as Error).message}`);
+      releaseInstallLock();
     }
   };
 
-  const installPasted = async () => {
-    try {
-      const meta = await api2.installSkill(content);
-      setMessage(`已安装「${meta.name}」（纯提示词技能，无脚本环境）`);
-      setContent("");
-      await reload();
-    } catch (e) {
-      setMessage(`安装失败：${(e as Error).message}`);
-    }
-  };
+  const installPasted = () =>
+    runAction(
+      "安装",
+      async () => {
+        const meta = await api2.installSkill(content);
+        setMessage(`已安装「${meta.name}」（纯提示词技能，无脚本环境）`);
+        setContent("");
+      },
+      true,
+    );
 
-  const addMcp = async () => {
-    try {
-      await api2.addMcp(mcpName.trim() || "MCP", mcpUrl.trim());
-      setMessage("MCP 已添加");
-      setMcpName("");
-      setMcpUrl("");
-      await reload();
-    } catch (e) {
-      setMessage(`添加失败：${(e as Error).message}`);
-    }
-  };
+  const addMcp = () =>
+    runAction(
+      "添加",
+      async () => {
+        await api2.addMcp(mcpName.trim() || "MCP", mcpUrl.trim());
+        setMessage("MCP 已添加");
+        setMcpName("");
+        setMcpUrl("");
+      },
+      true,
+    );
 
   const toggleSkillFiles = async (skill: SkillLoose) => {
     if (openFiles?.id === skill.id) {
@@ -197,7 +241,7 @@ export function Skills() {
               </label>
               <button
                 className="shrink-0 rounded-lg bg-accent2 px-4 py-2.5 text-sm font-semibold text-white transition hover:opacity-90 active:scale-[0.98] disabled:opacity-40"
-                disabled={source.trim() === "" && zipFile === null}
+                disabled={installSubmitting || (source.trim() === "" && zipFile === null)}
                 onClick={() => void installFromSource()}
               >
                 安装
@@ -222,14 +266,14 @@ export function Skills() {
                   onChange={(e) => setContent(e.target.value)}
                 />
                 <button
-                  className="mt-2 rounded-lg bg-accent2 px-4 py-2 text-sm font-semibold text-white transition hover:opacity-90 active:scale-[0.98]"
+                  className="mt-2 rounded-lg bg-accent2 px-4 py-2 text-sm font-semibold text-white transition hover:opacity-90 active:scale-[0.98] disabled:opacity-40"
+                  disabled={actionBusy}
                   onClick={() => void installPasted()}
                 >
                   粘贴安装
                 </button>
               </div>
             )}
-            {message && <p className="mt-2 text-sm text-ink3">{message}</p>}
           </>
         ) : (
           <>
@@ -248,7 +292,8 @@ export function Skills() {
                 onChange={(e) => setMcpUrl(e.target.value)}
               />
               <button
-                className="shrink-0 rounded-lg bg-accent2 px-4 py-2.5 text-sm font-semibold text-white transition hover:opacity-90 active:scale-[0.98]"
+                className="shrink-0 rounded-lg bg-accent2 px-4 py-2.5 text-sm font-semibold text-white transition hover:opacity-90 active:scale-[0.98] disabled:opacity-40"
+                disabled={actionBusy}
                 onClick={() => void addMcp()}
               >
                 添加
@@ -258,6 +303,7 @@ export function Skills() {
           </>
         )}
       </section>
+      {message && <p className="mb-5 text-sm text-ink3">{message}</p>}
 
       {/* 安装进度面板 */}
       {tab === "skill" && installing !== null && (
@@ -271,8 +317,7 @@ export function Skills() {
             <button
               className="text-xs text-ink3 transition hover:text-ink"
               onClick={() => {
-                closeEventsRef.current?.();
-                closeEventsRef.current = null;
+                // 只隐藏面板，保留 SSE 订阅以便终态释放安装锁并刷新列表
                 setInstalling(null);
               }}
             >
@@ -296,11 +341,14 @@ export function Skills() {
           </div>
           {lastProgress?.phase === "failed" && (
             <button
-              className="mt-2 rounded-lg bg-accent2 px-3 py-1.5 text-xs font-semibold text-white transition hover:opacity-90"
-              onClick={async () => {
-                await api2.retrySkillInstall(installing.id);
-                watchInstall(installing.id);
-              }}
+              className="mt-2 rounded-lg bg-accent2 px-3 py-1.5 text-xs font-semibold text-white transition hover:opacity-90 disabled:opacity-40"
+              disabled={actionBusy}
+              onClick={() =>
+                void runAction("重试安装", async () => {
+                  await api2.retrySkillInstall(installing.id);
+                  watchInstall(installing.id);
+                })
+              }
             >
               重试安装
             </button>
@@ -343,27 +391,40 @@ export function Skills() {
                       <input
                         type="checkbox"
                         checked={skill.enabled !== false}
-                        onChange={async (e) => {
-                          await api2.setSkillEnabled(skill.id, e.target.checked);
-                          await reload();
-                        }}
+                        disabled={actionBusy}
+                        onChange={(e) =>
+                          void runAction(
+                            "切换启用状态",
+                            async () => {
+                              await api2.setSkillEnabled(skill.id, e.target.checked);
+                            },
+                            true,
+                          )
+                        }
                       />
                       启用
                     </label>
                     <button
                       className="transition hover:text-ink"
-                      onClick={async () => {
-                        setOpenBody(
-                          openBody?.id === skill.id
-                            ? null
-                            : { id: skill.id, body: (await api2.skillBody(skill.id)).body },
-                        );
-                        setOpenFiles(null);
-                      }}
+                      disabled={actionBusy}
+                      onClick={() =>
+                        void runAction("读取正文", async () => {
+                          setOpenBody(
+                            openBody?.id === skill.id
+                              ? null
+                              : { id: skill.id, body: (await api2.skillBody(skill.id)).body },
+                          );
+                          setOpenFiles(null);
+                        })
+                      }
                     >
                       正文
                     </button>
-                    <button className="transition hover:text-ink" onClick={() => void toggleSkillFiles(skill)}>
+                    <button
+                      className="transition hover:text-ink"
+                      disabled={actionBusy}
+                      onClick={() => void runAction("读取文件列表", () => toggleSkillFiles(skill))}
+                    >
                       文件
                     </button>
                     <button
@@ -376,19 +437,29 @@ export function Skills() {
                     {skill.status === "failed" && (
                       <button
                         className="transition hover:text-ink"
-                        onClick={async () => {
-                          await api2.retrySkillInstall(skill.id);
-                          watchInstall(skill.id);
-                        }}
+                        disabled={actionBusy}
+                        onClick={() =>
+                          void runAction("重试安装", async () => {
+                            await api2.retrySkillInstall(skill.id);
+                            watchInstall(skill.id);
+                          })
+                        }
                       >
                         重试
                       </button>
                     )}
                     <button
                       className="transition hover:text-warm"
-                      onClick={async () => {
-                        await api2.deleteSkill(skill.id);
-                        await reload();
+                      disabled={actionBusy}
+                      onClick={() => {
+                        if (!window.confirm(`卸载技能「${skill.name}」？已安装镜像与文件会一并移除。`)) return;
+                        void runAction(
+                          "卸载技能",
+                          async () => {
+                            await api2.deleteSkill(skill.id);
+                          },
+                          true,
+                        );
                       }}
                     >
                       卸载
@@ -407,7 +478,7 @@ export function Skills() {
                           <button
                             key={path}
                             className={`rounded-md px-2 py-1 transition hover:text-ink ${openFiles.reading?.path === path ? "bg-surface text-ink" : "text-ink2"}`}
-                            onClick={() => void readSkillFile(skill.id, path)}
+                            onClick={() => void runAction("读取文件", () => readSkillFile(skill.id, path))}
                           >
                             {path}
                           </button>
@@ -439,19 +510,29 @@ export function Skills() {
                   <span className="shrink-0 text-xs text-ink3">绑定 {boundMcpCount(mcp.id)} 个伙伴</span>
                   <button
                     className="shrink-0 text-xs text-ink3 transition hover:text-ink"
-                    onClick={async () => {
-                      setMcpTools(
-                        mcpTools?.id === mcp.id ? null : { id: mcp.id, tools: (await api2.mcpTools(mcp.id)).tools },
-                      );
-                    }}
+                    disabled={actionBusy}
+                    onClick={() =>
+                      void runAction("读取 MCP 工具", async () => {
+                        setMcpTools(
+                          mcpTools?.id === mcp.id ? null : { id: mcp.id, tools: (await api2.mcpTools(mcp.id)).tools },
+                        );
+                      })
+                    }
                   >
                     {mcpTools?.id === mcp.id ? "收起" : "工具"}
                   </button>
                   <button
                     className="shrink-0 text-xs text-ink3 transition hover:text-warm"
-                    onClick={async () => {
-                      await api2.deleteMcp(mcp.id);
-                      await reload();
+                    disabled={actionBusy}
+                    onClick={() => {
+                      if (!window.confirm(`删除 MCP「${mcp.name}」？`)) return;
+                      void runAction(
+                        "删除 MCP",
+                        async () => {
+                          await api2.deleteMcp(mcp.id);
+                        },
+                        true,
+                      );
                     }}
                   >
                     删除
