@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   api,
   api2,
@@ -149,6 +149,43 @@ function normalizeToday(data: TodayView): TodayView {
   };
 }
 
+/** 计划四段范围投影（纯函数，时钟注入）：角标计数、tab 列表与统计卡口径共用一份谓词 */
+export function projectPlanTabs(
+  plans: TodayView["plans"],
+  date: string,
+  planTab: "today" | "week" | "all" | "done",
+  now: number,
+): {
+  tabPlans: TodayView["plans"];
+  todayPlans: TodayView["plans"];
+  doneCount: number;
+  tabCounts: Record<typeof planTab, number>;
+} {
+  const dow = weekdayOf(date);
+  const sundayStr = shiftDays(date, (7 - dow) % 7); // 周一起算的本周日（今天就是周日则为今天）
+  const doneToday = (p: TodayView["plans"][number]): boolean => p.doneAt !== undefined && localYmd(p.doneAt) === date;
+  const inToday = (p: TodayView["plans"][number]): boolean =>
+    (p.state !== "upcoming" && p.state !== "done") || doneToday(p);
+  const done30d = (p: TodayView["plans"][number]): boolean =>
+    p.state === "done" && p.doneAt !== undefined && p.doneAt >= now - 30 * 86400000;
+  const TAB_PRED: Record<typeof planTab, (p: TodayView["plans"][number]) => boolean> = {
+    today: inToday,
+    week: (p) => inToday(p) || (p.state === "upcoming" && p.due !== undefined && p.due <= sundayStr),
+    all: (p) => inToday(p) || p.state === "upcoming",
+    done: done30d,
+  };
+  const tabCounts = { today: 0, week: 0, all: 0, done: 0 } as Record<typeof planTab, number>;
+  for (const key of ["today", "week", "all", "done"] as const) {
+    tabCounts[key] = plans.filter(TAB_PRED[key]).length;
+  }
+  const tabPlans =
+    planTab === "done"
+      ? [...plans.filter(TAB_PRED.done)].sort((a, b) => (b.doneAt ?? 0) - (a.doneAt ?? 0))
+      : plans.filter(TAB_PRED[planTab]);
+  const todayPlans = plans.filter(TAB_PRED.today); // 统计卡口径 = 今天视图（全量收编后不宜直接用 view.plans）
+  return { tabPlans, todayPlans, doneCount: todayPlans.filter((p) => p.done).length, tabCounts };
+}
+
 /** 网关 /api/widgets 对 metric/habit_grid 回传的是 RTC 锚点参数，非前端计算视图：缺字段则安全置空 */
 function normalizeWidgets(list: WidgetLoose[]): WidgetLoose[] {
   return (list ?? []).map((w) => {
@@ -164,7 +201,7 @@ function normalizeWidgets(list: WidgetLoose[]): WidgetLoose[] {
 }
 
 /** 计划行（2026-09-29 提取为组件以承载行内交互）：打卡/撤销 + 编辑（标题/due，planId 稳定）+ 周期补卡（date ≤ 今天） */
-function PlanRow({
+const PlanRow = memo(function PlanRow({
   plan,
   viewDate,
   strip,
@@ -491,7 +528,7 @@ function PlanRow({
       )}
     </>
   );
-}
+});
 
 /** 今日必做（B3）：确定性折叠的 Top3；可点项打卡后刷新（习惯项带进度、按天计数做同日防护；打卡在途降透明度防二击） */
 function Top3Card({
@@ -1017,16 +1054,16 @@ function ChecklistWidgetCard({
   );
 }
 
-/** 今天页：Top3 + 快速记录/新建计划 + 三统计卡 + 我的卡片 + 计划四段范围切换 */
-export function Today({ onOpenExperiments }: { onOpenExperiments?: () => void } = {}) {
-  const [view, setView] = useState<TodayView | null>(null);
-  const [quickOpen, setQuickOpen] = useState(false);
-  const [planOpen, setPlanOpen] = useState(false);
-  const [category, setCategory] = useState("");
-  const [note, setNote] = useState("");
-  const [value, setValue] = useState("");
-  const [unit, setUnit] = useState("");
-  // 新建计划/习惯表单（2026-12-26 P0：接通服务端既有 POST /api/plans）
+/** 新建计划/习惯表单：草稿留在表单局部，逐键输入不触发整张计划列表重渲染 */
+function NewPlanForm({
+  open,
+  onCreated,
+  onClose,
+}: {
+  open: boolean;
+  onCreated: () => Promise<void>;
+  onClose: () => void;
+}) {
   const [planTitle, setPlanTitle] = useState("");
   const [planKind, setPlanKind] = useState<"day" | "habit" | "deadline" | "week" | "month">("day");
   const [habitScope, setHabitScope] = useState<"day" | "week" | "month">("week");
@@ -1036,6 +1073,277 @@ export function Today({ onOpenExperiments }: { onOpenExperiments?: () => void } 
   const [planDetails, setPlanDetails] = useState("");
   const [planBusy, setPlanBusy] = useState(false);
   const [planError, setPlanError] = useState<string | null>(null);
+
+  // 新建计划/习惯表单（2026-12-26 P0：接通服务端既有 POST /api/plans）
+  const createPlan = async () => {
+    const title = planTitle.trim();
+    if (title === "") {
+      setPlanError("计划标题必填");
+      return;
+    }
+    if (planKind === "deadline" && planDue === "") {
+      setPlanError("截止日期必填");
+      return;
+    }
+    const times = Number(habitTimes);
+    const maxHabitTimes = habitScope === "week" ? 7 : habitScope === "month" ? 31 : 99;
+    if (planKind === "habit" && (!Number.isInteger(times) || times < 1 || times > maxHabitTimes)) {
+      setPlanError(`每期目标数需为 1–${maxHabitTimes} 的整数`);
+      return;
+    }
+    setPlanBusy(true);
+    setPlanError(null);
+    try {
+      await api.createPlan({
+        title,
+        scope: planKind === "habit" ? habitScope : planKind,
+        ...(planKind === "deadline" ? { due: planDue } : {}),
+        ...(planKind === "habit" ? { timesPerPeriod: times } : {}),
+        ...(planKind !== "deadline" && planWeekdays.length > 0
+          ? { weekdays: [...planWeekdays].sort((a, b) => a - b) }
+          : {}),
+        ...(planDetails.trim() !== "" ? { details: planDetails.trim() } : {}),
+      });
+      setPlanTitle("");
+      setPlanDue("");
+      setPlanWeekdays([]);
+      setPlanDetails("");
+      onClose();
+      await onCreated();
+    } catch (e) {
+      setPlanError(String((e as Error).message));
+    } finally {
+      setPlanBusy(false);
+    }
+  };
+
+  if (!open) return null;
+  return (
+    <div className="mb-5 rounded-xl border border-line bg-surface p-4">
+      <div className="mb-2.5 text-sm text-ink2">新建计划 / 习惯 · 直接落账，支持 Markdown 执行步骤</div>
+      <input
+        className="w-full rounded-lg border border-line bg-surface px-3 py-2 text-[15px] text-ink outline-none transition placeholder:text-ink3 focus:border-accent focus:ring-2 focus:ring-accent3"
+        placeholder="标题（如：每周力量训练 / 周五前交周报 / 每天背单词）"
+        value={planTitle}
+        onChange={(e) => setPlanTitle(e.target.value)}
+      />
+      <div className="mt-2.5 flex flex-wrap gap-1.5">
+        {(
+          [
+            ["day", "今日待办"],
+            ["habit", "周期习惯"],
+            ["deadline", "带截止日"],
+            ["week", "本周一次"],
+            ["month", "本月一次"],
+          ] as const
+        ).map(([k, label]) => (
+          <button
+            key={k}
+            type="button"
+            onClick={() => {
+              setPlanKind(k);
+              if (k === "deadline") setPlanWeekdays([]);
+            }}
+            className={`rounded-full px-3 py-1 text-xs transition ${planKind === k ? "bg-accent2 font-medium text-white" : "border border-line text-ink2 hover:text-ink"}`}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+      {planKind === "habit" && (
+        <div className="mt-2.5 flex flex-wrap items-center gap-2 text-sm text-ink2">
+          <select
+            className="rounded-lg border border-line bg-surface px-2.5 py-1.5 text-sm text-ink"
+            value={habitScope}
+            onChange={(e) => setHabitScope(e.target.value as "day" | "week" | "month")}
+          >
+            <option value="day">每天</option>
+            <option value="week">每周</option>
+            <option value="month">每月</option>
+          </select>
+          <input
+            type="number"
+            min={1}
+            max={habitScope === "week" ? 7 : habitScope === "month" ? 31 : 99}
+            className="num w-20 rounded-lg border border-line bg-surface px-2.5 py-1.5 text-sm text-ink outline-none focus:border-accent"
+            value={habitTimes}
+            onChange={(e) => setHabitTimes(e.target.value)}
+          />
+          <span>{habitScope === "day" ? "次" : "天"}</span>
+        </div>
+      )}
+      {planKind === "deadline" && (
+        <div className="mt-2.5 flex items-center gap-2 text-sm text-ink2">
+          <span>截止日期</span>
+          <input
+            type="date"
+            className="rounded-lg border border-line bg-surface px-2.5 py-1.5 text-sm text-ink outline-none focus:border-accent"
+            value={planDue}
+            onChange={(e) => setPlanDue(e.target.value)}
+          />
+        </div>
+      )}
+      {planKind !== "deadline" && (
+        <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+          <span className="text-xs text-ink3">限定星期（可选）：</span>
+          {[
+            [1, "一"],
+            [2, "二"],
+            [3, "三"],
+            [4, "四"],
+            [5, "五"],
+            [6, "六"],
+            [7, "日"],
+          ].map(([d, label]) => {
+            const day = d as number;
+            const active = planWeekdays.includes(day);
+            return (
+              <button
+                key={day}
+                type="button"
+                onClick={() =>
+                  setPlanWeekdays((prev) => (prev.includes(day) ? prev.filter((x) => x !== day) : [...prev, day]))
+                }
+                className={`h-6 w-6 rounded-full text-xs transition ${active ? "bg-accent text-white" : "border border-line text-ink3 hover:text-ink"}`}
+              >
+                {label}
+              </button>
+            );
+          })}
+        </div>
+      )}
+      <textarea
+        className="mt-2.5 w-full resize-y rounded-lg border border-line bg-surface px-3 py-2 text-[13px] leading-relaxed text-ink outline-none placeholder:text-ink3 focus:border-accent"
+        rows={3}
+        maxLength={8000}
+        placeholder="执行内容（可选，支持 Markdown）：训练动作、步骤清单或要点"
+        value={planDetails}
+        onChange={(e) => setPlanDetails(e.target.value)}
+      />
+      <div className="mt-3 flex items-center gap-3">
+        <button
+          disabled={planBusy}
+          className="rounded-lg bg-accent2 px-4 py-2 text-sm font-semibold text-white transition hover:opacity-90 disabled:opacity-50"
+          onClick={() => void createPlan()}
+        >
+          {planBusy ? "创建中…" : "创建计划"}
+        </button>
+        <button className="text-sm text-ink3 transition hover:text-ink" onClick={onClose}>
+          收起
+        </button>
+        {planError && <span className="text-sm text-warm">{planError}</span>}
+      </div>
+    </div>
+  );
+}
+
+/** 快速记录表单：草稿留在表单局部，逐键输入不触发页面与列表重渲染 */
+function QuickRecordForm({
+  open,
+  error,
+  onError,
+  onSaved,
+  onClose,
+}: {
+  open: boolean;
+  error: string | null;
+  onError: (msg: string | null) => void;
+  onSaved: () => Promise<void>;
+  onClose: () => void;
+}) {
+  const [category, setCategory] = useState("");
+  const [note, setNote] = useState("");
+  const [value, setValue] = useState("");
+  const [unit, setUnit] = useState("");
+  const [quickBusy, setQuickBusy] = useState(false);
+
+  const quickRecord = async () => {
+    if (quickBusy) return;
+    if (category.trim() === "") {
+      onError("分类必填（如：餐饮 / 运动 / 心情）");
+      return;
+    }
+    const rawVal = value.trim();
+    const numVal = rawVal === "" ? undefined : Number(rawVal);
+    if (numVal !== undefined && !Number.isFinite(numVal)) {
+      onError("数值需为有效数字");
+      return;
+    }
+    setQuickBusy(true);
+    onError(null);
+    try {
+      await api.quickFlow({
+        category: category.trim(),
+        ...(note.trim() !== "" ? { note: note.trim() } : {}),
+        ...(numVal !== undefined ? { value: numVal } : {}),
+        ...(unit.trim() !== "" ? { unit: unit.trim() } : {}),
+      });
+      setCategory("");
+      setNote("");
+      setValue("");
+      setUnit("");
+      onClose();
+      await onSaved();
+    } catch (e) {
+      onError(String((e as Error).message));
+    } finally {
+      setQuickBusy(false);
+    }
+  };
+
+  if (!open) return null;
+  return (
+    <div className="mb-5 rounded-xl border border-line bg-surface p-4">
+      <div className="mb-2 text-sm text-ink2">快速记录 · 不经模型，直接落账</div>
+      <div className="grid grid-cols-2 gap-2">
+        <input
+          className="rounded-lg border border-line bg-surface px-3 py-2.5 text-[15px] text-ink outline-none transition placeholder:text-ink3 focus:border-accent focus:ring-2 focus:ring-accent3"
+          placeholder="分类（必填，如：餐饮）"
+          value={category}
+          onChange={(e) => setCategory(e.target.value)}
+        />
+        <input
+          className="rounded-lg border border-line bg-surface px-3 py-2.5 text-[15px] text-ink outline-none transition placeholder:text-ink3 focus:border-accent focus:ring-2 focus:ring-accent3"
+          placeholder="备注（如：午餐）"
+          value={note}
+          onChange={(e) => setNote(e.target.value)}
+        />
+        <input
+          className="rounded-lg border border-line bg-surface px-3 py-2.5 text-[15px] text-ink outline-none transition placeholder:text-ink3 focus:border-accent focus:ring-2 focus:ring-accent3"
+          placeholder="数值"
+          inputMode="decimal"
+          value={value}
+          onChange={(e) => setValue(e.target.value)}
+        />
+        <input
+          className="rounded-lg border border-line bg-surface px-3 py-2.5 text-[15px] text-ink outline-none transition placeholder:text-ink3 focus:border-accent focus:ring-2 focus:ring-accent3"
+          placeholder="单位（¥/分钟…）"
+          value={unit}
+          onChange={(e) => setUnit(e.target.value)}
+        />
+      </div>
+      <div className="mt-3 flex items-center gap-3">
+        <button
+          disabled={quickBusy}
+          className="rounded-lg bg-accent2 px-4 py-2 text-sm font-semibold text-white transition hover:opacity-90 disabled:opacity-50"
+          onClick={() => void quickRecord()}
+        >
+          {quickBusy ? "记录中…" : "记一笔"}
+        </button>
+        <button className="text-sm text-ink3 transition hover:text-ink" onClick={onClose}>
+          收起
+        </button>
+        {error && <span className="text-sm text-warm">{error}</span>}
+      </div>
+    </div>
+  );
+}
+
+/** 今天页：Top3 + 快速记录/新建计划 + 三统计卡 + 我的卡片 + 计划四段范围切换 */
+export function Today({ onOpenExperiments }: { onOpenExperiments?: () => void } = {}) {
+  const [view, setView] = useState<TodayView | null>(null);
+  const [quickOpen, setQuickOpen] = useState(false);
+  const [planOpen, setPlanOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [planTab, setPlanTab] = useState<"today" | "week" | "all" | "done">("today");
   const [pendingTop, setPendingTop] = useState<string | null>(null); // Top3 打卡在途的 planId（防二击重复落账）
@@ -1052,7 +1360,6 @@ export function Today({ onOpenExperiments }: { onOpenExperiments?: () => void } 
   const [wPeriod, setWPeriod] = useState<"today" | "week" | "month" | "year">("month");
   const [wBusy, setWBusy] = useState(false);
   const [wErr, setWErr] = useState<string | null>(null);
-  const [quickBusy, setQuickBusy] = useState(false);
   const [voidingSeq, setVoidingSeq] = useState<number | null>(null);
   const todayReqRef = useRef(0);
   const cockpitReqRef = useRef(0);
@@ -1176,40 +1483,6 @@ export function Today({ onOpenExperiments }: { onOpenExperiments?: () => void } 
     return () => document.removeEventListener("visibilitychange", onVis);
   }, [refreshAll]);
 
-  const quickRecord = async () => {
-    if (quickBusy) return;
-    if (category.trim() === "") {
-      setError("分类必填（如：餐饮 / 运动 / 心情）");
-      return;
-    }
-    const rawVal = value.trim();
-    const numVal = rawVal === "" ? undefined : Number(rawVal);
-    if (numVal !== undefined && !Number.isFinite(numVal)) {
-      setError("数值需为有效数字");
-      return;
-    }
-    setQuickBusy(true);
-    setError(null);
-    try {
-      await api.quickFlow({
-        category: category.trim(),
-        ...(note.trim() !== "" ? { note: note.trim() } : {}),
-        ...(numVal !== undefined ? { value: numVal } : {}),
-        ...(unit.trim() !== "" ? { unit: unit.trim() } : {}),
-      });
-      setCategory("");
-      setNote("");
-      setValue("");
-      setUnit("");
-      setQuickOpen(false);
-      await refreshAll();
-    } catch (e) {
-      setError(String((e as Error).message));
-    } finally {
-      setQuickBusy(false);
-    }
-  };
-
   const createWidget = async () => {
     if (wBusy) return;
     const title = wTitle.trim();
@@ -1262,47 +1535,21 @@ export function Today({ onOpenExperiments }: { onOpenExperiments?: () => void } 
     }
   };
 
-  const createPlan = async () => {
-    const title = planTitle.trim();
-    if (title === "") {
-      setPlanError("计划标题必填");
-      return;
-    }
-    if (planKind === "deadline" && planDue === "") {
-      setPlanError("截止日期必填");
-      return;
-    }
-    const times = Number(habitTimes);
-    const maxHabitTimes = habitScope === "week" ? 7 : habitScope === "month" ? 31 : 99;
-    if (planKind === "habit" && (!Number.isInteger(times) || times < 1 || times > maxHabitTimes)) {
-      setPlanError(`每期目标数需为 1–${maxHabitTimes} 的整数`);
-      return;
-    }
-    setPlanBusy(true);
-    setPlanError(null);
-    try {
-      await api.createPlan({
-        title,
-        scope: planKind === "habit" ? habitScope : planKind,
-        ...(planKind === "deadline" ? { due: planDue } : {}),
-        ...(planKind === "habit" ? { timesPerPeriod: times } : {}),
-        ...(planKind !== "deadline" && planWeekdays.length > 0
-          ? { weekdays: [...planWeekdays].sort((a, b) => a - b) }
-          : {}),
-        ...(planDetails.trim() !== "" ? { details: planDetails.trim() } : {}),
-      });
-      setPlanTitle("");
-      setPlanDue("");
-      setPlanWeekdays([]);
-      setPlanDetails("");
-      setPlanOpen(false);
-      await refreshAll();
-    } catch (e) {
-      setPlanError(String((e as Error).message));
-    } finally {
-      setPlanBusy(false);
-    }
-  };
+  // 习惯条按 planId 建一次索引；每行 O(1) 读取，且引用稳定以配合 PlanRow 的 memo
+  const stripByPlanId = useMemo(() => new Map((cockpit?.habitStrips ?? []).map((s) => [s.planId, s])), [cockpit]);
+
+  // 计划 tab 计数、过滤与完成数只随数据/页签变化，不随表单逐键输入重算
+  const planView = useMemo(
+    () =>
+      projectPlanTabs(
+        view?.plans ?? [],
+        view?.date ?? "",
+        planTab,
+        // eslint-disable-next-line no-restricted-syntax -- 非日期语义：已完成列表的 30 天滚动窗口（时长），today/日差仍来自服务端
+        Date.now(),
+      ),
+    [view, planTab],
+  );
 
   if (!view) {
     return (
@@ -1324,32 +1571,7 @@ export function Today({ onOpenExperiments }: { onOpenExperiments?: () => void } 
 
   // S4/S5 客户端零换算：星期与头部日期都从服务端 view.date 推导（纯日历算术），不再读本地时钟
   const weekday = ["日", "一", "二", "三", "四", "五", "六"][weekdayOf(view.date)];
-
-  // 计划四段范围（2026-09-29 B4 + 评审 M1 谓词单源）：复用模块级 localYmd
-  const dow = weekdayOf(view.date);
-  const sundayStr = shiftDays(view.date, (7 - dow) % 7); // 周一起算的本周日（今天就是周日则为今天）
-  const doneToday = (p: TodayView["plans"][number]): boolean =>
-    p.doneAt !== undefined && localYmd(p.doneAt) === view.date;
-  const inToday = (p: TodayView["plans"][number]): boolean =>
-    (p.state !== "upcoming" && p.state !== "done") || doneToday(p);
-  const done30d = (p: TodayView["plans"][number]): boolean =>
-    p.state === "done" &&
-    p.doneAt !== undefined &&
-    // eslint-disable-next-line no-restricted-syntax -- 非日期语义：已完成列表的 30 天滚动窗口（时长），today/日差仍来自服务端
-    p.doneAt >= Date.now() - 30 * 86400000;
-  // 谓词表 = 角标计数与列表过滤的唯一来源（评审 M1：双份维护必漂移）
-  const TAB_PRED: Record<typeof planTab, (p: TodayView["plans"][number]) => boolean> = {
-    today: inToday,
-    week: (p) => inToday(p) || (p.state === "upcoming" && p.due !== undefined && p.due <= sundayStr),
-    all: (p) => inToday(p) || p.state === "upcoming",
-    done: done30d,
-  };
-  const tabPlans =
-    planTab === "done"
-      ? [...view.plans.filter(TAB_PRED.done)].sort((a, b) => (b.doneAt ?? 0) - (a.doneAt ?? 0))
-      : view.plans.filter(TAB_PRED[planTab]);
-  const todayPlans = view.plans.filter(TAB_PRED.today); // 统计卡口径 = 今天视图（全量收编后不宜直接用 view.plans）
-  const doneCount = todayPlans.filter((p) => p.done).length;
+  const { tabPlans, todayPlans, doneCount, tabCounts } = planView;
   // Top3 打卡（2026-09-30 习惯化）：按天计数的习惯今天已计入 → 不再记账（行内可撤销/明天再来）；在途锁防二击重复落账
   const top3Checkin = async (item: TopItemLoose) => {
     if (item.planId === undefined || pendingTop !== null) return;
@@ -1379,7 +1601,7 @@ export function Today({ onOpenExperiments }: { onOpenExperiments?: () => void } 
       { key: "all", label: "全部" },
       { key: "done", label: "已完成" },
     ] as { key: typeof planTab; label: string }[]
-  ).map((t) => ({ ...t, count: view.plans.filter(TAB_PRED[t.key]).length }));
+  ).map((t) => ({ ...t, count: tabCounts[t.key] }));
 
   return (
     <div className="mx-auto max-w-2xl px-4 py-6">
@@ -1415,170 +1637,16 @@ export function Today({ onOpenExperiments }: { onOpenExperiments?: () => void } 
       </header>
 
       {/* 新建计划/习惯（不经模型直接落账，复用 POST /api/plans） */}
-      {planOpen && (
-        <div className="mb-5 rounded-xl border border-line bg-surface p-4">
-          <div className="mb-2.5 text-sm text-ink2">新建计划 / 习惯 · 直接落账，支持 Markdown 执行步骤</div>
-          <input
-            className="w-full rounded-lg border border-line bg-surface px-3 py-2 text-[15px] text-ink outline-none transition placeholder:text-ink3 focus:border-accent focus:ring-2 focus:ring-accent3"
-            placeholder="标题（如：每周力量训练 / 周五前交周报 / 每天背单词）"
-            value={planTitle}
-            onChange={(e) => setPlanTitle(e.target.value)}
-          />
-          <div className="mt-2.5 flex flex-wrap gap-1.5">
-            {(
-              [
-                ["day", "今日待办"],
-                ["habit", "周期习惯"],
-                ["deadline", "带截止日"],
-                ["week", "本周一次"],
-                ["month", "本月一次"],
-              ] as const
-            ).map(([k, label]) => (
-              <button
-                key={k}
-                type="button"
-                onClick={() => {
-                  setPlanKind(k);
-                  if (k === "deadline") setPlanWeekdays([]);
-                }}
-                className={`rounded-full px-3 py-1 text-xs transition ${planKind === k ? "bg-accent2 font-medium text-white" : "border border-line text-ink2 hover:text-ink"}`}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-          {planKind === "habit" && (
-            <div className="mt-2.5 flex flex-wrap items-center gap-2 text-sm text-ink2">
-              <select
-                className="rounded-lg border border-line bg-surface px-2.5 py-1.5 text-sm text-ink"
-                value={habitScope}
-                onChange={(e) => setHabitScope(e.target.value as "day" | "week" | "month")}
-              >
-                <option value="day">每天</option>
-                <option value="week">每周</option>
-                <option value="month">每月</option>
-              </select>
-              <input
-                type="number"
-                min={1}
-                max={habitScope === "week" ? 7 : habitScope === "month" ? 31 : 99}
-                className="num w-20 rounded-lg border border-line bg-surface px-2.5 py-1.5 text-sm text-ink outline-none focus:border-accent"
-                value={habitTimes}
-                onChange={(e) => setHabitTimes(e.target.value)}
-              />
-              <span>{habitScope === "day" ? "次" : "天"}</span>
-            </div>
-          )}
-          {planKind === "deadline" && (
-            <div className="mt-2.5 flex items-center gap-2 text-sm text-ink2">
-              <span>截止日期</span>
-              <input
-                type="date"
-                className="rounded-lg border border-line bg-surface px-2.5 py-1.5 text-sm text-ink outline-none focus:border-accent"
-                value={planDue}
-                onChange={(e) => setPlanDue(e.target.value)}
-              />
-            </div>
-          )}
-          {planKind !== "deadline" && (
-            <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
-              <span className="text-xs text-ink3">限定星期（可选）：</span>
-              {[
-                [1, "一"],
-                [2, "二"],
-                [3, "三"],
-                [4, "四"],
-                [5, "五"],
-                [6, "六"],
-                [7, "日"],
-              ].map(([d, label]) => {
-                const day = d as number;
-                const active = planWeekdays.includes(day);
-                return (
-                  <button
-                    key={day}
-                    type="button"
-                    onClick={() =>
-                      setPlanWeekdays((prev) => (prev.includes(day) ? prev.filter((x) => x !== day) : [...prev, day]))
-                    }
-                    className={`h-6 w-6 rounded-full text-xs transition ${active ? "bg-accent text-white" : "border border-line text-ink3 hover:text-ink"}`}
-                  >
-                    {label}
-                  </button>
-                );
-              })}
-            </div>
-          )}
-          <textarea
-            className="mt-2.5 w-full resize-y rounded-lg border border-line bg-surface px-3 py-2 text-[13px] leading-relaxed text-ink outline-none placeholder:text-ink3 focus:border-accent"
-            rows={3}
-            maxLength={8000}
-            placeholder="执行内容（可选，支持 Markdown）：训练动作、步骤清单或要点"
-            value={planDetails}
-            onChange={(e) => setPlanDetails(e.target.value)}
-          />
-          <div className="mt-3 flex items-center gap-3">
-            <button
-              disabled={planBusy}
-              className="rounded-lg bg-accent2 px-4 py-2 text-sm font-semibold text-white transition hover:opacity-90 disabled:opacity-50"
-              onClick={() => void createPlan()}
-            >
-              {planBusy ? "创建中…" : "创建计划"}
-            </button>
-            <button className="text-sm text-ink3 transition hover:text-ink" onClick={() => setPlanOpen(false)}>
-              收起
-            </button>
-            {planError && <span className="text-sm text-warm">{planError}</span>}
-          </div>
-        </div>
-      )}
+      <NewPlanForm open={planOpen} onCreated={refreshAll} onClose={() => setPlanOpen(false)} />
 
       {/* 快速记录（按钮展开；不经模型直接落账） */}
-      {quickOpen && (
-        <div className="mb-5 rounded-xl border border-line bg-surface p-4">
-          <div className="mb-2 text-sm text-ink2">快速记录 · 不经模型，直接落账</div>
-          <div className="grid grid-cols-2 gap-2">
-            <input
-              className="rounded-lg border border-line bg-surface px-3 py-2.5 text-[15px] text-ink outline-none transition placeholder:text-ink3 focus:border-accent focus:ring-2 focus:ring-accent3"
-              placeholder="分类（必填，如：餐饮）"
-              value={category}
-              onChange={(e) => setCategory(e.target.value)}
-            />
-            <input
-              className="rounded-lg border border-line bg-surface px-3 py-2.5 text-[15px] text-ink outline-none transition placeholder:text-ink3 focus:border-accent focus:ring-2 focus:ring-accent3"
-              placeholder="备注（如：午餐）"
-              value={note}
-              onChange={(e) => setNote(e.target.value)}
-            />
-            <input
-              className="rounded-lg border border-line bg-surface px-3 py-2.5 text-[15px] text-ink outline-none transition placeholder:text-ink3 focus:border-accent focus:ring-2 focus:ring-accent3"
-              placeholder="数值"
-              inputMode="decimal"
-              value={value}
-              onChange={(e) => setValue(e.target.value)}
-            />
-            <input
-              className="rounded-lg border border-line bg-surface px-3 py-2.5 text-[15px] text-ink outline-none transition placeholder:text-ink3 focus:border-accent focus:ring-2 focus:ring-accent3"
-              placeholder="单位（¥/分钟…）"
-              value={unit}
-              onChange={(e) => setUnit(e.target.value)}
-            />
-          </div>
-          <div className="mt-3 flex items-center gap-3">
-            <button
-              disabled={quickBusy}
-              className="rounded-lg bg-accent2 px-4 py-2 text-sm font-semibold text-white transition hover:opacity-90 disabled:opacity-50"
-              onClick={() => void quickRecord()}
-            >
-              {quickBusy ? "记录中…" : "记一笔"}
-            </button>
-            <button className="text-sm text-ink3 transition hover:text-ink" onClick={() => setQuickOpen(false)}>
-              收起
-            </button>
-            {error && <span className="text-sm text-warm">{error}</span>}
-          </div>
-        </div>
-      )}
+      <QuickRecordForm
+        open={quickOpen}
+        error={error}
+        onError={setError}
+        onSaved={refreshAll}
+        onClose={() => setQuickOpen(false)}
+      />
 
       {/* 进行中的 7 天实验（有才显示，一键跳洞察-节律与我） */}
       {activeExp && (
@@ -1988,7 +2056,7 @@ export function Today({ onOpenExperiments }: { onOpenExperiments?: () => void } 
               key={plan.planId}
               plan={plan}
               viewDate={view.date}
-              strip={cockpit?.habitStrips.find((s) => s.planId === plan.planId)}
+              strip={stripByPlanId.get(plan.planId)}
               onChanged={refreshAll}
             />
           ))}

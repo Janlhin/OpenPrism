@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { memo, useCallback, useEffect, useState } from "react";
 import { api2, type MemoryItemLoose, type MemoryOverviewLoose, type MemoryTopicLoose } from "../api";
 
 const KIND_LABEL: Record<string, string> = {
@@ -28,6 +28,200 @@ function fmtTime(ts: number): string {
   return new Date(ts).toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
 }
 
+type MemoryDraft = { content: string; importance: number; topic: string };
+type AddMemoryDraft = MemoryDraft & { kind: string };
+
+/** 手动添加表单：草稿留在表单内，逐键输入不触发 200 条记忆列表重渲染 */
+function AddMemoryForm({
+  busy,
+  onSave,
+  onClose,
+}: {
+  busy: boolean;
+  onSave: (draft: AddMemoryDraft) => Promise<boolean>;
+  onClose: () => void;
+}) {
+  const [addForm, setAddForm] = useState<AddMemoryDraft>({ kind: "fact", content: "", importance: 3, topic: "" });
+  return (
+    <section className="mb-4 space-y-2 rounded-xl border border-accent bg-surface p-4">
+      <div className="text-sm font-semibold text-ink">手动记一条</div>
+      <div className="flex flex-wrap gap-2">
+        <select
+          className="rounded-lg border border-line bg-surface px-2 py-1.5 text-sm text-ink"
+          value={addForm.kind}
+          onChange={(e) => setAddForm({ ...addForm, kind: e.target.value })}
+        >
+          {Object.entries(KIND_LABEL).map(([k, label]) => (
+            <option key={k} value={k}>
+              {label}
+            </option>
+          ))}
+        </select>
+        <input
+          className="min-w-0 flex-1 rounded-lg border border-line bg-surface px-2 py-1.5 text-sm text-ink outline-none focus:border-accent"
+          placeholder="主题（可选，如「在用的数据库」）"
+          value={addForm.topic}
+          onChange={(e) => setAddForm({ ...addForm, topic: e.target.value })}
+        />
+        <select
+          className="rounded-lg border border-line bg-surface px-2 py-1.5 text-sm text-ink"
+          value={addForm.importance}
+          onChange={(e) => setAddForm({ ...addForm, importance: Number(e.target.value) })}
+        >
+          {[5, 4, 3, 2, 1].map((n) => (
+            <option key={n} value={n}>
+              重要性 {n}
+            </option>
+          ))}
+        </select>
+      </div>
+      <textarea
+        className="min-h-20 w-full rounded-lg border border-line bg-surface px-2 py-1.5 text-sm text-ink outline-none focus:border-accent"
+        placeholder="一句话内容（≤300 字）"
+        value={addForm.content}
+        onChange={(e) => setAddForm({ ...addForm, content: e.target.value })}
+      />
+      <div className="flex justify-end gap-2 text-sm">
+        <button className="text-ink3" onClick={onClose}>
+          取消
+        </button>
+        <button
+          className="text-accent disabled:opacity-60"
+          disabled={busy || addForm.content.trim() === ""}
+          onClick={() => void onSave(addForm)}
+        >
+          保存
+        </button>
+      </div>
+    </section>
+  );
+}
+
+/** 记忆行：编辑草稿留在行内，逐键输入只重渲染这一行 */
+const MemoryItemRow = memo(function MemoryItemRow({
+  item,
+  busy,
+  onSave,
+  onRemove,
+  onConfirm,
+  onReject,
+}: {
+  item: MemoryItemLoose;
+  busy: boolean;
+  onSave: (id: string, draft: MemoryDraft) => Promise<boolean>;
+  onRemove: (id: string) => void;
+  onConfirm: (id: string) => void;
+  onReject: (id: string) => void;
+}) {
+  const [editing, setEditing] = useState<MemoryDraft | null>(null);
+  return (
+    <li className={`rounded-xl border bg-surface p-3 ${item.status === "pending" ? "border-warm/50" : "border-line"}`}>
+      {editing !== null ? (
+        <div className="space-y-2">
+          <div className="flex flex-wrap gap-2">
+            <input
+              className="min-w-0 flex-1 rounded-lg border border-line bg-surface px-2 py-1 text-sm text-ink outline-none focus:border-accent"
+              placeholder="主题（可选）"
+              value={editing.topic}
+              onChange={(e) => setEditing({ ...editing, topic: e.target.value })}
+            />
+            <select
+              className="rounded-lg border border-line bg-surface px-2 py-1 text-sm text-ink"
+              value={editing.importance}
+              onChange={(e) => setEditing({ ...editing, importance: Number(e.target.value) })}
+            >
+              {[5, 4, 3, 2, 1].map((n) => (
+                <option key={n} value={n}>
+                  重要性 {n}
+                </option>
+              ))}
+            </select>
+          </div>
+          <textarea
+            className="min-h-16 w-full rounded-lg border border-line bg-surface px-2 py-1 text-sm text-ink outline-none focus:border-accent"
+            value={editing.content}
+            onChange={(e) => setEditing({ ...editing, content: e.target.value })}
+          />
+          <div className="flex justify-end gap-2 text-sm">
+            <button className="text-ink3" onClick={() => setEditing(null)}>
+              取消
+            </button>
+            <button
+              className="text-accent disabled:opacity-60"
+              disabled={busy}
+              onClick={() =>
+                void (async () => {
+                  if (await onSave(item.id, editing)) setEditing(null);
+                })()
+              }
+            >
+              保存
+            </button>
+          </div>
+        </div>
+      ) : (
+        <>
+          <div className="text-[15px] leading-relaxed text-ink">{item.content}</div>
+          <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-ink3">
+            <span className="rounded-full border border-line px-1.5 py-0.5">{KIND_LABEL[item.kind] ?? item.kind}</span>
+            {item.topic !== "" && (
+              <span className="rounded-full bg-accent3 px-1.5 py-0.5 text-accent">{item.topic}</span>
+            )}
+            <span>
+              {"●".repeat(item.importance)}
+              {"○".repeat(5 - item.importance)}
+            </span>
+            <span>{ORIGIN_LABEL[item.origin] ?? item.origin}</span>
+            <span>{fmtTime(item.validFrom)}</span>
+            {item.status === "pending" && <span className="font-medium text-warm">待你确认</span>}
+            {item.status === "superseded" && <span>已被更新于 {item.invalidAt ? fmtTime(item.invalidAt) : "—"}</span>}
+            {item.status === "archived" && <span>已归档</span>}
+            <span className="ml-auto flex gap-2">
+              {item.status === "pending" && (
+                <>
+                  <button
+                    className="text-accent hover:underline disabled:opacity-60"
+                    disabled={busy}
+                    onClick={() => onConfirm(item.id)}
+                  >
+                    确认
+                  </button>
+                  <button
+                    className="text-warm hover:underline disabled:opacity-60"
+                    disabled={busy}
+                    onClick={() => onReject(item.id)}
+                  >
+                    拒绝
+                  </button>
+                </>
+              )}
+              {(item.status === "active" || item.status === "pending") && (
+                <>
+                  <button
+                    className="hover:text-accent hover:underline"
+                    onClick={() =>
+                      setEditing({
+                        content: item.content,
+                        importance: item.importance,
+                        topic: item.topic,
+                      })
+                    }
+                  >
+                    编辑
+                  </button>
+                  <button className="text-warm hover:underline" disabled={busy} onClick={() => onRemove(item.id)}>
+                    删除
+                  </button>
+                </>
+              )}
+            </span>
+          </div>
+        </>
+      )}
+    </li>
+  );
+});
+
 /** 长期记忆页（条目化，2026-09-10 WeKnora 化重构）：状态标签 + 计数、添加/导出/整理/清空、pending 确认/拒绝、supersede 审计链。 */
 export function Memory() {
   const [ov, setOv] = useState<MemoryOverviewLoose | null>(null);
@@ -37,10 +231,6 @@ export function Memory() {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
-  const [addForm, setAddForm] = useState({ kind: "fact", content: "", importance: 3, topic: "" });
-  const [editing, setEditing] = useState<{ id: string; content: string; importance: number; topic: string } | null>(
-    null,
-  );
   const [topics, setTopics] = useState<MemoryTopicLoose[]>([]);
   const [threshold, setThreshold] = useState(3);
 
@@ -64,20 +254,27 @@ export function Memory() {
     void reloadItems().catch(() => undefined);
   }, [reloadItems]);
 
-  const act = (fn: () => Promise<string>) => async () => {
-    setBusy(true);
-    try {
-      setMessage(await fn());
-      await Promise.all([reload(), reloadItems(), reloadTopics()]);
-    } catch (e) {
-      const msg = (e as Error).message;
-      setMessage(
-        msg === "model_not_configured" ? "先去「模型接入」页配置模型" : msg === "已取消" ? "" : `操作失败：${msg}`,
-      );
-    } finally {
-      setBusy(false);
-    }
-  };
+  // 返回是否成功，供行内表单只在保存成功后收起（保持原有失败留在编辑态的语义）
+  const act = useCallback(
+    (fn: () => Promise<string>): (() => Promise<boolean>) =>
+      async () => {
+        setBusy(true);
+        try {
+          setMessage(await fn());
+          await Promise.all([reload(), reloadItems(), reloadTopics()]);
+          return true;
+        } catch (e) {
+          const msg = (e as Error).message;
+          setMessage(
+            msg === "model_not_configured" ? "先去「模型接入」页配置模型" : msg === "已取消" ? "" : `操作失败：${msg}`,
+          );
+          return false;
+        } finally {
+          setBusy(false);
+        }
+      },
+    [reload, reloadItems, reloadTopics],
+  );
 
   const consolidate = act(async () => {
     const r = await api2.consolidateMemory();
@@ -90,12 +287,48 @@ export function Memory() {
     const r = await api2.clearMemoryItems();
     return `已清空 ${r.removed} 条记忆`;
   });
-  const removeItem = (id: string) =>
-    void act(async () => {
-      if (!window.confirm("删除这条记忆？后台不会再把它学回来。")) throw new Error("已取消");
-      await api2.removeMemoryItem(id);
-      return "已删除";
-    })();
+  const saveItem = useCallback(
+    (id: string, draft: MemoryDraft) =>
+      act(async () => {
+        await api2.editMemoryItem(id, draft);
+        return "已保存（此后后台不再覆盖这条）";
+      })(),
+    [act],
+  );
+  const addItem = useCallback(
+    (draft: AddMemoryDraft) =>
+      act(async () => {
+        await api2.addMemoryItem(draft);
+        setAdding(false);
+        return "已添加";
+      })(),
+    [act],
+  );
+  const confirmItem = useCallback(
+    (id: string) =>
+      act(async () => {
+        await api2.confirmMemoryItem(id);
+        return "已确认，开始生效";
+      })(),
+    [act],
+  );
+  const rejectItem = useCallback(
+    (id: string) =>
+      act(async () => {
+        await api2.rejectMemoryItem(id);
+        return "已拒绝（不会再学回来）";
+      })(),
+    [act],
+  );
+  const removeItem = useCallback(
+    (id: string) =>
+      act(async () => {
+        if (!window.confirm("删除这条记忆？后台不会再把它学回来。")) throw new Error("已取消");
+        await api2.removeMemoryItem(id);
+        return "已删除";
+      })(),
+    [act],
+  );
 
   const counts = ov?.counts ?? {};
   const total = counts.total ?? 0;
@@ -112,10 +345,7 @@ export function Memory() {
           <button
             className="rounded-lg border border-line bg-surface px-3 py-2 text-sm text-ink2 transition hover:text-ink disabled:opacity-60"
             disabled={busy}
-            onClick={() => {
-              setAddForm({ kind: "fact", content: "", importance: 3, topic: "" });
-              setAdding(true);
-            }}
+            onClick={() => setAdding(true)}
           >
             ＋ 添加
           </button>
@@ -195,65 +425,7 @@ export function Memory() {
       )}
 
       {/* 添加弹层 */}
-      {adding && (
-        <section className="mb-4 space-y-2 rounded-xl border border-accent bg-surface p-4">
-          <div className="text-sm font-semibold text-ink">手动记一条</div>
-          <div className="flex flex-wrap gap-2">
-            <select
-              className="rounded-lg border border-line bg-surface px-2 py-1.5 text-sm text-ink"
-              value={addForm.kind}
-              onChange={(e) => setAddForm({ ...addForm, kind: e.target.value })}
-            >
-              {Object.entries(KIND_LABEL).map(([k, label]) => (
-                <option key={k} value={k}>
-                  {label}
-                </option>
-              ))}
-            </select>
-            <input
-              className="min-w-0 flex-1 rounded-lg border border-line bg-surface px-2 py-1.5 text-sm text-ink outline-none focus:border-accent"
-              placeholder="主题（可选，如「在用的数据库」）"
-              value={addForm.topic}
-              onChange={(e) => setAddForm({ ...addForm, topic: e.target.value })}
-            />
-            <select
-              className="rounded-lg border border-line bg-surface px-2 py-1.5 text-sm text-ink"
-              value={addForm.importance}
-              onChange={(e) => setAddForm({ ...addForm, importance: Number(e.target.value) })}
-            >
-              {[5, 4, 3, 2, 1].map((n) => (
-                <option key={n} value={n}>
-                  重要性 {n}
-                </option>
-              ))}
-            </select>
-          </div>
-          <textarea
-            className="min-h-20 w-full rounded-lg border border-line bg-surface px-2 py-1.5 text-sm text-ink outline-none focus:border-accent"
-            placeholder="一句话内容（≤300 字）"
-            value={addForm.content}
-            onChange={(e) => setAddForm({ ...addForm, content: e.target.value })}
-          />
-          <div className="flex justify-end gap-2 text-sm">
-            <button className="text-ink3" onClick={() => setAdding(false)}>
-              取消
-            </button>
-            <button
-              className="text-accent disabled:opacity-60"
-              disabled={busy || addForm.content.trim() === ""}
-              onClick={() =>
-                void act(async () => {
-                  await api2.addMemoryItem(addForm);
-                  setAdding(false);
-                  return "已添加";
-                })()
-              }
-            >
-              保存
-            </button>
-          </div>
-        </section>
-      )}
+      {adding && <AddMemoryForm busy={busy} onSave={addItem} onClose={() => setAdding(false)} />}
 
       {/* 状态标签栏 */}
       <div className="mb-3 flex flex-wrap items-center gap-2">
@@ -290,134 +462,15 @@ export function Memory() {
       ) : (
         <ul className="space-y-2">
           {items.map((item) => (
-            <li
+            <MemoryItemRow
               key={item.id}
-              className={`rounded-xl border bg-surface p-3 ${item.status === "pending" ? "border-warm/50" : "border-line"}`}
-            >
-              {editing?.id === item.id ? (
-                <div className="space-y-2">
-                  <div className="flex flex-wrap gap-2">
-                    <input
-                      className="min-w-0 flex-1 rounded-lg border border-line bg-surface px-2 py-1 text-sm text-ink outline-none focus:border-accent"
-                      placeholder="主题（可选）"
-                      value={editing.topic}
-                      onChange={(e) => setEditing({ ...editing, topic: e.target.value })}
-                    />
-                    <select
-                      className="rounded-lg border border-line bg-surface px-2 py-1 text-sm text-ink"
-                      value={editing.importance}
-                      onChange={(e) => setEditing({ ...editing, importance: Number(e.target.value) })}
-                    >
-                      {[5, 4, 3, 2, 1].map((n) => (
-                        <option key={n} value={n}>
-                          重要性 {n}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <textarea
-                    className="min-h-16 w-full rounded-lg border border-line bg-surface px-2 py-1 text-sm text-ink outline-none focus:border-accent"
-                    value={editing.content}
-                    onChange={(e) => setEditing({ ...editing, content: e.target.value })}
-                  />
-                  <div className="flex justify-end gap-2 text-sm">
-                    <button className="text-ink3" onClick={() => setEditing(null)}>
-                      取消
-                    </button>
-                    <button
-                      className="text-accent disabled:opacity-60"
-                      disabled={busy}
-                      onClick={() =>
-                        void act(async () => {
-                          await api2.editMemoryItem(item.id, editing);
-                          setEditing(null);
-                          return "已保存（此后后台不再覆盖这条）";
-                        })()
-                      }
-                    >
-                      保存
-                    </button>
-                  </div>
-                </div>
-              ) : (
-                <>
-                  <div className="text-[15px] leading-relaxed text-ink">{item.content}</div>
-                  <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-ink3">
-                    <span className="rounded-full border border-line px-1.5 py-0.5">
-                      {KIND_LABEL[item.kind] ?? item.kind}
-                    </span>
-                    {item.topic !== "" && (
-                      <span className="rounded-full bg-accent3 px-1.5 py-0.5 text-accent">{item.topic}</span>
-                    )}
-                    <span>
-                      {"●".repeat(item.importance)}
-                      {"○".repeat(5 - item.importance)}
-                    </span>
-                    <span>{ORIGIN_LABEL[item.origin] ?? item.origin}</span>
-                    <span>{fmtTime(item.validFrom)}</span>
-                    {item.status === "pending" && <span className="font-medium text-warm">待你确认</span>}
-                    {item.status === "superseded" && (
-                      <span>已被更新于 {item.invalidAt ? fmtTime(item.invalidAt) : "—"}</span>
-                    )}
-                    {item.status === "archived" && <span>已归档</span>}
-                    <span className="ml-auto flex gap-2">
-                      {item.status === "pending" && (
-                        <>
-                          <button
-                            className="text-accent hover:underline disabled:opacity-60"
-                            disabled={busy}
-                            onClick={() =>
-                              void act(async () => {
-                                await api2.confirmMemoryItem(item.id);
-                                return "已确认，开始生效";
-                              })()
-                            }
-                          >
-                            确认
-                          </button>
-                          <button
-                            className="text-warm hover:underline disabled:opacity-60"
-                            disabled={busy}
-                            onClick={() =>
-                              void act(async () => {
-                                await api2.rejectMemoryItem(item.id);
-                                return "已拒绝（不会再学回来）";
-                              })()
-                            }
-                          >
-                            拒绝
-                          </button>
-                        </>
-                      )}
-                      {(item.status === "active" || item.status === "pending") && (
-                        <>
-                          <button
-                            className="hover:text-accent hover:underline"
-                            onClick={() =>
-                              setEditing({
-                                id: item.id,
-                                content: item.content,
-                                importance: item.importance,
-                                topic: item.topic,
-                              })
-                            }
-                          >
-                            编辑
-                          </button>
-                          <button
-                            className="text-warm hover:underline"
-                            disabled={busy}
-                            onClick={() => removeItem(item.id)}
-                          >
-                            删除
-                          </button>
-                        </>
-                      )}
-                    </span>
-                  </div>
-                </>
-              )}
-            </li>
+              item={item}
+              busy={busy}
+              onSave={saveItem}
+              onRemove={removeItem}
+              onConfirm={confirmItem}
+              onReject={rejectItem}
+            />
           ))}
         </ul>
       )}
