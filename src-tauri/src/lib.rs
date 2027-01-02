@@ -52,7 +52,9 @@ fn app_data_root() -> PathBuf {
   }
   #[cfg(target_os = "macos")]
   if let Ok(home) = std::env::var("HOME") {
-    return PathBuf::from(home).join("Library/Application Support").join(IDENTIFIER);
+    return PathBuf::from(home)
+      .join("Library/Application Support")
+      .join(IDENTIFIER);
   }
   #[cfg(not(any(windows, target_os = "macos")))]
   if let Ok(home) = std::env::var("HOME") {
@@ -62,10 +64,10 @@ fn app_data_root() -> PathBuf {
 }
 
 fn log_line(log: &Option<File>, line: &str) {
-  if let Some(file) = log {
-    if let Ok(mut clone) = file.try_clone() {
-      let _ = writeln!(clone, "{line}");
-    }
+  if let Some(file) = log
+    && let Ok(mut clone) = file.try_clone()
+  {
+    let _ = writeln!(clone, "{line}");
   }
 }
 
@@ -83,12 +85,12 @@ fn find_app_root() -> Option<PathBuf> {
     }
   }
 
-  if let Ok(exe) = std::env::current_exe() {
-    if let Some(parent) = exe.parent() {
-      let path = parent.join("resources/openprism");
-      if is_app_root(&path) {
-        return Some(path);
-      }
+  if let Ok(exe) = std::env::current_exe()
+    && let Some(parent) = exe.parent()
+  {
+    let path = parent.join("resources/openprism");
+    if is_app_root(&path) {
+      return Some(path);
     }
   }
 
@@ -175,9 +177,15 @@ fn spawn_local_server(
 
     match log {
       Some(file) => {
-        let stdout = file.try_clone().map_err(|_| "log-clone-failed".to_string())?;
-        let stderr = file.try_clone().map_err(|_| "log-clone-failed".to_string())?;
-        command.stdout(Stdio::from(stdout)).stderr(Stdio::from(stderr));
+        let stdout = file
+          .try_clone()
+          .map_err(|_| "log-clone-failed".to_string())?;
+        let stderr = file
+          .try_clone()
+          .map_err(|_| "log-clone-failed".to_string())?;
+        command
+          .stdout(Stdio::from(stdout))
+          .stderr(Stdio::from(stderr));
       }
       None => {
         command.stdout(Stdio::null());
@@ -187,7 +195,10 @@ fn spawn_local_server(
 
     match command.spawn() {
       Ok(child) => {
-        log_line(log, &format!("[shell] gateway command: {python} -m gateway"));
+        log_line(
+          log,
+          &format!("[shell] gateway command: {python} -m gateway"),
+        );
         return Ok(child);
       }
       Err(err) => last_error = format!("{python}: {err}"),
@@ -199,7 +210,7 @@ fn spawn_local_server(
 
 fn start_local_server(log: &Option<File>) -> Result<(Url, Child), String> {
   let root = find_app_root().ok_or_else(|| "missing-app".to_string())?;
-  log_line(&log, &format!("[shell] app root: {}", root.display()));
+  log_line(log, &format!("[shell] app root: {}", root.display()));
 
   let base = app_data_root();
   let data_dir = base.join("data");
@@ -207,7 +218,7 @@ fn start_local_server(log: &Option<File>) -> Result<(Url, Child), String> {
 
   let port = choose_port().ok_or_else(|| "no-port".to_string())?;
   let mut child = spawn_local_server(&root, &data_dir, port, log)?;
-  log_line(&log, &format!("[shell] server port: {port}"));
+  log_line(log, &format!("[shell] server port: {port}"));
 
   if !wait_until_ready(port, Instant::now() + STARTUP_TIMEOUT) {
     let _ = child.kill();
@@ -223,15 +234,19 @@ fn start_local_server(log: &Option<File>) -> Result<(Url, Child), String> {
       return Err("bad-local-url".to_string());
     }
   };
-  log_line(&log, "[shell] server ready");
+  log_line(log, "[shell] server ready");
   Ok((url, child))
 }
 
 fn prepare() -> Startup {
   let base = app_data_root();
-  let log = fs::create_dir_all(&base)
-    .ok()
-    .and_then(|_| OpenOptions::new().create(true).append(true).open(base.join("desktop-server.log")).ok());
+  let log = fs::create_dir_all(&base).ok().and_then(|_| {
+    OpenOptions::new()
+      .create(true)
+      .append(true)
+      .open(base.join("desktop-server.log"))
+      .ok()
+  });
   log_line(&log, "[shell] desktop shell starting");
 
   if let Ok(remote) = std::env::var("OPENPRISM_REMOTE_URL") {
@@ -285,10 +300,10 @@ pub fn run() {
     .build(context)
     .expect("error while building OpenPrism desktop shell")
     .run(|app, event| {
-      if let RunEvent::Exit = event {
-        if let Some(guard) = app.try_state::<ServerGuard>() {
-          guard.stop();
-        }
+      if let RunEvent::Exit = event
+        && let Some(guard) = app.try_state::<ServerGuard>()
+      {
+        guard.stop();
       }
     });
 }

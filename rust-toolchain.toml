@@ -1,0 +1,4 @@
+[toolchain]
+# 与 src-tauri/Cargo.toml 的 rust-version 对齐；固定版本防止 CI 随 runner 预装 Rust 漂移（#383）。
+channel = "1.95.0"
+components = ["rustfmt", "clippy"]
