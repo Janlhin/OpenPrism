@@ -203,6 +203,9 @@ export function Chat({
   const queueRef = useRef<QueuedMessage[]>([]);
   const flushInFlightRef = useRef(false);
   const deliverRef = useRef<(text: string, attachments: PendingAttachment[]) => Promise<boolean>>(async () => false);
+  // 发送在途锁与草稿改动计数（#50）：阻止重复投递；失败回填前判断用户是否已在途改过输入/附件
+  const sendingRef = useRef(false);
+  const draftEditRef = useRef(0);
 
   const agentName = useCallback((id: string): string => agents.find((a) => a.id === id)?.name ?? "新伙伴", [agents]);
   const currentAgent = agents.find((a) => a.id === currentAgentId);
@@ -383,6 +386,8 @@ export function Chat({
 
   /** 点击发送：空闲直接发；AI 输出中入等待队列（回复完成后自动发出，可立即发送/删除） */
   const send = () => {
+    // 在途锁必须放在清空输入之前：否则首条发送在途时用户的新草稿会被清空后直接丢弃（#50）
+    if (sendingRef.current) return;
     const text = input.trim();
     if ((text === "" && attachments.length === 0) || !activeConvId) return;
     // 手动压缩命令（2026-10-19）：精确匹配 /compact 时不发给 AI，直接触发压缩（结果横幅提示，SSE 事件到达时覆盖为同文案）
@@ -403,11 +408,19 @@ export function Chat({
       setQueue(queueRef.current);
       return;
     }
+    sendingRef.current = true;
+    const editAtSend = draftEditRef.current;
+    const convAtSend = activeConvId;
     void deliver(text, attachments).then((ok) => {
-      // 发送失败：把内容还给输入区，用户改完模型就能直接重发
+      sendingRef.current = false;
+      // 发送失败：仅当草稿未被用户改动且仍在原会话时回填原文，避免把旧会话文本写入新会话输入框
       if (!ok) {
-        setInput(text);
-        setAttachments(attachments);
+        if (activeIdRef.current === convAtSend && draftEditRef.current === editAtSend) {
+          setInput(text);
+          setAttachments(attachments);
+        } else {
+          setComposerError((cur) => `${cur ? `${cur}；` : ""}上一条消息发送失败，未回填以保留你新输入的内容`);
+        }
       }
     });
   };
@@ -971,7 +984,10 @@ export function Chat({
         <footer className="border-t border-line px-4 py-3">
           <AttachmentTray
             items={attachments}
-            onChange={setAttachments}
+            onChange={(next) => {
+              draftEditRef.current += 1;
+              setAttachments(next);
+            }}
             allowImages={modelSupportsImages}
             imageHint={`${imageBlockedHint}——图片发不出去，文字文件仍可上传`}
             onError={setComposerError}
@@ -1020,6 +1036,7 @@ export function Chat({
                     onMouseEnter={() => setSlashActive(index)}
                     onMouseDown={(e) => {
                       e.preventDefault();
+                      draftEditRef.current += 1;
                       setInput(`/${skill.name} `);
                     }}
                   >
@@ -1036,6 +1053,7 @@ export function Chat({
               value={input}
               onChange={(e) => {
                 const next = e.target.value;
+                draftEditRef.current += 1;
                 setInput(next);
                 if (!next.startsWith("/") || next.includes(" ")) setSlashDismissed(false);
               }}
@@ -1054,6 +1072,7 @@ export function Chat({
                   }
                   if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
                     e.preventDefault();
+                    draftEditRef.current += 1;
                     setInput(`/${slashMatches[slashIndex]!.name} `);
                     return;
                   }
