@@ -1,0 +1,4 @@
+# 静态检查工具锁定清单（#384）：python -m pip install -r gateway/requirements-dev.txt
+# 仅用于本地/CI 复现安装 ruff 与 mypy；gateway 运行时仍为零第三方依赖（见 requirements.txt）。
+ruff==0.17.8
+mypy==1.19.1

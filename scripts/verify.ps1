@@ -61,6 +61,35 @@ try {
     else {
       Write-Host '==> python:gateway:unittest（跳过：gateway/tests 不存在）'
     }
+
+    # 可选静态检查：本机按 gateway/requirements-dev.txt 安装 ruff/mypy 后执行并阻断；
+    # 未安装只打 WARN（不阻断），保持网关零必需第三方依赖。
+    Push-Location (Join-Path $root 'gateway')
+    try {
+      $pyTools = @(
+        @{ name = 'ruff'; args = @('check', '.') },
+        @{ name = 'mypy'; args = @('.') }
+      )
+      foreach ($tool in $pyTools) {
+        # 用 importlib/shutil 探测，避免未安装时把 stderr 噪声打进验收日志。
+        $probeCode = "import importlib.util, shutil, sys; name = '$($tool.name)'; sys.exit(0 if shutil.which(name) or importlib.util.find_spec(name) else 1)"
+        & python -c $probeCode
+        if ($LASTEXITCODE -ne 0) {
+          Write-Host "WARN at python:gateway:$($tool.name)（未安装，跳过；启用请装 gateway/requirements-dev.txt，非阻断）"
+          continue
+        }
+        Write-Host "==> python:gateway:$($tool.name)"
+        $toolArgs = $tool.args
+        & python -m $tool.name @toolArgs
+        if ($LASTEXITCODE -ne 0) {
+          [Console]::Error.WriteLine("FAILED at python:gateway:$($tool.name)（exit $LASTEXITCODE）")
+          exit $LASTEXITCODE
+        }
+      }
+    }
+    finally {
+      Pop-Location
+    }
   }
   else {
     Write-Host '==> python:gateway（跳过：gateway/ 不存在）'
