@@ -19,7 +19,7 @@
       <h1>OpenPrism 启动失败</h1>
       <p id="message">本地服务未能启动。</p>
       <p>详细日志位于应用数据目录下的 <code>desktop-server.log</code>。</p>
-      <button onclick="location.reload()">重试</button>
+      <button id="retry" onclick="retry()">重试</button>
     </main>
     <script>
       const reasons = {
@@ -36,6 +36,24 @@
       };
       const reason = new URLSearchParams(location.search).get('reason') || '';
       document.getElementById('message').textContent = reasons[reason] || '本地服务未能启动，原因代码：' + reason;
+      if (reason === 'bad-remote-url') {
+        document.getElementById('retry').style.display = 'none';
+      }
+
+      async function retry() {
+        const button = document.getElementById('retry');
+        const message = document.getElementById('message');
+        button.disabled = true;
+        button.textContent = '重试中…';
+        try {
+          const url = await window.__TAURI_INTERNALS__.invoke('retry_startup');
+          window.location.replace(url);
+        } catch (code) {
+          message.textContent = reasons[code] || '重试后仍未启动，原因代码：' + code;
+          button.disabled = false;
+          button.textContent = '重试';
+        }
+      }
     </script>
   </body>
 </html>
