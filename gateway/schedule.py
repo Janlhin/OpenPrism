@@ -14,7 +14,7 @@
 from __future__ import annotations
 
 import math
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
 TZ_MIN = -720
@@ -127,19 +127,21 @@ def parse_cron(expr: str) -> dict[str, frozenset[int]]:
     return {"minute": minute, "hour": hour, "dom": dom, "month": month, "dow": dow}
 
 
-def _cron_matches(fields: dict[str, frozenset[int]], local: datetime) -> bool:
-    month_ok = local.month in fields["month"]
-    dom_ok = local.day in fields["dom"]
-    # Python weekday(): 周一=0..周日=6 → 归一到 1..7（周日=7），与解析侧一致
-    iso_dow = local.isoweekday()
-    dow_ok = iso_dow in fields["dow"]
+def _cron_day_ok(fields: dict[str, frozenset[int]], day: date) -> bool:
+    """判断某个本地日期是否满足 cron 月/日/周字段（标准 cron：日与周都受限时取或）。"""
+    if day.month not in fields["month"]:
+        return False
     dom_restricted = fields["dom"] != frozenset(range(1, 32))
     dow_restricted = fields["dow"] != frozenset(range(1, 8))
+    dom_ok = day.day in fields["dom"]
+    dow_ok = day.isoweekday() in fields["dow"]
     if dom_restricted and dow_restricted:
-        day_ok = dom_ok or dow_ok  # 标准 cron：两者都受限时取或
-    else:
-        day_ok = dom_ok and dow_ok
-    return month_ok and day_ok and local.minute in fields["minute"] and local.hour in fields["hour"]
+        return dom_ok or dow_ok
+    return dom_ok and dow_ok
+
+
+def _cron_matches(fields: dict[str, frozenset[int]], local: datetime) -> bool:
+    return _cron_day_ok(fields, local.date()) and local.minute in fields["minute"] and local.hour in fields["hour"]
 
 
 # ── 触发器校验（#136：非法输入绝不进入调度器） ─────────────────
@@ -209,7 +211,15 @@ def validate_trigger(trigger: Any) -> dict[str, Any]:
         if not isinstance(expr, str):
             raise TriggerError("cron.expr 需为字符串")
         out["expr"] = expr
-        parse_cron(expr)  # 只为校验；解析结果在使用时重算
+        fields = parse_cron(expr)
+        # #330：创建时拒绝不可满足表达式（如 2 月 31 日），覆盖 4 年含闰年
+        probe = date(2024, 1, 1)
+        for _ in range(1461):
+            if _cron_day_ok(fields, probe):
+                break
+            probe += timedelta(days=1)
+        else:
+            raise TriggerError("cron 表达式无可行触发日期")
     return out
 
 
@@ -229,11 +239,20 @@ def next_due(trigger: dict[str, Any], from_ts: int, tz_minutes: int, *, now: int
         # #131：游标取整到分钟再 +60s，保证候选严格晚于 fromTs
         cursor = (int(from_ts) // 60_000) * 60_000 + 60_000
         limit = cursor + 366 * 24 * 60 * 60_000
-        while cursor <= limit:
-            local = _local(cursor, tz_minutes)
-            if _cron_matches(fields, local):
-                return cursor
-            cursor += 60_000
+        # #330：按可行日期与合法时/分集合直接组合，不再逐分钟扫 366 天
+        tz = timezone(timedelta(minutes=tz_minutes))
+        day = _local(cursor, tz_minutes).date()
+        end_day = _local(limit, tz_minutes).date()
+        hours = sorted(fields["hour"])
+        minutes = sorted(fields["minute"])
+        while day <= end_day:
+            if _cron_day_ok(fields, day):
+                for hour in hours:
+                    for minute in minutes:
+                        cand = _ts(datetime(day.year, day.month, day.day, hour, minute, tzinfo=tz))
+                        if cursor <= cand <= limit:
+                            return cand
+            day += timedelta(days=1)
         return None
 
     if kind in ("daily", "weekly", "monthly", "yearly"):
