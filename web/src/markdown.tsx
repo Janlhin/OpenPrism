@@ -2,6 +2,7 @@
 // 原始 HTML 不解析（未接 rehype-raw），链接协议由 react-markdown 默认白名单过滤。
 // 样式只用主题 token，浅色与深色两套变量下同时成立。
 
+import { memo } from "react";
 import type { Components } from "react-markdown";
 import ReactMarkdown from "react-markdown";
 import remarkBreaks from "remark-breaks";
@@ -80,13 +81,15 @@ const components: Components = {
   input: ({ node: _node, ...props }) => <input className="mr-1.5 accent-[var(--accent)]" {...props} />,
 };
 
-/** 把一段 markdown 正文渲染成结构化 HTML（标题/列表/加粗/代码/表格/引用） */
-export function Markdown({ text, className = "" }: { text: string; className?: string }) {
+const remarkPlugins = [remarkGfm, remarkBreaks];
+
+/** 把一段 markdown 正文渲染成结构化 HTML（标题/列表/加粗/代码/表格/引用）；text 不变时复用上次渲染结果 */
+export const Markdown = memo(function Markdown({ text, className = "" }: { text: string; className?: string }) {
   return (
     <div className={className}>
-      <ReactMarkdown remarkPlugins={[remarkGfm, remarkBreaks]} components={components}>
+      <ReactMarkdown remarkPlugins={remarkPlugins} components={components}>
         {text}
       </ReactMarkdown>
     </div>
   );
-}
+});
