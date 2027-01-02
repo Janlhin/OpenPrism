@@ -297,7 +297,7 @@ export function SyncPanel() {
   /** 单端推送结果落状态机：成功记本机收尾时间；失败带后端归类的 reason 与截断文案 */
   const applyPushResult = (id: string, res: { ok: boolean; error?: string; reason?: SyncPushReason }) => {
     if (res.ok) {
-      setPushStates((prev) => ({ ...prev, [id]: { state: "ok", ts: Date.now() } })); // eslint-disable-line no-restricted-syntax -- 非日期语义：本机推送完成时刻的状态戳
+      setPushStates((prev) => ({ ...prev, [id]: { state: "ok", ts: Date.now() } })); // oxlint-disable-line zero-clock/no-client-clock -- 非日期语义：本机推送完成时刻的状态戳
     } else {
       setPushStates((prev) => ({
         ...prev,

@@ -331,7 +331,7 @@ export function Chat({
   /** 实际发送一条消息（2026-09-27 从 send 抽出，队列出队复用）：乐观插本地气泡；失败撤泡 + 提示，内容回退由调用方决定 */
   const deliver = async (text: string, outgoing: PendingAttachment[]): Promise<boolean> => {
     if (!activeConvId) return false;
-    const localKey = `local-${Date.now()}`; // eslint-disable-line no-restricted-syntax -- 非日期语义：乐观气泡的本地唯一 key
+    const localKey = `local-${Date.now()}`; // oxlint-disable-line zero-clock/no-client-clock -- 非日期语义：乐观气泡的本地唯一 key
     setItems((prev) => [
       ...prev,
       {
@@ -399,7 +399,7 @@ export function Chat({
     setAttachments([]);
     setComposerError(null);
     if (generating) {
-      queueRef.current = [...queueRef.current, { key: `q-${Date.now()}`, text, attachments }]; // eslint-disable-line no-restricted-syntax -- 非日期语义：队列项唯一 key
+      queueRef.current = [...queueRef.current, { key: `q-${Date.now()}`, text, attachments }]; // oxlint-disable-line zero-clock/no-client-clock -- 非日期语义：队列项唯一 key
       setQueue(queueRef.current);
       return;
     }
