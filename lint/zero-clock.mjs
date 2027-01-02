@@ -1,7 +1,7 @@
 // 客户端零时钟插件（RTC#184 / 本仓 #250）：today 与日差只来自服务端（缝 A /api/today 的 date），
 // 前端禁止用本地时钟做日期/时区计算。确需保留的非日期用途（节流/请求 key/时长窗口/上报时区）
 // 必须行内 oxlint-disable + 注释说明，且只允许走 days.ts 的单一出口（browserTzOffsetMinutes/formatTs）。
-// Oxlint 无原生 no-restricted-syntax，本插件以 ESLint 兼容 JS 插件 API 等价承载旧规则的四条 selector。
+// Oxlint 无原生 no-restricted-syntax，本插件以 Oxlint JS 插件 API 等价承载旧规则的四条 selector。
 const messages = {
   noNewDate: "客户端零换算：禁止无参 new Date()（本地时钟）；today/日差一律用服务端日期字段（缝 A /api/today 的 date）",
   noDateNow:

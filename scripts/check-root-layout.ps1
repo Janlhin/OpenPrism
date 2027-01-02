@@ -22,7 +22,7 @@ $approved = @(
   'prototype', 'scripts', 'src', 'src-tauri', 'test', 'tools', 'web',
   # 文件
   '.editorconfig', '.gitattributes', '.gitignore', '.nvmrc', '.npmrc',
-  '.prettierignore', '.prettierrc.json', 'AGENTS.md', 'CHANGELOG.md',
+  '.oxfmtrc.json', 'AGENTS.md', 'CHANGELOG.md',
   'CLAUDE.md', 'CONTEXT.md', 'DECISIONS.md', 'LICENSE', 'MANIFEST.md',
   'README.md', 'TASKS.md', 'commitlint.config.js', 'oxlint.config.ts',
   'package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml',
