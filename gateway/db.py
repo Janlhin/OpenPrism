@@ -271,6 +271,31 @@ class GatewayDB:
             conn.execute("UPDATE ledger SET voided = 1 WHERE seq = ?", (target_seq,))
             return True
 
+    def rewrite_event_category(self, uid: str, source: str, target: str) -> int:
+        """单事务批量作废旧分类事件并追加改类新行，不截断历史（#334）。"""
+        with self.write_transaction() as conn:
+            rows = conn.execute(
+                "SELECT seq, ts, payload_json FROM ledger WHERE uid = ? AND kind = 'event' AND voided = 0 "
+                "AND json_extract(payload_json, '$.category') = ? ORDER BY seq",
+                (uid, source),
+            ).fetchall()
+            if not rows:
+                return 0
+            conn.executemany(
+                "UPDATE ledger SET voided = 1 WHERE seq = ? AND uid = ?",
+                [(r["seq"], uid) for r in rows],
+            )
+            rewritten: list[tuple[str, str, str, int, str]] = []
+            for r in rows:
+                payload = json.loads(r["payload_json"])
+                payload["category"] = target
+                rewritten.append((uid, "event", "ui", r["ts"], json.dumps(payload, ensure_ascii=False)))
+            conn.executemany(
+                "INSERT INTO ledger (uid, kind, source, ts, payload_json) VALUES (?, ?, ?, ?, ?)",
+                rewritten,
+            )
+            return len(rows)
+
     @staticmethod
     def _ledger_row(r: sqlite3.Row) -> dict[str, Any]:
         return {
