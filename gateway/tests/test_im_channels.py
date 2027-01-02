@@ -349,6 +349,33 @@ class ImChannelTest(unittest.TestCase):
         self.assertEqual(msg.uid, "u-victim")
         self.assertEqual(reg.status("telegram", "u-victim")["bindKey"], "999")
 
+    def test_bind_rate_limiter_caps_entries_and_sweeps_expired(self) -> None:
+        # #345：容量上限淘汰最旧条目；全量过期清扫不依赖 key 再次被访问
+        limiter = BindRateLimiter(
+            max_failures=2, window_seconds=100.0, lock_seconds=200.0, max_keys=3, clock=lambda: self.clock
+        )
+        for i, key in enumerate(("k-0", "k-1", "k-2")):
+            limiter.record_failure(key, now=1000.0 + i)
+        limiter.record_failure("k-3", now=1003.0)
+        self.assertEqual(len(limiter._failures), 3)
+        self.assertNotIn("k-0", limiter._failures)
+        limiter.record_failure("k-0", now=1004.0)
+        limiter.check("k-0", now=1004.0)
+        limiter.record_failure("k-1", now=1005.0)
+        limiter.record_failure("k-1", now=1006.0)
+        with self.assertRaises(ImAdapterError) as ctx:
+            limiter.record_failure("k-1", now=1007.0)
+        self.assertEqual(ctx.exception.code, "BIND_RATE_LIMITED")
+        self.assertIn("k-1", limiter._locked_until)
+        limiter.check("k-2", now=1208.0)
+        self.assertEqual((len(limiter._failures), len(limiter._locked_until)), (0, 0))
+
+    def test_bind_rate_limiter_default_cap_bounds_memory(self) -> None:
+        limiter = BindRateLimiter(clock=lambda: 0.0)
+        for i in range(12_000):
+            limiter.record_failure(f"k-{i}", now=0.0)
+        self.assertLessEqual(len(limiter._failures) + len(limiter._locked_until), 10_000)
+
     def test_arbitrary_digits_never_hijack_bind_code(self) -> None:
         reg = self._fresh_registry()
         adapter = reg.register_default("qq", signature_secret="qq-secret", urlopen=self.http)

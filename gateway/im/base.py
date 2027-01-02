@@ -17,7 +17,7 @@ import time
 import urllib.error
 import urllib.request
 from abc import ABC, abstractmethod
-from collections import deque
+from collections import OrderedDict, deque
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Callable, Mapping
@@ -237,17 +237,21 @@ class BindRateLimiter:
         max_failures: int = 5,
         window_seconds: float = 300.0,
         lock_seconds: float = 600.0,
+        max_keys: int = 10_000,
         clock: Callable[[], float] | None = None,
     ) -> None:
         self.max_failures = max_failures
         self.window_seconds = window_seconds
         self.lock_seconds = lock_seconds
+        self.max_keys = max_keys
         self.clock = clock or time.time
-        self._failures: dict[str, list[float]] = {}
-        self._locked_until: dict[str, float] = {}
+        # OrderedDict 按最近活动排序，供全局过期清扫与容量淘汰从最旧条目开始（#345）
+        self._failures: OrderedDict[str, list[float]] = OrderedDict()
+        self._locked_until: OrderedDict[str, float] = OrderedDict()
 
     def check(self, key: str, *, now: float | None = None) -> None:
         ts = self.clock() if now is None else now
+        self._sweep(ts)
         locked = self._locked_until.get(key, 0.0)
         if locked > ts:
             raise ImAdapterError("BIND_RATE_LIMITED", "binding attempts locked", retryable=False)
@@ -257,13 +261,17 @@ class BindRateLimiter:
         recent = self._prune(key, ts)
         if len(recent) >= self.max_failures:
             self._locked_until[key] = ts + self.lock_seconds
+            self._locked_until.move_to_end(key)
             self._failures.pop(key, None)
+            self._enforce_capacity()
             raise ImAdapterError("BIND_RATE_LIMITED", "too many binding failures", retryable=False)
 
     def record_failure(self, key: str, *, now: float | None = None) -> None:
         ts = self.clock() if now is None else now
         self.check(key, now=ts)
         self._failures.setdefault(key, []).append(ts)
+        self._failures.move_to_end(key)
+        self._enforce_capacity()
 
     def reset(self, key: str) -> None:
         self._failures.pop(key, None)
@@ -277,6 +285,33 @@ class BindRateLimiter:
         else:
             self._failures.pop(key, None)
         return recent
+
+    def _sweep(self, ts: float) -> None:
+        """回收所有已过期条目，不只清理本次访问的 key。"""
+        cutoff = ts - self.window_seconds
+        while self._failures:
+            recent = next(iter(self._failures.values()))
+            if recent[-1] >= cutoff:
+                break
+            self._failures.popitem(last=False)
+        while self._locked_until:
+            until = next(iter(self._locked_until.values()))
+            if until > ts:
+                break
+            self._locked_until.popitem(last=False)
+
+    def _enforce_capacity(self) -> None:
+        while len(self._failures) + len(self._locked_until) > self.max_keys:
+            failure_key = next(iter(self._failures), None)
+            locked_key = next(iter(self._locked_until), None)
+            if failure_key is None:
+                self._locked_until.popitem(last=False)
+            elif locked_key is None:
+                self._failures.popitem(last=False)
+            elif self._failures[failure_key][-1] <= self._locked_until[locked_key] - self.lock_seconds:
+                self._failures.popitem(last=False)
+            else:
+                self._locked_until.popitem(last=False)
 
 
 @dataclass(frozen=True)
