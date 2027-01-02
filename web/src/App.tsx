@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, api2, api3, type ConversationEntry, type MeLoose } from "./api";
+import { filterConversations, SIDEBAR_CONVERSATION_LIMIT } from "./conversation-list";
 import { browserTzOffsetMinutes, formatTs } from "./days";
 import { Profile } from "./pages/Profile";
 import { FaceAvatar } from "./components/FaceEditor";
@@ -151,11 +152,6 @@ interface SidebarProps {
   conversations: ConversationEntry[];
   activeConvId: string | null;
   unread: number;
-  convQuery: string;
-  setConvQuery: (query: string) => void;
-  /** 场景过滤（2026-10-12 工作台化一期）："all" | "untagged" | 场景名 */
-  sceneFilter: string;
-  setSceneFilter: (scene: string) => void;
   onGo: (view: View) => void;
   onOpenConversation: (id: string) => void;
   onNewConversation: () => void;
@@ -238,6 +234,199 @@ const CONV_ACTION =
   "shrink-0 rounded p-0.5 text-ink3 transition md:sr-only md:group-hover:not-sr-only md:group-hover:p-0.5 md:focus-visible:not-sr-only md:focus-visible:p-0.5";
 
 /**
+ * 侧栏会话目录（#371）：搜索与场景过滤状态下沉到此 memo 组件，逐字输入只重渲染侧栏，
+ * 不触发 Shell 与当前页面重渲染；过滤与渲染行数均设上限。
+ */
+const SidebarConversations = memo(function SidebarConversations({
+  conversations,
+  activeConvId,
+  view,
+  onOpenConversation,
+  onNewConversation,
+  onRemoveConversation,
+  onSetScene,
+}: {
+  conversations: ConversationEntry[];
+  activeConvId: string | null;
+  view: View;
+  onOpenConversation: (id: string) => void;
+  onNewConversation: () => void;
+  onRemoveConversation: (id: string) => void;
+  onSetScene: (id: string, scene: string | null) => Promise<void>;
+}) {
+  const { t } = useI18n();
+  const [convQuery, setConvQuery] = useState("");
+  const [sceneFilter, setSceneFilter] = useState("all");
+  const [tagEditingId, setTagEditingId] = useState<string | null>(null);
+
+  // 场景目录（零预设）：从已打标会话动态长出，最近打过的排前（列表本身置顶/时间倒序，这里保序去重）
+  const scenes = useMemo(
+    () => [...new Set(conversations.map((c) => c.scene).filter((s): s is string => typeof s === "string" && s !== ""))],
+    [conversations],
+  );
+  const filtered = useMemo(
+    () => filterConversations(conversations, sceneFilter, convQuery),
+    [conversations, sceneFilter, convQuery],
+  );
+  const visible = filtered.slice(0, SIDEBAR_CONVERSATION_LIMIT);
+
+  // 场景过滤兜底（2026-10-12）：过滤中的场景被清到最后一个会话后目录自然消失——过滤名失效时回落"全部"，
+  // 否则侧栏卡在"没有匹配的对话"且 chip 行已隐藏、无可见出口（评审 P1）
+  useEffect(() => {
+    if (sceneFilter === "all" || sceneFilter === "untagged") return;
+    if (!conversations.some((c) => c.scene === sceneFilter)) setSceneFilter("all");
+  }, [conversations, sceneFilter]);
+
+  return (
+    <>
+      <div className="mx-3 my-2 border-t border-line" />
+      <div className="flex min-h-0 flex-1 flex-col px-3">
+        <div className="flex items-center justify-between px-2 pb-1">
+          <span className="text-[10px] uppercase tracking-wide text-ink3">{t("sidebar.recent")}</span>
+          <button
+            onClick={onNewConversation}
+            className="flex items-center gap-1 text-xs text-accent transition hover:text-accent2"
+          >
+            <svg
+              className="h-3.5 w-3.5"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.5"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
+              <path d="M5 12h14m-7-7v14" />
+            </svg>
+            {t("sidebar.newChat")}
+          </button>
+        </div>
+        <input
+          value={convQuery}
+          onChange={(e) => setConvQuery(e.target.value)}
+          placeholder={t("sidebar.searchPlaceholder")}
+          className="mb-1.5 w-full rounded-lg border border-line bg-surface px-3 py-1.5 text-xs text-ink outline-none transition placeholder:text-ink3 focus:border-accent"
+        />
+        {/* 场景 chip 行（2026-10-12 工作台化一期）：全部/未打标/从会话动态长出的场景；横滑不换行（盘面同款） */}
+        {scenes.length > 0 && (
+          <div className="-mx-1 -mt-1 mb-1 flex gap-1 overflow-x-auto p-1">
+            {(["all", "untagged", ...scenes] as const).map((scene) => {
+              const active = sceneFilter === scene;
+              return (
+                <button
+                  key={scene}
+                  onClick={() => setSceneFilter(scene)}
+                  className={`shrink-0 rounded-full px-2.5 py-1 text-[11px] transition ${active ? "bg-accent text-white" : "bg-surface text-ink2 hover:bg-accent3 hover:text-accent"}`}
+                >
+                  {scene === "all" ? t("sidebar.all") : scene === "untagged" ? t("sidebar.untagged") : scene}
+                </button>
+              );
+            })}
+          </div>
+        )}
+        <div className="min-h-0 flex-1 space-y-0.5 overflow-y-auto pb-2">
+          {visible.map((conv) => {
+            const active = conv.id === activeConvId && view === "chat";
+            return (
+              <div
+                key={conv.id}
+                onClick={() => onOpenConversation(conv.id)}
+                className={`group relative w-full cursor-pointer rounded-lg px-3 py-2.5 text-left transition hover:bg-surface ${active ? "bg-accent3" : ""}`}
+              >
+                <div className="flex items-center gap-2">
+                  <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-accent3 text-[10px] font-semibold text-accent">
+                    {conv.title.slice(0, 1)}
+                  </span>
+                  {/* 标题是键盘入口：点击冒泡到整行打开会话 */}
+                  <button
+                    type="button"
+                    aria-current={active ? "true" : undefined}
+                    className={`min-w-0 flex-1 truncate text-left text-[14px] ${active ? "font-medium text-ink" : "text-ink"}`}
+                  >
+                    {conv.title}
+                  </button>
+                  {conv.pinned && (
+                    <span className="shrink-0 rounded bg-accent3 px-1 py-0.5 text-[10px] text-accent">
+                      {t("sidebar.pinned")}
+                    </span>
+                  )}
+                  {conv.scene && (
+                    <span className="shrink-0 rounded bg-surface2 px-1.5 py-0.5 text-[10px] text-ink2">
+                      {conv.scene}
+                    </span>
+                  )}
+                  <button
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setTagEditingId(tagEditingId === conv.id ? null : conv.id);
+                    }}
+                    title={t("sidebar.sceneTitle")}
+                    className={`${CONV_ACTION} hover:text-accent`}
+                  >
+                    <svg
+                      className="h-3.5 w-3.5"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="1.5"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    >
+                      <path d="M7 7h.01M7 3h5a1.99 1.99 0 0 1 1.41.59l7 7a2 2 0 0 1 0 2.82l-7 7a2 2 0 0 1-2.82 0l-7-7A1.99 1.99 0 0 1 3 12V7a4 4 0 0 1 4-4z" />
+                    </svg>
+                  </button>
+                  <button
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onRemoveConversation(conv.id);
+                    }}
+                    title={t("sidebar.deleteConvTitle")}
+                    className={`${CONV_ACTION} hover:text-warm`}
+                  >
+                    <svg
+                      className="h-3.5 w-3.5"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="1.5"
+                      strokeLinecap="round"
+                    >
+                      <path d="M6 6l12 12M18 6L6 18" />
+                    </svg>
+                  </button>
+                </div>
+                <p className="mt-0.5 truncate text-xs text-ink2">{formatTs(conv.createdTs)}</p>
+                {/* 打标编辑器（2026-10-12）：已有场景一键选 + 新场景输入 + 清除 */}
+                {tagEditingId === conv.id && (
+                  <SceneEditor
+                    conv={conv}
+                    scenes={scenes}
+                    onSet={async (scene) => {
+                      await onSetScene(conv.id, scene);
+                      setTagEditingId(null);
+                    }}
+                    onClose={() => setTagEditingId(null)}
+                  />
+                )}
+              </div>
+            );
+          })}
+          {conversations.length === 0 && <p className="px-2 py-1 text-xs text-ink3">{t("sidebar.empty")}</p>}
+          {conversations.length > 0 && filtered.length === 0 && (
+            <p className="px-2 py-1 text-xs text-ink3">{t("sidebar.noMatch")}</p>
+          )}
+          {filtered.length > visible.length && (
+            <p className="px-2 py-1 text-xs text-ink3">
+              {t("sidebar.moreCount", { n: filtered.length - visible.length })}
+            </p>
+          )}
+        </div>
+      </div>
+    </>
+  );
+});
+
+/**
  * 侧栏内容（2026-09-23 抽出成件）：桌面 = 固定左栏的内身，窄屏 = 抽屉内身，两处装同一份。
  * 头像下拉的开合状态自持——两处不会同时可见，各自持有互不串线。
  */
@@ -247,10 +436,6 @@ function SidebarContent({
   conversations,
   activeConvId,
   unread,
-  convQuery,
-  setConvQuery,
-  sceneFilter,
-  setSceneFilter,
   onGo,
   onOpenConversation,
   onNewConversation,
@@ -261,13 +446,7 @@ function SidebarContent({
   const username = me.username;
   const { t, locale, preference, toggleLocale } = useI18n();
   const [menuOpen, setMenuOpen] = useState(false);
-  const [tagEditingId, setTagEditingId] = useState<string | null>(null);
   const avatarRef = useRef<HTMLDivElement>(null);
-
-  // 场景目录（零预设）：从已打标会话动态长出，最近打过的排前（列表本身置顶/时间倒序，这里保序去重）
-  const scenes = [
-    ...new Set(conversations.map((c) => c.scene).filter((s): s is string => typeof s === "string" && s !== "")),
-  ];
 
   useEffect(() => {
     const onDoc = (event: MouseEvent) => {
@@ -330,154 +509,16 @@ function SidebarContent({
         {navItem("agents", t("nav.agents"), AgentsIcon)}
       </nav>
 
-      {/* 会话记录（置顶在前，其余按时间倒序；支持搜索与删除） */}
-      <div className="mx-3 my-2 border-t border-line" />
-      <div className="flex min-h-0 flex-1 flex-col px-3">
-        <div className="flex items-center justify-between px-2 pb-1">
-          <span className="text-[10px] uppercase tracking-wide text-ink3">{t("sidebar.recent")}</span>
-          <button
-            onClick={onNewConversation}
-            className="flex items-center gap-1 text-xs text-accent transition hover:text-accent2"
-          >
-            <svg
-              className="h-3.5 w-3.5"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.5"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            >
-              <path d="M5 12h14m-7-7v14" />
-            </svg>
-            {t("sidebar.newChat")}
-          </button>
-        </div>
-        <input
-          value={convQuery}
-          onChange={(e) => setConvQuery(e.target.value)}
-          placeholder={t("sidebar.searchPlaceholder")}
-          className="mb-1.5 w-full rounded-lg border border-line bg-surface px-3 py-1.5 text-xs text-ink outline-none transition placeholder:text-ink3 focus:border-accent"
-        />
-        {/* 场景 chip 行（2026-10-12 工作台化一期）：全部/未打标/从会话动态长出的场景；横滑不换行（盘面同款） */}
-        {scenes.length > 0 && (
-          <div className="-mx-1 -mt-1 mb-1 flex gap-1 overflow-x-auto p-1">
-            {(["all", "untagged", ...scenes] as const).map((scene) => {
-              const active = sceneFilter === scene;
-              return (
-                <button
-                  key={scene}
-                  onClick={() => setSceneFilter(scene)}
-                  className={`shrink-0 rounded-full px-2.5 py-1 text-[11px] transition ${active ? "bg-accent text-white" : "bg-surface text-ink2 hover:bg-accent3 hover:text-accent"}`}
-                >
-                  {scene === "all" ? t("sidebar.all") : scene === "untagged" ? t("sidebar.untagged") : scene}
-                </button>
-              );
-            })}
-          </div>
-        )}
-        <div className="min-h-0 flex-1 space-y-0.5 overflow-y-auto pb-2">
-          {conversations
-            .filter((conv) => {
-              const byScene =
-                sceneFilter === "all" ? true : sceneFilter === "untagged" ? !conv.scene : conv.scene === sceneFilter;
-              return byScene && conv.title.toLowerCase().includes(convQuery.trim().toLowerCase());
-            })
-            .map((conv) => {
-              const active = conv.id === activeConvId && view === "chat";
-              return (
-                <div
-                  key={conv.id}
-                  onClick={() => onOpenConversation(conv.id)}
-                  className={`group relative w-full cursor-pointer rounded-lg px-3 py-2.5 text-left transition hover:bg-surface ${active ? "bg-accent3" : ""}`}
-                >
-                  <div className="flex items-center gap-2">
-                    <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-accent3 text-[10px] font-semibold text-accent">
-                      {conv.title.slice(0, 1)}
-                    </span>
-                    {/* 标题是键盘入口：点击冒泡到整行打开会话 */}
-                    <button
-                      type="button"
-                      aria-current={active ? "true" : undefined}
-                      className={`min-w-0 flex-1 truncate text-left text-[14px] ${active ? "font-medium text-ink" : "text-ink"}`}
-                    >
-                      {conv.title}
-                    </button>
-                    {conv.pinned && (
-                      <span className="shrink-0 rounded bg-accent3 px-1 py-0.5 text-[10px] text-accent">
-                        {t("sidebar.pinned")}
-                      </span>
-                    )}
-                    {conv.scene && (
-                      <span className="shrink-0 rounded bg-surface2 px-1.5 py-0.5 text-[10px] text-ink2">
-                        {conv.scene}
-                      </span>
-                    )}
-                    <button
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setTagEditingId(tagEditingId === conv.id ? null : conv.id);
-                      }}
-                      title={t("sidebar.sceneTitle")}
-                      className={`${CONV_ACTION} hover:text-accent`}
-                    >
-                      <svg
-                        className="h-3.5 w-3.5"
-                        viewBox="0 0 24 24"
-                        fill="none"
-                        stroke="currentColor"
-                        strokeWidth="1.5"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                      >
-                        <path d="M7 7h.01M7 3h5a1.99 1.99 0 0 1 1.41.59l7 7a2 2 0 0 1 0 2.82l-7 7a2 2 0 0 1-2.82 0l-7-7A1.99 1.99 0 0 1 3 12V7a4 4 0 0 1 4-4z" />
-                      </svg>
-                    </button>
-                    <button
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onRemoveConversation(conv.id);
-                      }}
-                      title={t("sidebar.deleteConvTitle")}
-                      className={`${CONV_ACTION} hover:text-warm`}
-                    >
-                      <svg
-                        className="h-3.5 w-3.5"
-                        viewBox="0 0 24 24"
-                        fill="none"
-                        stroke="currentColor"
-                        strokeWidth="1.5"
-                        strokeLinecap="round"
-                      >
-                        <path d="M6 6l12 12M18 6L6 18" />
-                      </svg>
-                    </button>
-                  </div>
-                  <p className="mt-0.5 truncate text-xs text-ink2">{formatTs(conv.createdTs)}</p>
-                  {/* 打标编辑器（2026-10-12）：已有场景一键选 + 新场景输入 + 清除 */}
-                  {tagEditingId === conv.id && (
-                    <SceneEditor
-                      conv={conv}
-                      scenes={scenes}
-                      onSet={async (scene) => {
-                        await onSetScene(conv.id, scene);
-                        setTagEditingId(null);
-                      }}
-                      onClose={() => setTagEditingId(null)}
-                    />
-                  )}
-                </div>
-              );
-            })}
-          {conversations.length === 0 && <p className="px-2 py-1 text-xs text-ink3">{t("sidebar.empty")}</p>}
-          {conversations.length > 0 &&
-            conversations.every((conv) => {
-              const byScene =
-                sceneFilter === "all" ? true : sceneFilter === "untagged" ? !conv.scene : conv.scene === sceneFilter;
-              return !byScene || !conv.title.toLowerCase().includes(convQuery.trim().toLowerCase());
-            }) && <p className="px-2 py-1 text-xs text-ink3">{t("sidebar.noMatch")}</p>}
-        </div>
-      </div>
+      {/* 会话记录（置顶在前，其余按时间倒序；搜索与场景过滤自持，不重渲染页面） */}
+      <SidebarConversations
+        conversations={conversations}
+        activeConvId={activeConvId}
+        view={view}
+        onOpenConversation={onOpenConversation}
+        onNewConversation={onNewConversation}
+        onRemoveConversation={onRemoveConversation}
+        onSetScene={onSetScene}
+      />
 
       {/* 左下角：GitHub 开源入口 + 个人头像下拉 */}
       <RepoLinkBar />
@@ -584,8 +625,6 @@ function Shell({
   const [activeConvId, setActiveConvId] = useState<string | null>(null);
   const [editingAgentId, setEditingAgentId] = useState<string | null>(null);
   const [unread, setUnread] = useState(0);
-  const [convQuery, setConvQuery] = useState("");
-  const [sceneFilter, setSceneFilter] = useState("all");
   const [drawerOpen, setDrawerOpen] = useState(false);
 
   const reloadConversations = useCallback(async () => {
@@ -626,14 +665,6 @@ function Shell({
     return () => clearInterval(timer);
   }, []);
 
-  // 场景过滤兜底（2026-10-12）：过滤中的场景被清到最后一个会话后目录自然消失——过滤名失效时回落"全部"，
-  // 否则侧栏卡在"没有匹配的对话"且 chip 行已隐藏、无可见出口（评审 P1）
-  useEffect(() => {
-    if (sceneFilter === "all" || sceneFilter === "untagged") return;
-    const live = conversations.some((c) => c.scene === sceneFilter);
-    if (!live) setSceneFilter("all");
-  }, [conversations, sceneFilter]);
-
   // 窄屏抽屉的安卓返回键：打开时压一条历史，返回键只关抽屉，不退出页面
   useEffect(() => {
     if (!drawerOpen) return;
@@ -653,32 +684,43 @@ function Shell({
     setDrawerOpen(false);
   };
 
-  const openConversation = (id: string) => {
+  // 传给 memo 化侧栏的回调保持稳定引用，避免 Shell 因未读数轮询重渲染时击穿 memo
+  const openConversation = useCallback((id: string) => {
     setActiveConvId(id);
     setView("chat");
     setDrawerOpen(false);
-  };
+  }, []);
 
-  const newConversation = async () => {
-    const entry = await api.createConversation();
-    await reloadConversations();
-    setActiveConvId(entry.id);
-    setView("chat");
-    setDrawerOpen(false);
-  };
+  const newConversation = useCallback(() => {
+    void (async () => {
+      const entry = await api.createConversation();
+      await reloadConversations();
+      setActiveConvId(entry.id);
+      setView("chat");
+      setDrawerOpen(false);
+    })();
+  }, [reloadConversations]);
 
-  const removeConversation = async (id: string) => {
-    if (!window.confirm(t("confirm.deleteConversation"))) return;
-    await api.deleteConversation(id);
-    const list = await reloadConversations();
-    setActiveConvId((cur) => (cur === id ? (list[0]?.id ?? null) : cur));
-  };
+  const removeConversation = useCallback(
+    (id: string) => {
+      void (async () => {
+        if (!window.confirm(t("confirm.deleteConversation"))) return;
+        await api.deleteConversation(id);
+        const list = await reloadConversations();
+        setActiveConvId((cur) => (cur === id ? (list[0]?.id ?? null) : cur));
+      })();
+    },
+    [reloadConversations, t],
+  );
 
   // 场景打标（2026-10-12 工作台化一期）：落库后刷新列表；当前过滤场景被清空到无人使用时目录自然消失
-  const setConversationScene = async (id: string, scene: string | null) => {
-    await api2.setConversationScene(id, scene);
-    await reloadConversations();
-  };
+  const setConversationScene = useCallback(
+    async (id: string, scene: string | null) => {
+      await api2.setConversationScene(id, scene);
+      await reloadConversations();
+    },
+    [reloadConversations],
+  );
 
   const sidebarProps = {
     me,
@@ -686,14 +728,10 @@ function Shell({
     conversations,
     activeConvId,
     unread,
-    convQuery,
-    setConvQuery,
-    sceneFilter,
-    setSceneFilter,
     onGo: go,
     onOpenConversation: openConversation,
-    onNewConversation: () => void newConversation(),
-    onRemoveConversation: (id: string) => void removeConversation(id),
+    onNewConversation: newConversation,
+    onRemoveConversation: removeConversation,
     onSetScene: setConversationScene,
     onLogout,
   };
