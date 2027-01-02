@@ -730,15 +730,20 @@ def _ts_or_now(value: Any) -> int:
     return int(value)
 
 
-def _upsert_owned(conn: sqlite3.Connection, table: str, pk: str, values: dict[str, Any]) -> None:
-    """按全局主键 upsert，仅在已存在行归属当前 uid 时允许更新（双保险）。"""
-    cols = list(values)
+APPLY_OWNERSHIP_BATCH = 500
+
+
+def _upsert_owned_batch(conn: sqlite3.Connection, table: str, pk: str, values_list: list[dict[str, Any]]) -> None:
+    """按全局主键批量 upsert，仅在已存在行归属当前 uid 时允许更新（双保险）。"""
+    if not values_list:
+        return
+    cols = list(values_list[0])
     assignments = ", ".join(f"{c} = excluded.{c}" for c in cols if c not in (pk, "uid"))
     sql = (
         f"INSERT INTO {table} ({', '.join(cols)}) VALUES ({', '.join('?' for _ in cols)})"
         f" ON CONFLICT({pk}) DO UPDATE SET {assignments} WHERE {table}.uid = excluded.uid"
     )
-    conn.execute(sql, tuple(values[c] for c in cols))
+    conn.executemany(sql, [tuple(v[c] for c in cols) for v in values_list])
 
 
 def post_sync_apply(ctx: Context) -> tuple[int, dict[str, Any]]:
@@ -787,19 +792,24 @@ def post_sync_apply(ctx: Context) -> tuple[int, dict[str, Any]]:
     imported = {"conversations": 0, "tasks": 0, "taskRuns": 0, "memoryItems": 0, "topics": 0}
     try:
         with ctx.deps.db.transaction() as conn:  # 单事务：异常即 ROLLBACK（#40）
-            # 写前归属校验：全局主键若已属于他人，整单 403 拒绝，绝不删除/劫持其记录
+            # 写前归属校验：分批 IN 查询，全局主键若已属于他人，整单 403 拒绝（#335）
             for table, rows in parsed.items():
                 pk = APPLY_PRIMARY_KEYS.get(table, "id")
                 id_field = id_fields.get(table, "id")
-                for row in rows:
-                    existing = conn.execute(
-                        f"SELECT uid FROM {table} WHERE {pk} = ?", (row[id_field],)
-                    ).fetchone()
-                    if existing is not None and existing["uid"] != ctx.uid:
+                ids = [row[id_field] for row in rows]
+                for start in range(0, len(ids), APPLY_OWNERSHIP_BATCH):
+                    chunk = ids[start : start + APPLY_OWNERSHIP_BATCH]
+                    placeholders = ", ".join("?" for _ in chunk)
+                    owners = conn.execute(
+                        f"SELECT {pk}, uid FROM {table} WHERE {pk} IN ({placeholders})", chunk
+                    ).fetchall()
+                    if any(str(r["uid"]) != ctx.uid for r in owners):
                         raise RouteError(403, "回灌包含其他用户的数据记录，已拒绝", "SYNC_UID_CONFLICT")
+            pending: dict[str, list[dict[str, Any]]] = {}
             for table, rows in parsed.items():
                 pk = APPLY_PRIMARY_KEYS.get(table, "id")
                 id_field = id_fields.get(table, "id")
+                bucket = pending.setdefault(table, [])
                 for row in rows:
                     row_id = row[id_field]
                     if table == "plans":
@@ -862,7 +872,9 @@ def post_sync_apply(ctx: Context) -> tuple[int, dict[str, Any]]:
                             "created_ts": _ts_or_now(row.get("createdTs")),
                             "updated_ts": _ts_or_now(row.get("updatedTs")),
                         }
-                    _upsert_owned(conn, table, pk, values)
+                    bucket.append(values)
+            for table, values_list in pending.items():
+                _upsert_owned_batch(conn, table, APPLY_PRIMARY_KEYS.get(table, "id"), values_list)
             # 不可在此事务内再开 db.transaction()（SQLite 单写者会锁库）；last_sync_ts 在事务外落
     except RouteError:
         raise

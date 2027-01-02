@@ -864,6 +864,53 @@ class SyncApplyOwnershipTest(SyncRoutesBaseTest):
         status, body = self.call("POST", "/api/sync/apply")
         self.assertEqual((status, body.get("code")), (400, "ARCHIVE_TOO_LARGE"))
 
+    def test_apply_batches_ownership_and_upsert(self) -> None:
+        # #335：1100 行只调用 O(行数/500) 次 execute/executemany，不再逐行发 SQL
+        from unittest import mock
+
+        class CountingConn:
+            def __init__(self, conn: Any, sink: list[str]) -> None:
+                self._conn = conn
+                self._sink = sink
+
+            def execute(self, sql: str, parameters: Any = ()) -> Any:
+                self._sink.append(sql)
+                return self._conn.execute(sql, parameters)
+
+            def executemany(self, sql: str, seq: Any) -> Any:
+                self._sink.append(sql)
+                return self._conn.executemany(sql, seq)
+
+            def __enter__(self) -> "CountingConn":
+                return self
+
+            def __exit__(self, *args: Any) -> Any:
+                return self._conn.__exit__(*args)
+
+            def __getattr__(self, name: str) -> Any:
+                return getattr(self._conn, name)
+
+        repo = SYNC._allowed_repo_root(self.data, UID1) / "repo-batch"
+        repo.mkdir(parents=True, exist_ok=True)
+        self.call("PUT", "/api/sync/settings", {"repoDir": str(repo)})
+        rows = [{"id": f"c-{i}", "title": f"标题{i}"} for i in range(1100)]
+        (repo / "openprism-sync.json").write_text(
+            json.dumps({"uid": UID1, "data": {"conversations": rows}}), encoding="utf-8"
+        )
+        statements: list[str] = []
+        wired = self.db.connect
+
+        def traced() -> CountingConn:
+            return CountingConn(wired(), statements)
+
+        with mock.patch.object(self.db, "connect", traced):
+            status, body = self.call("POST", "/api/sync/apply")
+        self.assertEqual(status, 200)
+        self.assertEqual(body["imported"]["conversations"], 1100)
+        self.assertLessEqual(len(statements), 16, statements)
+        inserts = [s for s in statements if s.startswith("INSERT INTO conversations")]
+        self.assertEqual(len(inserts), 1)
+
     def test_integrity_error_converges_to_fixed_message_and_logs_original(self) -> None:
         repo = SYNC._allowed_repo_root(self.data, UID1) / "repo"
         repo.mkdir(parents=True, exist_ok=True)
@@ -875,7 +922,7 @@ class SyncApplyOwnershipTest(SyncRoutesBaseTest):
         raw = "UNIQUE constraint failed: conversations.id"
         stderr = io.StringIO()
         with mock.patch("sys.stderr", stderr), \
-                mock.patch.object(SYNC, "_upsert_owned", side_effect=sqlite3.IntegrityError(raw)):
+                mock.patch.object(SYNC, "_upsert_owned_batch", side_effect=sqlite3.IntegrityError(raw)):
             status, body = self.call("POST", "/api/sync/apply")
         self.assertEqual((status, body.get("code")), (400, "SYNC_APPLY_CONSTRAINT"))
         self.assertNotIn("UNIQUE", body["error"])
