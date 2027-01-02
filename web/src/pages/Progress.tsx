@@ -1,17 +1,37 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { api4, type ProgressLoose } from "../api";
 import { catColor } from "../catcolor";
 
 /** 成长页（B4 升级）：指标带基准 + 行为模式（目标进度区随目标层级 2026-09-30 下线移除） */
 export function Progress() {
   const [view, setView] = useState<ProgressLoose | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const reload = useCallback(async () => {
+    try {
+      setView(await api4.progress());
+      setError(null);
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  }, []);
 
   useEffect(() => {
-    void api4
-      .progress()
-      .then(setView)
-      .catch(() => undefined);
-  }, []);
+    void reload();
+  }, [reload]);
+
+  if (error !== null) {
+    return (
+      <div className="mx-auto max-w-2xl px-4 py-6">
+        <div className="rounded-lg border border-warm bg-surface px-3 py-2 text-sm text-warm">
+          加载失败：{error}{" "}
+          <button type="button" className="ml-1 font-medium underline" onClick={() => void reload()}>
+            重试
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   if (!view) {
     return (

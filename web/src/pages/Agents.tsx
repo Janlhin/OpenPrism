@@ -24,11 +24,19 @@ const BUILTIN_TOOLS: { name: string; label: string; hint?: string }[] = [
 /** 伙伴列表页：FaceAvatar 卡片 + 五步向导新建（身份→灵魂→心智→资料库→审阅） */
 export function Agents({ onEdit, onCreated }: { onEdit: (id: string) => void; onCreated: (id: string) => void }) {
   const [agents, setAgents] = useState<AgentLoose[]>([]);
+  const [error, setError] = useState<string | null>(null);
   const [wizard, setWizard] = useState(false);
 
-  const reload = useCallback(async () => setAgents(await api2.listAgents()), []);
+  const reload = useCallback(async () => {
+    try {
+      setAgents(await api2.listAgents());
+      setError(null);
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  }, []);
   useEffect(() => {
-    void reload().catch(() => undefined);
+    void reload();
   }, [reload]);
 
   if (wizard) {
@@ -58,37 +66,48 @@ export function Agents({ onEdit, onCreated }: { onEdit: (id: string) => void; on
         </button>
       </header>
 
-      {/* 伙伴卡片列表 */}
-      <div className="space-y-3">
-        {agents.length === 0 && (
-          <p className="text-sm text-ink3">还没有自定义伙伴——点右上「新建伙伴」，五步配出一个。</p>
-        )}
-        {agents.map((agent) => (
-          <button
-            key={agent.id}
-            className="w-full rounded-xl border border-line bg-surface p-4 text-left transition hover:border-accent3"
-            onClick={() => onEdit(agent.id)}
-          >
-            <div className="flex items-center gap-3">
-              <FaceAvatar name={agent.name} face={agent.identity} size={44} />
-              <div className="min-w-0 flex-1">
-                <div className="text-[15px] font-semibold text-ink">{agent.name}</div>
-                <div className="truncate text-xs text-ink3">
-                  {agent.identity.description || `创建于 ${formatTs(agent.createdTs)}`}
-                </div>
-              </div>
-              <span className="rounded-full bg-surface2 px-2.5 py-1 text-xs text-ink3">点击编辑</span>
-            </div>
-            <div className="mt-3 flex flex-wrap gap-2 text-xs text-ink3">
-              <span className="rounded-md bg-surface2 px-2 py-1">{agent.binding.tools?.length ?? 4} 个工具</span>
-              <span className="rounded-md bg-surface2 px-2 py-1">{agent.binding.skills.length} 个技能</span>
-              <span className="rounded-md bg-surface2 px-2 py-1">{agent.binding.mcps.length} 个 MCP</span>
-              {agent.identity.language === "zh" && <span className="rounded-md bg-surface2 px-2 py-1">中文</span>}
-              {agent.identity.language === "en" && <span className="rounded-md bg-surface2 px-2 py-1">English</span>}
-            </div>
+      {error !== null && (
+        <div className="mb-4 rounded-lg border border-warm bg-surface px-3 py-2 text-sm text-warm">
+          加载失败：{error}{" "}
+          <button type="button" className="ml-1 font-medium underline" onClick={() => void reload()}>
+            重试
           </button>
-        ))}
-      </div>
+        </div>
+      )}
+
+      {/* 伙伴卡片列表 */}
+      {error === null && (
+        <div className="space-y-3">
+          {agents.length === 0 && (
+            <p className="text-sm text-ink3">还没有自定义伙伴——点右上「新建伙伴」，五步配出一个。</p>
+          )}
+          {agents.map((agent) => (
+            <button
+              key={agent.id}
+              className="w-full rounded-xl border border-line bg-surface p-4 text-left transition hover:border-accent3"
+              onClick={() => onEdit(agent.id)}
+            >
+              <div className="flex items-center gap-3">
+                <FaceAvatar name={agent.name} face={agent.identity} size={44} />
+                <div className="min-w-0 flex-1">
+                  <div className="text-[15px] font-semibold text-ink">{agent.name}</div>
+                  <div className="truncate text-xs text-ink3">
+                    {agent.identity.description || `创建于 ${formatTs(agent.createdTs)}`}
+                  </div>
+                </div>
+                <span className="rounded-full bg-surface2 px-2.5 py-1 text-xs text-ink3">点击编辑</span>
+              </div>
+              <div className="mt-3 flex flex-wrap gap-2 text-xs text-ink3">
+                <span className="rounded-md bg-surface2 px-2 py-1">{agent.binding.tools?.length ?? 4} 个工具</span>
+                <span className="rounded-md bg-surface2 px-2 py-1">{agent.binding.skills.length} 个技能</span>
+                <span className="rounded-md bg-surface2 px-2 py-1">{agent.binding.mcps.length} 个 MCP</span>
+                {agent.identity.language === "zh" && <span className="rounded-md bg-surface2 px-2 py-1">中文</span>}
+                {agent.identity.language === "en" && <span className="rounded-md bg-surface2 px-2 py-1">English</span>}
+              </div>
+            </button>
+          ))}
+        </div>
+      )}
 
       <p className="mt-5 text-xs leading-relaxed text-ink3">
         会话里可随时切换伙伴（聊天页右上「切换伙伴」）；每条消息归属它当时的伙伴，历史不丢。记忆对所有伙伴共享。
@@ -113,30 +132,49 @@ export function AgentEdit({ agentId, onBack }: { agentId: string; onBack: () => 
   } | null>(null);
   const [face, setFace] = useState<{ emoji: string; color: string; avatar: string } | null>(null);
   const [message, setMessage] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
 
   const reload = useCallback(async () => {
-    const detail = await api2.getAgent(agentId);
-    setAgent(detail);
-    setPersona(detail.persona);
-    setBinding(detail.binding ?? { skills: [], mcps: [] });
-    setIdentityDraft({
-      name: detail.name,
-      description: detail.identity.description,
-      language: detail.identity.language,
-      modelProviderId: detail.identity.modelProviderId ?? "",
-    });
-    setFace({ emoji: detail.identity.emoji, color: detail.identity.color, avatar: detail.identity.avatar ?? "" });
-    setSkills(await api2.listSkills());
-    setMcps(await api2.listMcps());
-    void api
-      .getModels()
-      .then((r) => setProviders(r.providers))
-      .catch(() => undefined);
+    try {
+      const detail = await api2.getAgent(agentId);
+      setAgent(detail);
+      setPersona(detail.persona);
+      setBinding(detail.binding ?? { skills: [], mcps: [] });
+      setIdentityDraft({
+        name: detail.name,
+        description: detail.identity.description,
+        language: detail.identity.language,
+        modelProviderId: detail.identity.modelProviderId ?? "",
+      });
+      setFace({ emoji: detail.identity.emoji, color: detail.identity.color, avatar: detail.identity.avatar ?? "" });
+      setSkills(await api2.listSkills());
+      setMcps(await api2.listMcps());
+      setProviders((await api.getModels()).providers);
+      setError(null);
+    } catch (e) {
+      setError((e as Error).message);
+    }
   }, [agentId]);
 
   useEffect(() => {
-    void reload().catch(() => undefined);
+    void reload();
   }, [reload]);
+
+  if (error !== null) {
+    return (
+      <div className="mx-auto max-w-2xl px-4 py-6">
+        <div className="rounded-lg border border-warm bg-surface px-3 py-2 text-sm text-warm">
+          加载失败：{error}{" "}
+          <button type="button" className="ml-1 font-medium underline" onClick={() => void reload()}>
+            重试
+          </button>
+        </div>
+        <button type="button" className="mt-3 text-sm text-ink3 underline" onClick={onBack}>
+          返回
+        </button>
+      </div>
+    );
+  }
 
   if (!agent || !identityDraft || !face) {
     return (
