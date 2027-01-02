@@ -74,6 +74,7 @@ class RtcCommand:
     ACK = "ack"
     POSTPONE = "postpone"
     CANCEL = "cancel"
+    LIST = "list"
 
 
 def workspace_for_uid(uid: str, data_dir: Path | str) -> Path:
@@ -103,6 +104,7 @@ _RTC_ALLOWED: dict[str, frozenset[str]] = {
     "ack": frozenset({"window", "text", "date", "source", "event_id", "snooze", "windowId", "note"}),
     "postpone": frozenset({"window", "to", "days", "deadline", "windowId"}),
     "cancel": frozenset({"window", "uid", "alias", "date", "undo", "windowId", "taskId"}),
+    "list": frozenset({"date", "year", "from_date", "to_date", "q", "kind", "owner", "json"}),
     "simulate": frozenset({"date", "now"}),
     "now": frozenset({"json", "caller"}),
 }
