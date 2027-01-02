@@ -154,6 +154,7 @@ CREATE TABLE IF NOT EXISTS gw_job_runs (
     notes TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_gw_job_runs_uid ON gw_job_runs(uid, job_id, run_date);
+CREATE INDEX IF NOT EXISTS idx_gw_job_runs_uid_job_started ON gw_job_runs(uid, job_id, started_ts);
 -- PR #272 评审发现：同 (uid, job_id, run_date) 只允许一条 running 行，由唯一索引
 -- 兜底并发抢占，避免 DEFERRED 事务下 SELECT-then-INSERT 的 TOCTOU。
 CREATE UNIQUE INDEX IF NOT EXISTS uq_gw_job_runs_running
@@ -882,6 +883,20 @@ class RouteStore:
             ).fetchone()
         return {"ts": row["ts"], "status": row["status"], "detail": row["detail"]} if row else None
 
+    def last_task_runs(self, uid: str) -> dict[str, dict[str, Any]]:
+        """一次聚合取回全部任务最近一条运行记录（#332，避免列表页 N+1）。"""
+        with self.transaction() as conn:
+            rows = conn.execute(
+                "SELECT r.task_id, r.ts, r.status, r.detail FROM gw_task_runs r "
+                "JOIN (SELECT task_id, MAX(seq) AS max_seq FROM gw_task_runs WHERE uid = ? GROUP BY task_id) x "
+                "ON x.task_id = r.task_id AND x.max_seq = r.seq WHERE r.uid = ?",
+                (uid, uid),
+            ).fetchall()
+        return {
+            r["task_id"]: {"ts": r["ts"], "status": r["status"], "detail": r["detail"]}
+            for r in rows
+        }
+
     # ── 定时简报（jobs 自管域） ──────────────────────────────
     def insert_job(self, uid: str, job_id: str, record: dict[str, Any]) -> dict[str, Any]:
         if not _SAFE_JOB_ID.fullmatch(job_id):
@@ -1091,6 +1106,15 @@ class RouteStore:
                 "SELECT MAX(started_ts) AS ts FROM gw_job_runs WHERE uid = ? AND job_id = ?", (uid, job_id)
             ).fetchone()
         return row["ts"] if row is not None and row["ts"] is not None else None
+
+    def last_job_run_ts_map(self, uid: str) -> dict[str, int]:
+        """一次聚合取回全部 job 最近运行时间（#332，避免列表页 N+1）。"""
+        with self.transaction() as conn:
+            rows = conn.execute(
+                "SELECT job_id, MAX(started_ts) AS ts FROM gw_job_runs WHERE uid = ? GROUP BY job_id",
+                (uid,),
+            ).fetchall()
+        return {r["job_id"]: r["ts"] for r in rows if r["ts"] is not None}
 
     @staticmethod
     def _job_run_view(row: dict[str, Any]) -> dict[str, Any]:

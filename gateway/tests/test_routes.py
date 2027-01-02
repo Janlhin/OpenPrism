@@ -117,6 +117,51 @@ class RouteDispatchTest(RoutesBaseTest):
         status, _ = self.call("POST", "/api/panels/unarchive", {"name": "餐饮"})
         self.assertEqual(status, 200)
 
+    def test_task_and_job_lists_avoid_n_plus_one(self) -> None:
+        # #332：列表接口用聚合 map 取最近运行，SQL 条数不随任务/job 数量增长
+        from unittest import mock
+        from gateway.routes.store import RouteStore
+
+        store = RouteStore(self.db)
+        task_ids: list[str] = []
+        for i in range(100):
+            task = self.db.insert_task(UID1, f"任务{i}", "提醒", {"kind": "daily", "time": "09:00"})
+            task_ids.append(task["id"])
+        store.insert_task_run(UID1, task_ids[0], "ok", "one", ts=1000)
+        store.insert_task_run(UID1, task_ids[0], "failed", "two", ts=2000)
+        for i in range(50):
+            store.insert_job(
+                UID1, f"job-{i}",
+                {"title": f"简报{i}", "outputDir": str(self.data / "jobs"), "cron": "30 8 * * *"},
+            )
+        store.insert_skipped_job_run(UID1, "job-0", "2026-12-30", 5000, "skipped")
+        store.insert_skipped_job_run(UID1, "job-0", "2026-12-31", 9000, "skipped")
+        self.call("GET", "/api/tasks")  # 预热 ensure_schema，避免把首次建表 SQL 计入
+        self.call("GET", "/api/jobs")
+
+        wired = self.db.connect
+        statements: list[str] = []
+
+        def traced_connect() -> sqlite3.Connection:
+            conn = wired()
+            conn.set_trace_callback(statements.append)
+            return conn
+
+        with mock.patch.object(self.db, "connect", traced_connect):
+            status, tasks_body = self.call("GET", "/api/tasks")
+            task_sql = [s for s in statements if s.lstrip().upper().startswith("SELECT")]
+            statements.clear()
+            status_j, jobs_body = self.call("GET", "/api/jobs")
+            job_sql = [s for s in statements if s.lstrip().upper().startswith("SELECT")]
+        self.assertEqual((status, status_j), (200, 200))
+        self.assertEqual(len(tasks_body), 100)
+        self.assertEqual(len(jobs_body), 50)
+        first = next(t for t in tasks_body if t["id"] == task_ids[0])
+        self.assertEqual(first["lastRun"], {"ts": 2000, "status": "failed", "detail": "two"})
+        self.assertNotIn("lastRun", next(t for t in tasks_body if t["id"] == task_ids[1]))
+        self.assertEqual(len(task_sql), 2, task_sql)
+        self.assertEqual(len(job_sql), 3, job_sql)
+
     def test_notifications_ownership_and_read(self) -> None:
         from gateway.routes.store import RouteStore
         store = RouteStore(self.db)
