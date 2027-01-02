@@ -8,6 +8,8 @@
 from __future__ import annotations
 
 import re
+import threading
+from collections import OrderedDict
 from typing import Any
 
 from ..db import GatewayDB, now_ms
@@ -34,6 +36,28 @@ def keywords(text: str) -> frozenset[str]:
             for i in range(len(run) - 1):
                 out.add(run[i : i + 2])
     return frozenset(out)
+
+
+# #358：按 (id, updatedTs) 缓存条目分词，条目未变时重复轮次不重跑正则切词
+_KEYWORD_CACHE: OrderedDict[tuple[str, int], tuple[frozenset[str], frozenset[str]]] = OrderedDict()
+_KEYWORD_CACHE_LOCK = threading.Lock()
+_KEYWORD_CACHE_MAX = 1000
+
+
+def _item_keywords(item: dict[str, Any]) -> tuple[frozenset[str], frozenset[str]]:
+    key = (str(item.get("id") or ""), int(item.get("updatedTs") or 0))
+    with _KEYWORD_CACHE_LOCK:
+        cached = _KEYWORD_CACHE.get(key)
+        if cached is not None:
+            _KEYWORD_CACHE.move_to_end(key)
+            return cached
+    pair = (keywords(item.get("topic")), keywords(item.get("content")))
+    with _KEYWORD_CACHE_LOCK:
+        _KEYWORD_CACHE[key] = pair
+        _KEYWORD_CACHE.move_to_end(key)
+        while len(_KEYWORD_CACHE) > _KEYWORD_CACHE_MAX:
+            _KEYWORD_CACHE.popitem(last=False)
+    return pair
 
 
 class MemoryStore:
@@ -81,24 +105,22 @@ class MemoryStore:
             )
             return cur.rowcount > 0
 
-    def resident(self, uid: str) -> list[dict[str, Any]]:
-        items = [
-            item for item in self.active_items(uid)
-            if str(item.get("kind")) == RESIDENT_KIND
-        ]
-        return sorted(items, key=lambda i: (-int(i.get("importance") or 0), int(i.get("createdTs") or 0), str(i.get("id"))))
+    @staticmethod
+    def _resident_from_items(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        resident = [item for item in items if str(item.get("kind")) == RESIDENT_KIND]
+        return sorted(resident, key=lambda i: (-int(i.get("importance") or 0), int(i.get("createdTs") or 0), str(i.get("id"))))
 
-    def recall(self, uid: str, query: str, *, limit: int = 5) -> list[dict[str, Any]]:
+    @staticmethod
+    def _recall_from_items(items: list[dict[str, Any]], query: str, *, limit: int = 5) -> list[dict[str, Any]]:
         """按话题关键词情境召回 active 的非 resident 条目。"""
         words = keywords(query)
         if not words or limit <= 0:
             return []
         scored: list[tuple[int, int, int, str, dict[str, Any]]] = []
-        for item in self.active_items(uid):
+        for item in items:
             if str(item.get("kind")) == RESIDENT_KIND:
                 continue
-            topic = keywords(item.get("topic"))
-            content = keywords(item.get("content"))
+            topic, content = _item_keywords(item)
             score = 3 * len(words & topic) + len(words & content)
             if score <= 0:
                 continue
@@ -114,6 +136,12 @@ class MemoryStore:
         scored.sort(key=lambda row: row[:4])
         return [row[4] for row in scored[:limit]]
 
+    def resident(self, uid: str) -> list[dict[str, Any]]:
+        return self._resident_from_items(self.active_items(uid))
+
+    def recall(self, uid: str, query: str, *, limit: int = 5) -> list[dict[str, Any]]:
+        return self._recall_from_items(self.active_items(uid), query, limit=limit)
+
     def build_context(
         self,
         uid: str,
@@ -123,8 +151,10 @@ class MemoryStore:
         max_chars: int = 2000,
     ) -> dict[str, Any]:
         """构造注入用上下文；content 逐字引用，不推断、不补写。"""
-        resident = self.resident(uid)
-        recalled = self.recall(uid, query, limit=max_recall)
+        # #358：一次查询 active 条目，常驻与召回共用；长度累计用单一变量
+        active = [item for item in self.list_items(uid) if item.get("status") == _ACTIVE]
+        resident = self._resident_from_items(active)
+        recalled = self._recall_from_items(active, query, limit=max_recall)
         lines: list[str] = []
         used = 0
         chosen_resident: list[dict[str, Any]] = []
@@ -136,15 +166,17 @@ class MemoryStore:
             if used + len(header) > max_chars:
                 return
             section_lines = [header]
+            section_used = len(header) + 1
             for item in items:
                 line = f"- id={item.get('id')} {item.get('content')}"
-                if used + sum(len(x) + 1 for x in section_lines) + len(line) > max_chars:
+                if used + section_used + len(line) > max_chars:
                     break
                 section_lines.append(line)
+                section_used += len(line) + 1
                 chosen.append(item)
             if len(section_lines) > 1:
                 lines.extend(section_lines)
-                used += sum(len(x) + 1 for x in section_lines)
+                used += section_used
 
         section("常驻记忆", resident, chosen_resident)
         section("情境记忆", recalled, chosen_recalled)
