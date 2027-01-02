@@ -1,33 +1,37 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { api, api2, api3, type ConversationEntry, type MeLoose } from "./api";
 import { browserTzOffsetMinutes, formatTs } from "./days";
-import { Profile } from "./pages/Profile";
 import { FaceAvatar } from "./components/FaceEditor";
 import { LightboxHost } from "./lightbox";
 import { VersionWatch } from "./version-watch";
 import { Login } from "./pages/Login";
 import { Chat } from "./pages/Chat";
-import { Today } from "./pages/Today";
-import { Widgets } from "./pages/Widgets";
 
-import { Calendar } from "./pages/Calendar";
-import { Gantt } from "./pages/Gantt";
-import { Settings } from "./pages/Settings";
-import { Agents, AgentEdit } from "./pages/Agents";
-import { Skills } from "./pages/Skills";
-import { Memory } from "./pages/Memory";
-import { Tasks } from "./pages/Tasks";
-import { Jobs } from "./pages/Jobs";
-import { Panels } from "./pages/Panels";
-import { Progress } from "./pages/Progress";
-import { Projects } from "./pages/Projects";
-import { IM } from "./pages/IM";
+// #327：首屏仅加载 Chat，其余页面按视图懒加载，Markdown 解析栈随之拆包
+const Profile = lazy(() => import("./pages/Profile").then((m) => ({ default: m.Profile })));
+const Today = lazy(() => import("./pages/Today").then((m) => ({ default: m.Today })));
+const Widgets = lazy(() => import("./pages/Widgets").then((m) => ({ default: m.Widgets })));
+const Calendar = lazy(() => import("./pages/Calendar").then((m) => ({ default: m.Calendar })));
+const Gantt = lazy(() => import("./pages/Gantt").then((m) => ({ default: m.Gantt })));
+const Settings = lazy(() => import("./pages/Settings").then((m) => ({ default: m.Settings })));
+const Agents = lazy(() => import("./pages/Agents").then((m) => ({ default: m.Agents })));
+const AgentEdit = lazy(() => import("./pages/Agents").then((m) => ({ default: m.AgentEdit })));
+const Skills = lazy(() => import("./pages/Skills").then((m) => ({ default: m.Skills })));
+const Memory = lazy(() => import("./pages/Memory").then((m) => ({ default: m.Memory })));
+const Tasks = lazy(() => import("./pages/Tasks").then((m) => ({ default: m.Tasks })));
+const Jobs = lazy(() => import("./pages/Jobs").then((m) => ({ default: m.Jobs })));
+const Panels = lazy(() => import("./pages/Panels").then((m) => ({ default: m.Panels })));
+const Progress = lazy(() => import("./pages/Progress").then((m) => ({ default: m.Progress })));
+const Projects = lazy(() => import("./pages/Projects").then((m) => ({ default: m.Projects })));
+const IM = lazy(() => import("./pages/IM").then((m) => ({ default: m.IM })));
 import { BottomTabs, Drawer } from "./components/MobileNav";
 import { RepoLinkBar } from "./components/RepoLink";
 import { GlobalSearch } from "./components/GlobalSearch";
 import { TzOnboarding } from "./components/TzOnboarding";
-import { Insights, type InsightsTab } from "./pages/Insights";
-import { Journal, type JournalTab } from "./pages/Journal";
+import type { InsightsTab } from "./pages/Insights";
+import type { JournalTab } from "./pages/Journal";
+const Insights = lazy(() => import("./pages/Insights").then((m) => ({ default: m.Insights })));
+const Journal = lazy(() => import("./pages/Journal").then((m) => ({ default: m.Journal })));
 import { useI18n, type MsgKey } from "./i18n";
 import {
   AgentsIcon,
@@ -735,49 +739,51 @@ function Shell({
             />
           )}
           {view !== "chat" && (
-            <div className="h-full overflow-y-auto">
-              {view === "today" && <Today onOpenExperiments={() => go("widgets")} />}
-              {view === "projects" && <Projects />}
+            <Suspense fallback={<div className="p-6 text-sm text-ink-muted">加载中…</div>}>
+              <div className="h-full overflow-y-auto">
+                {view === "today" && <Today onOpenExperiments={() => go("widgets")} />}
+                {view === "projects" && <Projects />}
 
-              {view === "widgets" && <Widgets onBack={() => go("today")} />}
+                {view === "widgets" && <Widgets onBack={() => go("today")} />}
 
-              {view === "calendar" && <Calendar />}
-              {view === "gantt" && <Gantt />}
-              {view === "category" && <Panels />}
-              {view === "progress" && <Progress />}
-              {view === "insights" && (
-                <Insights initialTab={"overview" as InsightsTab} onOpenMemory={() => go("memory")} />
-              )}
-              {view === "journal" && <Journal initialTab={"day" as JournalTab} />}
-              {view === "agents" && (
-                <Agents
-                  onEdit={(id) => {
-                    setEditingAgentId(id);
-                    setView("agent-edit");
-                  }}
-                  onCreated={(id) => {
-                    setEditingAgentId(id);
-                    setView("agent-edit");
-                  }}
-                />
-              )}
-              {view === "agent-edit" && editingAgentId && (
-                <AgentEdit
-                  agentId={editingAgentId}
-                  onBack={() => {
-                    setEditingAgentId(null);
-                    setView("agents");
-                  }}
-                />
-              )}
-              {view === "task" && <Tasks unread={unread} onUnreadChange={setUnread} />}
-              {view === "jobs" && <Jobs />}
-              {view === "skills" && <Skills />}
-              {view === "memory" && <Memory />}
-              {view === "model" && <Settings />}
-              {view === "im" && <IM />}
-              {view === "profile" && <Profile me={me} onSaved={onFaceSaved} />}
-            </div>
+                {view === "calendar" && <Calendar />}
+                {view === "gantt" && <Gantt />}
+                {view === "category" && <Panels />}
+                {view === "progress" && <Progress />}
+                {view === "insights" && (
+                  <Insights initialTab={"overview" as InsightsTab} onOpenMemory={() => go("memory")} />
+                )}
+                {view === "journal" && <Journal initialTab={"day" as JournalTab} />}
+                {view === "agents" && (
+                  <Agents
+                    onEdit={(id) => {
+                      setEditingAgentId(id);
+                      setView("agent-edit");
+                    }}
+                    onCreated={(id) => {
+                      setEditingAgentId(id);
+                      setView("agent-edit");
+                    }}
+                  />
+                )}
+                {view === "agent-edit" && editingAgentId && (
+                  <AgentEdit
+                    agentId={editingAgentId}
+                    onBack={() => {
+                      setEditingAgentId(null);
+                      setView("agents");
+                    }}
+                  />
+                )}
+                {view === "task" && <Tasks unread={unread} onUnreadChange={setUnread} />}
+                {view === "jobs" && <Jobs />}
+                {view === "skills" && <Skills />}
+                {view === "memory" && <Memory />}
+                {view === "model" && <Settings />}
+                {view === "im" && <IM />}
+                {view === "profile" && <Profile me={me} onSaved={onFaceSaved} />}
+              </div>
+            </Suspense>
           )}
         </main>
 
