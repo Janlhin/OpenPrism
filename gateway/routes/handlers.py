@@ -572,8 +572,9 @@ def delete_widget(ctx: Context) -> tuple[int, dict[str, Any]]:
 def get_memory_items(ctx: Context) -> tuple[int, dict[str, Any]]:
     kind = ctx.q("kind") or None
     status = ctx.q("status") or None
-    limit = _query_int(ctx, "limit", 200, lo=1, hi=1000)
-    return 200, {"items": ctx.store.list_memory(ctx.uid, kind=kind, status=status, limit=limit)}
+    limit = _query_int(ctx, "limit", 200, lo=1, hi=100_000)
+    offset = _query_int(ctx, "offset", 0, lo=0, hi=1_000_000)
+    return 200, {"items": ctx.store.list_memory(ctx.uid, kind=kind, status=status, limit=limit, offset=offset)}
 
 
 def post_memory_items(ctx: Context) -> tuple[int, dict[str, Any]]:
