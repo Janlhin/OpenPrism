@@ -6,13 +6,16 @@
 
 from __future__ import annotations
 
+import io
 import json
 import socket
 import tempfile
 import unittest
+from contextlib import redirect_stderr
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
 from gateway.app import GatewayApp
 from gateway.config import GatewayConfig
@@ -551,6 +554,101 @@ class SchedulerDispatchTest(unittest.TestCase):
         self.assertEqual(sum(1 for r in runs if r["status"] == "skipped"), _MAX_JOB_CATCHUP_SKIPS)
         produced = list((output_dir / "job-storm").glob("*.md"))
         self.assertEqual([p.name for p in produced], ["2027-01-01.md"])
+
+    # ── #321：tick 失败留痕 ──────────────────────────────────
+    def _drive_loop(self, scheduler: Scheduler, tick_side_effect: Any) -> str:
+        """确定性驱动 _loop：wait 注入为立即检查 stop 标志，tick 行为由用例给定。"""
+        scheduler._stop.clear()
+        stderr = io.StringIO()
+        with mock.patch.object(scheduler._stop, "wait", side_effect=lambda _t: scheduler._stop.is_set()), \
+                mock.patch.object(scheduler, "tick", side_effect=tick_side_effect), \
+                redirect_stderr(stderr):
+            scheduler._loop()
+        return stderr.getvalue()
+
+    def _scheduler_events(self) -> list[dict[str, Any]]:
+        with self.db.transaction() as conn:
+            rows = conn.execute("SELECT ts, kind, detail FROM gw_scheduler_events ORDER BY seq").fetchall()
+        return [{"ts": r["ts"], "kind": r["kind"], "detail": r["detail"]} for r in rows]
+
+    def test_consecutive_failures_trace_then_recover(self) -> None:
+        # #321：连续失败达阈值落一条 failed 留痕（之后失败不重复落），恢复正常落 recovered 并清零
+        scheduler = self.scheduler
+        calls = {"n": 0}
+
+        def fake_tick(now: int | None = None) -> dict[str, int]:
+            calls["n"] += 1
+            if calls["n"] <= 4:
+                raise RuntimeError("database is locked")
+            scheduler._stop.set()  # 第 5 次 tick 恢复正常，循环随后退出
+            return {"tasksRan": 0, "tasksSkipped": 0, "jobsRan": 0}
+
+        stderr = self._drive_loop(scheduler, fake_tick)
+        self.assertEqual(calls["n"], 5)
+        # 每次失败都有 stderr 留痕，且第 3 次起不再重复落 failed
+        self.assertIn("连续第 1 次", stderr)
+        self.assertIn("连续第 3 次", stderr)
+        self.assertIn("连续第 4 次", stderr)
+        self.assertIn("database is locked", stderr)
+        events = self._scheduler_events()
+        self.assertEqual([e["kind"] for e in events], ["failed", "recovered"])
+        self.assertIn("连续失败 3 次", events[0]["detail"])
+        self.assertIn("database is locked", events[0]["detail"])
+        self.assertIn("恢复正常", events[1]["detail"])
+        self.assertIn("此前连续失败 4 次", events[1]["detail"])
+        # 计数已清零：新一轮偶发单次失败不再写库
+
+        def single_failure(now: int | None = None) -> dict[str, int]:
+            scheduler._stop.set()
+            raise RuntimeError("偶发")
+
+        stderr = self._drive_loop(scheduler, single_failure)
+        self.assertIn("连续第 1 次", stderr)
+        self.assertEqual([e["kind"] for e in self._scheduler_events()], ["failed", "recovered"])
+
+    def test_single_sporadic_failure_does_not_write_trace(self) -> None:
+        # #321：偶发单次异常只写 stderr，不写库，避免写爆
+        scheduler = self.scheduler
+        calls = {"n": 0}
+
+        def flaky_tick(now: int | None = None) -> dict[str, int]:
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise RuntimeError("偶发抖动")
+            scheduler._stop.set()
+            return {"tasksRan": 0, "tasksSkipped": 0, "jobsRan": 0}
+
+        stderr = self._drive_loop(scheduler, flaky_tick)
+        self.assertEqual(calls["n"], 2)
+        self.assertIn("连续第 1 次", stderr)
+        self.assertEqual(self._scheduler_events(), [])
+
+    def test_failed_trace_write_failure_still_recovers(self) -> None:
+        # #321：阈值当次 failed 留痕写库失败（如库被锁）不重写 failed、恢复仍落 recovered，防不对称记录
+        scheduler = self.scheduler
+        real_insert = scheduler.db.insert_scheduler_event
+        calls = {"tick": 0, "insert": 0}
+
+        def flaky_insert(kind: str, detail: str) -> None:
+            if calls["insert"] == 0:
+                calls["insert"] += 1
+                raise RuntimeError("留痕写库被锁")
+            real_insert(kind, detail)
+
+        def fake_tick(now: int | None = None) -> dict[str, int]:
+            calls["tick"] += 1
+            if calls["tick"] <= 4:
+                raise RuntimeError("database is locked")
+            scheduler._stop.set()
+            return {"tasksRan": 0, "tasksSkipped": 0, "jobsRan": 0}
+
+        with mock.patch.object(scheduler.db, "insert_scheduler_event", side_effect=flaky_insert):
+            stderr = self._drive_loop(scheduler, fake_tick)
+        self.assertEqual(calls["tick"], 5)
+        self.assertEqual(calls["insert"], 1)  # failed 留痕只尝试一次，后续失败不重复写库
+        self.assertIn("留痕写入失败（kind=failed）", stderr)
+        self.assertIn("连续第 3 次", stderr)
+        self.assertEqual([e["kind"] for e in self._scheduler_events()], ["recovered"])
 
 
 class JobGuardrailsTest(unittest.TestCase):

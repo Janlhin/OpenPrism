@@ -11,6 +11,7 @@ tick 周期 30s；所有 now 显式传入，测试可直接调 tick(now) 做确�
 from __future__ import annotations
 
 import json
+import sys
 import threading
 from typing import Any
 
@@ -22,6 +23,8 @@ from .schedule import CATCHUP_WINDOW_MS, TriggerError, next_due, validate_trigge
 TICK_SECONDS = 30.0
 # 单次 tick 内最多为超时触发留痕多少条 skipped（防停机数日 / 分钟级 cron 写爆磁盘）
 _MAX_JOB_CATCHUP_SKIPS = 24
+# #321：tick 连续失败达该阈值时在 gateway.db 落一条调度器留痕（偶发单次只写 stderr）
+_FAILURE_TRACE_THRESHOLD = 3
 
 
 class Scheduler:
@@ -31,6 +34,8 @@ class Scheduler:
         self.fetcher = fetcher
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
+        self._consecutive_failures = 0
+        self._failed_traced = False
 
     # ── 生命周期 ─────────────────────────────────────────────
     def start(self) -> None:
@@ -49,8 +54,29 @@ class Scheduler:
         while not self._stop.wait(self.interval):
             try:
                 self.tick()
-            except Exception:  # noqa: BLE001 - 调度失败不拖垮网关进程
-                continue
+            except Exception as exc:  # noqa: BLE001 - 调度失败不拖垮网关进程
+                # #321：tick 异常不再无声——单次失败只写 stderr，连续失败达阈值落库留痕，
+                # 防止 gateway.db 长期被锁等持续异常导致任务/简报静默停摆且无任何痕迹
+                self._consecutive_failures += 1
+                sys.stderr.write(
+                    f"[gateway] scheduler tick 失败（连续第 {self._consecutive_failures} 次）: {exc!r}\n"
+                )
+                if self._consecutive_failures >= _FAILURE_TRACE_THRESHOLD and not self._failed_traced:
+                    # 置位先于写库：恰在阈值当次留痕写库失败也不重写 failed，防不对称记录
+                    self._failed_traced = True
+                    self._trace("failed", f"tick 连续失败 {self._consecutive_failures} 次: {exc!r}")
+            else:
+                if self._failed_traced:
+                    self._trace("recovered", f"tick 恢复正常（此前连续失败 {self._consecutive_failures} 次）")
+                self._consecutive_failures = 0
+                self._failed_traced = False
+
+    def _trace(self, kind: str, detail: str) -> None:
+        # 留痕本身失败（如库持续被锁）不得拖垮调度线程：降级为 stderr，下轮 tick 继续计数
+        try:
+            self.db.insert_scheduler_event(kind, detail)
+        except Exception as exc:  # noqa: BLE001 - 留痕失败降级为 stderr
+            sys.stderr.write(f"[gateway] scheduler 留痕写入失败（kind={kind}）: {exc!r}\n")
 
     # ── 分发 ─────────────────────────────────────────────────
     def tick(self, now: int | None = None) -> dict[str, int]:
