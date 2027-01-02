@@ -178,6 +178,9 @@ CREATE INDEX IF NOT EXISTS idx_ledger_uid_ts ON ledger(uid, ts);
 CREATE INDEX IF NOT EXISTS idx_memory_uid_created ON memory_items(uid, created_ts);
 CREATE INDEX IF NOT EXISTS idx_conversations_uid_created ON conversations(uid, created_ts);
 CREATE INDEX IF NOT EXISTS idx_gw_notifications_uid_created ON gw_notifications(uid, created_ts);
+-- #366：list_memory / list_notifications 的 ORDER BY 走索引，消除 TEMP B-TREE FOR ORDER BY
+CREATE INDEX IF NOT EXISTS idx_memory_uid_updated ON memory_items(uid, updated_ts DESC, created_ts);
+CREATE INDEX IF NOT EXISTS idx_gw_notifications_uid_seq ON gw_notifications(uid, seq DESC, created_ts);
 
 -- 缝 A 回填（技能/MCP/设备同步）：仅网关写入的域表，全部带 uid 归属
 CREATE TABLE IF NOT EXISTS gw_skills (
@@ -303,6 +306,35 @@ _SEARCH_SOURCES: dict[str, tuple[str, tuple[str, ...], str, str]] = {
     "ledger": ("ledger", ("payload_json",), "seq", "AND voided = 0"),
     "conversations": ("conversations", ("title",), "created_ts", ""),
     "notifications": ("gw_notifications", ("params_json", "code", "kind"), "seq", ""),
+}
+
+
+# #366：journal/index 按用户时区分桶计数，子查询先按既有加载口径裁剪到 MAX_SCAN_ROWS，
+# 再在 SQL 层过滤并 GROUP BY 日期，结果行数与活跃日期数同量级（参数：tz_ms, uid, limit）。
+_JOURNAL_DATE_COUNT_SQL: dict[str, str] = {
+    "flows": (
+        "SELECT date((ts + ?) / 1000.0, 'unixepoch') AS d, COUNT(*) FROM ("
+        "SELECT ts, voided, payload_json FROM ledger "
+        "WHERE uid = ? AND kind = 'event' ORDER BY seq DESC LIMIT ?"
+        ") WHERE voided = 0 AND COALESCE(json_extract(payload_json, '$.category'), '') != '' "
+        "AND json_extract(payload_json, '$.category') != 0 GROUP BY d"
+    ),
+    "checkins": (
+        "SELECT date((ts + ?) / 1000.0, 'unixepoch') AS d, COUNT(*) FROM ("
+        "SELECT ts, voided, payload_json FROM ledger "
+        "WHERE uid = ? AND kind = 'checkin' ORDER BY seq DESC LIMIT ?"
+        ") WHERE voided = 0 AND COALESCE(json_type(payload_json, '$.done'), '') != 'false' GROUP BY d"
+    ),
+    "memories": (
+        "SELECT date((created_ts + ?) / 1000.0, 'unixepoch') AS d, COUNT(*) FROM ("
+        "SELECT created_ts FROM memory_items WHERE uid = ? ORDER BY updated_ts DESC LIMIT ?"
+        ") GROUP BY d"
+    ),
+    "notifications": (
+        "SELECT date((created_ts + ?) / 1000.0, 'unixepoch') AS d, COUNT(*) FROM ("
+        "SELECT created_ts FROM gw_notifications WHERE uid = ? ORDER BY seq DESC LIMIT ?"
+        ") GROUP BY d"
+    ),
 }
 
 
@@ -1183,6 +1215,21 @@ class RouteStore:
                 (uid, limit),
             ).fetchall()
         return [(str(r["date"]), int(r["n"])) for r in rows]
+
+    def count_journal_sources_by_date(
+        self, uid: str, tz_minutes: int, *, limit: int = MAX_SCAN_ROWS
+    ) -> dict[str, list[tuple[str, int]]]:
+        """索引页专用：四张域表在 SQL 层按用户时区聚合成按日计数，只返回活跃日期行。"""
+        tz_ms = tz_minutes * 60_000
+        with self.transaction() as conn:
+            return {
+                source: [
+                    (str(r[0]), int(r[1]))
+                    for r in conn.execute(sql, (tz_ms, uid, limit)).fetchall()
+                ]
+                for source, sql in _JOURNAL_DATE_COUNT_SQL.items()
+            }
+
     def search_source(
         self, uid: str, source: str, needle: str, *, limit: int = MAX_SEARCH_SCAN
     ) -> list[dict[str, Any]]:

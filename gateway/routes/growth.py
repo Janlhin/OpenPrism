@@ -334,14 +334,14 @@ def get_journal_index(ctx: Context) -> tuple[int, dict[str, Any]]:
     def bucket(date: str) -> dict[str, int]:
         return counts.setdefault(date, {"date": date, "flows": 0, "checkins": 0, "messages": 0, "photos": 0, "entries": 0})
 
-    for f in _load_flows(ctx, tz):
-        bucket(f["date"])["flows"] += 1
-    for c in _load_checkins(ctx, tz):
-        bucket(c["date"])["checkins"] += 1
-    for m in _load_memories(ctx, tz=tz):
-        bucket(_bucket_date(m["createdTs"], tz))
-    for n in _load_notifications(ctx, tz=tz):
-        bucket(_bucket_date(n["createdTs"], tz))
+    by_date = ctx.store.count_journal_sources_by_date(ctx.uid, tz)
+    for rows in by_date.values():
+        for d, _ in rows:
+            bucket(d)
+    for d, n in by_date["flows"]:
+        bucket(d)["flows"] += n
+    for d, n in by_date["checkins"]:
+        bucket(d)["checkins"] += n
     for e in _conversation_events(ctx, tz):
         if e["role"] == "user":
             bucket(e["date"])["messages"] += 1
