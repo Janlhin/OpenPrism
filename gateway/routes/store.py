@@ -272,15 +272,18 @@ WHERE status = 'running' AND run_id IN (
 def ensure_schema(db: GatewayDB | Path | str) -> None:
     gateway = db if isinstance(db, GatewayDB) else GatewayDB(db)
     marker = str(gateway.path.resolve())
+    if marker in _INITIALIZED:
+        return
     with _INIT_LOCK:
-        if marker not in _INITIALIZED:
-            with gateway.transaction() as conn:
-                conn.executescript(_EXTENSION_SCHEMA)
-            _INITIALIZED.add(marker)
-        # 幂等补建唯一索引（覆盖在索引引入前已初始化的旧库）
+        if marker in _INITIALIZED:
+            return
+        with gateway.transaction() as conn:
+            conn.executescript(_EXTENSION_SCHEMA)
+        # 幂等补建唯一索引（覆盖在索引引入前已初始化的旧库）；只在首次初始化时做一次（#329）
         with gateway.write_transaction() as conn:
             conn.execute(_RESOLVE_DUP_RUNNING_SQL, (now_ms(),))
             conn.execute(_RUNNING_UNIQUE_INDEX)
+        _INITIALIZED.add(marker)
 
 
 def dumps(value: Any) -> str:
