@@ -7,6 +7,7 @@ import {
   type AgentLoose,
   type BlockLoose,
   type ConversationEntry,
+  type ConversationStreamState,
   type ConversationMetaLoose,
   type FaceLoose,
   type LiveEventLoose,
@@ -23,6 +24,9 @@ import { useLightbox } from "../lightbox";
 
 /** 历史分段加载的每页条数（2026-09-23）：首屏取最近一段，触顶续取更早一段 */
 const EVENTS_PAGE_SIZE = 50;
+
+/** generating 无事件兜底（#326）：超过此时长未收到任何流事件就收尾并重载日志，避免永久卡在回复中 */
+const GENERATE_IDLE_MS = 90_000;
 
 /** 渲染项：从会话日志事件折叠出的 UI 气泡/回执/切换分割线 */
 type RenderItem =
@@ -158,6 +162,9 @@ export function Chat({
   const [attachments, setAttachments] = useState<PendingAttachment[]>([]);
   // AI 正在输出（2026-09-27 打断与排队）：SSE status/turn-end 事件驱动，发送按钮据此变形
   const [generating, setGenerating] = useState(false);
+  // SSE 断线/重连状态（#326）：null 表示连接正常，断线时展示重连入口
+  const [streamState, setStreamState] = useState<ConversationStreamState | null>(null);
+  const [reconnectNonce, setReconnectNonce] = useState(0);
   // 等待队列：AI 输出期间发送的消息暂存于此，回复完成后按入队顺序自动发出
   const [queue, setQueue] = useState<QueuedMessage[]>([]);
   const openImage = useLightbox();
@@ -203,6 +210,7 @@ export function Chat({
   const queueRef = useRef<QueuedMessage[]>([]);
   const flushInFlightRef = useRef(false);
   const deliverRef = useRef<(text: string, attachments: PendingAttachment[]) => Promise<boolean>>(async () => false);
+  const armWatchdogRef = useRef<() => void>(() => undefined);
 
   const agentName = useCallback((id: string): string => agents.find((a) => a.id === id)?.name ?? "新伙伴", [agents]);
   const currentAgent = agents.find((a) => a.id === currentAgentId);
@@ -440,87 +448,122 @@ export function Chat({
     setQueue(queueRef.current);
   };
 
-  // 会话的确保与选中在壳子完成；此处只订阅当前会话
+  // 换会话/删光会话（activeConvId 变 null 而 Chat 仍挂载）：清流式残留与等待队列——
+  // 队列是原会话的待发内容，不能带去新会话，也不能挂在无会话的空界面上；手动重连不触发
   useEffect(() => {
-    // 换会话/删光会话（activeConvId 变 null 而 Chat 仍挂载）：清流式残留与等待队列——
-    // 队列是原会话的待发内容，不能带去新会话，也不能挂在无会话的空界面上
     setStream(null);
     setGenerating(false);
     queueRef.current = [];
     setQueue([]);
+  }, [activeConvId]);
+
+  // 会话的确保与选中在壳子完成；此处只订阅当前会话
+  useEffect(() => {
+    setStreamState(null);
     if (!activeConvId) return;
     void loadEvents(activeConvId).catch(() => undefined);
-    const close = openConversationStream(activeConvId, (event: LiveEventLoose) => {
-      if (activeIdRef.current !== activeConvId) return;
-      if (event.type === "status") {
-        // 连接时服务端先推当前状态；断线重连也会重推（此处出队幂等，不会重发）
-        if (event.status === "running") setGenerating(true);
-        else settleAndFlush();
-      } else if (event.type === "reasoning-delta") {
-        setStream((s) => ({ reasoning: (s?.reasoning ?? "") + (event.text ?? ""), text: s?.text ?? "" }));
-      } else if (event.type === "text-delta") {
-        setStream((s) => ({ reasoning: s?.reasoning ?? "", text: (s?.text ?? "") + (event.text ?? "") }));
-      } else if (event.type === "assistant") {
-        // 最终消息以日志为准，先把增量清掉；turn-end 时统一重放
-        setStream(null);
-      } else if (event.type === "turn-end" || event.type === "error" || event.type === "budget-exhausted") {
-        setStream(null);
-        if (event.type === "error") {
-          setBanner(
-            event.error === "model_not_configured"
-              ? "还没有配置模型——去左下角菜单「模型接入」填 baseURL / API Key / 模型"
-              : `回复失败：${event.error ?? "未知错误"}`,
+    const close = openConversationStream(
+      activeConvId,
+      (event: LiveEventLoose) => {
+        if (activeIdRef.current !== activeConvId) return;
+        armWatchdogRef.current();
+        if (event.type === "status") {
+          // 连接时服务端先推当前状态；断线重连也会重推（此处出队幂等，不会重发）
+          if (event.status === "running") setGenerating(true);
+          else settleAndFlush();
+        } else if (event.type === "reasoning-delta") {
+          setStream((s) => ({ reasoning: (s?.reasoning ?? "") + (event.text ?? ""), text: s?.text ?? "" }));
+        } else if (event.type === "text-delta") {
+          setStream((s) => ({ reasoning: s?.reasoning ?? "", text: (s?.text ?? "") + (event.text ?? "") }));
+        } else if (event.type === "assistant") {
+          // 最终消息以日志为准，先把增量清掉；turn-end 时统一重放
+          setStream(null);
+        } else if (event.type === "turn-end" || event.type === "error" || event.type === "budget-exhausted") {
+          setStream(null);
+          if (event.type === "error") {
+            setBanner(
+              event.error === "model_not_configured"
+                ? "还没有配置模型——去左下角菜单「模型接入」填 baseURL / API Key / 模型"
+                : `回复失败：${event.error ?? "未知错误"}`,
+            );
+          } else if (event.type === "turn-end" && event.reason === "error") {
+            // error 事件先到时已带详情；直播断线错过 error 的场景在这里兜底
+            setBanner((cur) => cur ?? "这一回合回复失败");
+          } else {
+            setBanner(null);
+          }
+          void loadEvents(activeConvId).catch(() => undefined);
+          // 首回合后自动命名（后端只对默认标题生效）；失败静默，标题回退为消息截断
+          void api
+            .autoTitle(activeConvId)
+            .then(() => reloadConversations())
+            .catch(() => undefined);
+          settleAndFlush();
+        } else if (event.type === "compaction") {
+          // 压缩结果（2026-10-19 手动压缩入口）：AI 工具路径的压缩发生在回合结束后（接口无法同步返回），结果经此到达；
+          // 自动压缩（阈值触发）完成同样提示——压缩透明化，用户可感知上下文何时被摘要。
+          // 失败原因的两条 harness 内部错误转可读中文（与 HTTP 入口 compactNow 同口径）
+          const raw = event.error;
+          const reason =
+            raw === undefined
+              ? undefined
+              : raw.includes("nothing compressible")
+                ? "会话还太短，暂时没有可压缩的内容"
+                : raw.includes("shrink")
+                  ? "摘要没能小于原历史，请稍后再试"
+                  : raw;
+          setBanner(event.ok ? "已压缩：较早的对话已摘要化" : `压缩失败：${reason ?? "未知错误"}`);
+        } else if (event.type === "tool-call") {
+          setItems((prev) => [
+            ...prev,
+            { kind: "receipt", key: `live-${event.id}`, name: event.name ?? "?", ok: true, text: "执行中…" },
+          ]);
+        } else if (event.type === "tool-result") {
+          setItems((prev) =>
+            prev.map((item) => {
+              if (!(item.kind === "receipt" && (item.key === `live-${event.id}` || item.key === `t${event.id}`)))
+                return item;
+              const parsed = parseReceiptContent((event.content ?? []).map((b) => b.text ?? "").join(""));
+              return {
+                ...item,
+                ok: !event.isError,
+                text: parsed.text || (event.isError ? "失败" : "完成"),
+                ...(parsed.artifacts.length > 0 ? { artifacts: parsed.artifacts } : {}),
+              };
+            }),
           );
-        } else if (event.type === "turn-end" && event.reason === "error") {
-          // error 事件先到时已带详情；直播断线错过 error 的场景在这里兜底
-          setBanner((cur) => cur ?? "这一回合回复失败");
-        } else {
-          setBanner(null);
         }
-        void loadEvents(activeConvId).catch(() => undefined);
-        // 首回合后自动命名（后端只对默认标题生效）；失败静默，标题回退为消息截断
-        void api
-          .autoTitle(activeConvId)
-          .then(() => reloadConversations())
-          .catch(() => undefined);
-        settleAndFlush();
-      } else if (event.type === "compaction") {
-        // 压缩结果（2026-10-19 手动压缩入口）：AI 工具路径的压缩发生在回合结束后（接口无法同步返回），结果经此到达；
-        // 自动压缩（阈值触发）完成同样提示——压缩透明化，用户可感知上下文何时被摘要。
-        // 失败原因的两条 harness 内部错误转可读中文（与 HTTP 入口 compactNow 同口径）
-        const raw = event.error;
-        const reason =
-          raw === undefined
-            ? undefined
-            : raw.includes("nothing compressible")
-              ? "会话还太短，暂时没有可压缩的内容"
-              : raw.includes("shrink")
-                ? "摘要没能小于原历史，请稍后再试"
-                : raw;
-        setBanner(event.ok ? "已压缩：较早的对话已摘要化" : `压缩失败：${reason ?? "未知错误"}`);
-      } else if (event.type === "tool-call") {
-        setItems((prev) => [
-          ...prev,
-          { kind: "receipt", key: `live-${event.id}`, name: event.name ?? "?", ok: true, text: "执行中…" },
-        ]);
-      } else if (event.type === "tool-result") {
-        setItems((prev) =>
-          prev.map((item) => {
-            if (!(item.kind === "receipt" && (item.key === `live-${event.id}` || item.key === `t${event.id}`)))
-              return item;
-            const parsed = parseReceiptContent((event.content ?? []).map((b) => b.text ?? "").join(""));
-            return {
-              ...item,
-              ok: !event.isError,
-              text: parsed.text || (event.isError ? "失败" : "完成"),
-              ...(parsed.artifacts.length > 0 ? { artifacts: parsed.artifacts } : {}),
-            };
-          }),
-        );
-      }
-    });
+      },
+      {
+        onState: (state) => {
+          if (activeIdRef.current !== activeConvId) return;
+          setStreamState(state.kind === "connected" ? null : state);
+        },
+      },
+    );
     return close;
-  }, [activeConvId, loadEvents]);
+  }, [activeConvId, loadEvents, reconnectNonce]);
+
+  // generating 期间无事件超时的兜底：网关静默停止时收尾并重载日志，避免界面永久停在「回复中」
+  useEffect(() => {
+    if (!generating || !activeConvId) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const arm = () => {
+      if (timer !== undefined) clearTimeout(timer);
+      timer = setTimeout(() => {
+        setStream(null);
+        setGenerating(false);
+        setBanner("长时间未收到回复，可能已断线；可重新连接后重试");
+        void loadEvents(activeConvId).catch(() => undefined);
+      }, GENERATE_IDLE_MS);
+    };
+    armWatchdogRef.current = arm;
+    arm();
+    return () => {
+      armWatchdogRef.current = () => undefined;
+      if (timer !== undefined) clearTimeout(timer);
+    };
+  }, [generating, activeConvId, loadEvents]);
 
   useEffect(() => {
     const el = scrollRef.current;
@@ -810,6 +853,25 @@ export function Chat({
         </header>
 
         {banner && <div className="bg-warm2 px-4 py-2 text-sm text-warm">{banner}</div>}
+
+        {streamState && streamState.kind !== "connected" && (
+          <div className="flex items-center justify-between gap-3 bg-warm2 px-4 py-2 text-sm text-warm">
+            <span>
+              {streamState.kind === "disconnected"
+                ? "实时连接已断开，增量回复可能收不到"
+                : `连接中断，正在退避重连（第 ${streamState.attempt} 次）…`}
+            </span>
+            {streamState.kind === "disconnected" && (
+              <button
+                type="button"
+                className="shrink-0 rounded border border-line bg-surface px-2.5 py-1 text-xs text-ink transition hover:bg-surface2"
+                onClick={() => setReconnectNonce((n) => n + 1)}
+              >
+                重新连接
+              </button>
+            )}
+          </div>
+        )}
 
         {/* 消息流 */}
         <div
