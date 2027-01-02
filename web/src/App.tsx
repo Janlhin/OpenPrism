@@ -73,6 +73,22 @@ export type View =
   | "im"
   | "profile";
 
+/** 会话初始化单飞：StrictMode 双挂载与多标签同时打开只发一次 list/create，避免重复建空会话 */
+let initConversationsInflight: Promise<ConversationEntry[]> | null = null;
+function loadOrCreateConversations(): Promise<ConversationEntry[]> {
+  initConversationsInflight ??= (async () => {
+    let list = await api.listConversations();
+    if (list.length === 0) {
+      await api.createConversation();
+      list = await api.listConversations();
+    }
+    return list;
+  })().finally(() => {
+    initConversationsInflight = null;
+  });
+  return initConversationsInflight;
+}
+
 function toggleTheme(): void {
   const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
   document.documentElement.dataset.theme = next;
@@ -603,15 +619,17 @@ function Shell({
 
   useEffect(() => {
     // 确保至少一个会话并选中最近——集中在壳子做，避免页面各自挂载时竞态建空会话
-    void (async () => {
-      let list = await api.listConversations();
-      if (list.length === 0) {
-        await api.createConversation();
-        list = await api.listConversations();
-      }
-      setConversations(list);
-      setActiveConvId((cur) => cur ?? list[0]?.id ?? null);
-    })().catch(() => undefined);
+    let cancelled = false;
+    void loadOrCreateConversations()
+      .then((list) => {
+        if (cancelled) return;
+        setConversations(list);
+        setActiveConvId((cur) => cur ?? list[0]?.id ?? null);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   // 未读数轮询：徽标挂在「提醒」导航项、窄屏顶栏与「更多」标签上
@@ -669,9 +687,15 @@ function Shell({
 
   const removeConversation = async (id: string) => {
     if (!window.confirm(t("confirm.deleteConversation"))) return;
-    await api.deleteConversation(id);
-    const list = await reloadConversations();
-    setActiveConvId((cur) => (cur === id ? (list[0]?.id ?? null) : cur));
+    try {
+      await api.deleteConversation(id);
+      const list = await loadOrCreateConversations();
+      setConversations(list);
+      setActiveConvId((cur) => (list.some((c) => c.id === cur) ? cur : (list[0]?.id ?? null)));
+    } catch (e) {
+      window.alert(`删除会话失败：${(e as Error).message}`);
+      void reloadConversations().catch(() => undefined);
+    }
   };
 
   // 场景打标（2026-10-12 工作台化一期）：落库后刷新列表；当前过滤场景被清空到无人使用时目录自然消失
